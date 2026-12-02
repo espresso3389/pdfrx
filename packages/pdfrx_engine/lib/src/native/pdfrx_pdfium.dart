@@ -517,7 +517,7 @@ _PdfLoadResult _pdfLoadResult(pdfium_bindings.FPDF_DOCUMENT Function() load) {
   });
 }
 
-class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
+class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions, PdfrxCooperativeTaskRunner {
   PdfrxEntryFunctionsImpl();
 
   @override
@@ -532,6 +532,10 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
   Future<R> compute<M, R>(FutureOr<R> Function(M message) callback, M message) async {
     return await BackgroundWorker.compute(callback, message);
   }
+
+  @override
+  Future<R> computeCooperativeTask<M, R>(BackgroundWorkerTask<R> Function(M message) createTask, M message) =>
+      BackgroundWorker.computeTask(createTask, message);
 
   @override
   Future<void> stopBackgroundWorker() => changeFontEnvironment(_deinit);
