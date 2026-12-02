@@ -26,5 +26,6 @@ export 'src/pdf_point.dart';
 export 'src/pdf_rect.dart';
 export 'src/pdf_text.dart';
 export 'src/pdfrx.dart';
+export 'src/pdfrx_cooperative_task.dart';
 export 'src/pdfrx_dart.dart';
 export 'src/pdfrx_entry_functions.dart';
