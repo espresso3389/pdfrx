@@ -814,6 +814,104 @@ async function loadDocumentFromUrl(params) {
 
 const PDF_RANGE_DOWNLOAD_BLOCK_SIZE = 64 * 1024;
 
+class PdfSparseRangeIndex {
+  constructor() { this.root = null; this.seed = 0x9e3779b9; }
+  get length() { return this._size(this.root); }
+  _size(node) { return node?.size ?? 0; }
+  _update(node) {
+    node.size = 1 + this._size(node.left) + this._size(node.right);
+    return node;
+  }
+  _split(node, offset) {
+    if (!node) return [null, null];
+    if (node.value.offset < offset) {
+      const [left, right] = this._split(node.right, offset);
+      node.right = left;
+      return [this._update(node), right];
+    }
+    const [left, right] = this._split(node.left, offset);
+    node.left = right;
+    return [left, this._update(node)];
+  }
+  _merge(left, right) {
+    if (!left || !right) return left ?? right;
+    if (left.priority < right.priority) {
+      left.right = this._merge(left.right, right);
+      return this._update(left);
+    }
+    right.left = this._merge(left, right.left);
+    return this._update(right);
+  }
+  _last(node) {
+    while (node?.right) node = node.right;
+    return node;
+  }
+  add(offset, end) {
+    this.lookup = null;
+    let [left, right] = this._split(this.root, offset);
+    const previous = this._last(left);
+    if (previous && previous.value.end >= offset) {
+      offset = previous.value.offset;
+      end = Math.max(end, previous.value.end);
+      [left] = this._split(left, offset);
+    }
+    const [overlapping, remainder] = this._split(right, end + 1);
+    if (overlapping) end = Math.max(end, this._last(overlapping).value.end);
+    this.seed ^= this.seed << 13;
+    this.seed ^= this.seed >>> 17;
+    this.seed ^= this.seed << 5;
+    const node = { value: { offset, end }, priority: this.seed >>> 0, size: 1, left: null, right: null };
+    this.root = this._merge(this._merge(left, node), remainder);
+  }
+  floorIndex(offset) {
+    let node = this.root, before = 0, result = -1;
+    while (node) {
+      if (node.value.offset <= offset) {
+        result = before + this._size(node.left);
+        before = result + 1;
+        node = node.right;
+      } else node = node.left;
+    }
+    return result;
+  }
+  find(offset) {
+    const cached = this.lookup;
+    if (cached && offset >= cached.range.offset && offset < cached.until) return cached.range;
+    let node = this.root, range, until = Infinity;
+    while (node) {
+      if (node.value.offset <= offset) {
+        range = node.value;
+        node = node.right;
+      } else {
+        until = node.value.offset;
+        node = node.left;
+      }
+    }
+    this.lookup = range ? { range, until } : null;
+    return range;
+  }
+  at(index) {
+    let node = this.root;
+    while (node && index >= 0) {
+      const left = this._size(node.left);
+      if (index === left) return node.value;
+      if (index < left) node = node.left;
+      else { index -= left + 1; node = node.right; }
+    }
+    return undefined;
+  }
+  *[Symbol.iterator]() {
+    const stack = [];
+    let node = this.root;
+    while (node || stack.length) {
+      while (node) { stack.push(node); node = node.left; }
+      node = stack.pop();
+      yield node.value;
+      node = node.right;
+    }
+  }
+}
+
 class PdfRangeCache {
   /**
    * @param {string} url
@@ -827,8 +925,8 @@ class PdfRangeCache {
     this.withCredentials = withCredentials;
     this.progressCallbackId = progressCallbackId;
     this.fileSize = 0;
-    /** @type {ByteRange[]} */
-    this.ranges = [];
+    /** @type {PdfSparseRangeIndex} */
+    this.ranges = new PdfSparseRangeIndex();
     /**
      * Nonoverlapping payloads sorted by offset.
      * @type {{offset: number, data: Uint8Array}[]}
@@ -859,7 +957,7 @@ class PdfRangeCache {
   dispose() {
     this.cancel();
     this.chunks = [];
-    this.ranges = [];
+    this.ranges = new PdfSparseRangeIndex();
     this.fullData = null;
     this.bytesCached = 0;
     this.payloadBytes = 0;
@@ -939,7 +1037,7 @@ class PdfRangeCache {
    */
   isDataAvailable(offset, size) {
     if (size <= 0) return true;
-    const range = this.ranges[this._findRangeIndex(this.ranges, offset)];
+    const range = this.ranges.find(offset);
     return range !== undefined && offset + size <= range.end;
   }
 
@@ -950,6 +1048,7 @@ class PdfRangeCache {
    * @returns {number} -1 if offset precedes the first entry.
    */
   _findRangeIndex(ranges, offset) {
+    if (ranges instanceof PdfSparseRangeIndex) return ranges.floorIndex(offset);
     let low = 0;
     let high = ranges.length;
     while (low < high) {
@@ -972,7 +1071,8 @@ class PdfRangeCache {
     /** @type {ByteRange[]} */
     const missing = [];
 
-    for (const range of this.ranges) {
+    for (let i = Math.max(0, this._findRangeIndex(this.ranges, offset)); i < this.ranges.length; i++) {
+      const range = this.ranges.at(i);
       if (range.end <= position) continue;
       if (range.offset >= end) break;
       if (position < range.offset) {
@@ -1051,7 +1151,7 @@ class PdfRangeCache {
     const data = this.fullData;
     this.fullData = null;
     this.chunks = [];
-    this.ranges = [];
+    this.ranges = new PdfSparseRangeIndex();
     this.bytesCached = 0;
     this.payloadBytes = 0;
     this.payloadBuffers.clear();
@@ -1063,18 +1163,7 @@ class PdfRangeCache {
    * @param {number} end
    */
   _addRange(offset, end) {
-    const ranges = [...this.ranges, { offset, end }].sort((a, b) => a.offset - b.offset);
-    /** @type {ByteRange[]} */
-    const merged = [];
-    for (const range of ranges) {
-      const last = merged[merged.length - 1];
-      if (!last || range.offset > last.end) {
-        merged.push({ offset: range.offset, end: range.end });
-      } else {
-        last.end = Math.max(last.end, range.end);
-      }
-    }
-    this.ranges = merged;
+    this.ranges.add(offset, end);
   }
 
   /**
@@ -1168,7 +1257,7 @@ class PdfRangeCache {
       this.fileSize = data.length;
       // The complete response replaces any earlier partial payloads.
       this.chunks = [];
-      this.ranges = [];
+      this.ranges = new PdfSparseRangeIndex();
       this.bytesCached = 0;
       this.payloadBytes = 0;
       this.payloadBuffers.clear();
