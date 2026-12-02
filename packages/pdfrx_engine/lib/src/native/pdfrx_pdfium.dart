@@ -1655,6 +1655,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     M message, {
     BackgroundWorkerPriority? priority,
     List<int>? idleDocuments,
+    int cancellationAddress = 0,
   }) => _lifetime.use(() async {
     // Return the operation's report with its value; never drain another document's worker-global state.
     final result = await BackgroundWorker.computeTask(
@@ -1663,12 +1664,14 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
             _captureMissingFonts(() => params.callback(arena, message), documentAddress: params.document),
         params.message,
         params.documents,
+        cancellationAddress: params.cancellationAddress,
       ),
       (
         callback: callback,
         message: message,
         documents: idleDocuments ?? [document.address],
         document: document.address,
+        cancellationAddress: cancellationAddress,
       ),
       priority: priority,
     );
@@ -1998,7 +2001,9 @@ class _DocumentPageArranger with ShuffleItemsInPlaceMixin {
   }
 }
 
-class _PdfPagePdfium extends PdfPage with PdfPageLinkCache implements PdfPageSearchTextSource {
+class _PdfPagePdfium extends PdfPage
+    with PdfPageLinkCache
+    implements PdfPageSearchTextSource, PdfPageCancelableTextSource {
   @override
   final _PdfDocumentPdfium document;
   @override
@@ -2141,52 +2146,76 @@ class _PdfPagePdfium extends PdfPage with PdfPageLinkCache implements PdfPageSea
   @override
   Future<String?> loadSearchTextUncached() => _loadText(PdfTextFormatter.formatSearchText);
 
-  Future<T?> _loadText<T>(T Function(PdfPageRawText raw) transform) async {
+  @override
+  Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken) =>
+      _loadText((raw) => raw, cancellationToken: cancellationToken);
+
+  Future<T?> _loadText<T>(
+    T Function(PdfPageRawText raw) transform, {
+    PdfPageRenderCancellationToken? cancellationToken,
+  }) async {
     if (document.isDisposed || !isLoaded) return null;
-    return await document._computeWithArena(
-      (arena, params) {
-        final doubleSize = sizeOf<Double>();
-        final rectBuffer = arena<Double>(4);
-        final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docHandle);
-        final page = _loadPageForFontReport(doc, params.pageNumber - 1);
-        final textPage = pdfium.FPDFText_LoadPage(page);
-        try {
-          final charCount = pdfium.FPDFText_CountChars(textPage);
-          final sb = StringBuffer();
-          final charRects = <PdfRect>[];
-          for (var i = 0; i < charCount; i++) {
-            sb.writeCharCode(pdfium.FPDFText_GetUnicode(textPage, i));
-            pdfium.FPDFText_GetCharBox(
-              textPage,
-              i,
-              rectBuffer, // L
-              rectBuffer.offset(doubleSize * 2), // R
-              rectBuffer.offset(doubleSize * 3), // B
-              rectBuffer.offset(doubleSize), // T
-            );
-            charRects.add(_rectFromLTRBBuffer(rectBuffer, params.bbLeft, params.bbBottom));
+    final token = cancellationToken as PdfPageRenderCancellationTokenPdfium?;
+    if (token != null && !identical(token.page, this)) {
+      throw ArgumentError('Cancellation token belongs to another page');
+    }
+    if (token?.isCanceled == true) return null;
+    final flag = token == null ? nullptr.cast<Bool>() : calloc<Bool>();
+    token?.attach(flag);
+    try {
+      return await document._computeWithArena(
+        (arena, params) {
+          if (params.cancellationAddress != 0 && Pointer<Bool>.fromAddress(params.cancellationAddress).value) {
+            return null;
           }
-          final raw = PdfPageRawText(sb.toString(), charRects);
-          // On the worker, so the reordering does not cost the UI isolate.
-          final normalized = params.normalizeHebrew
-              ? PdfHebrewTextNormalizer.normalize(raw, decodeLegacyEncoding: params.decodeLegacyHebrew)
-              : raw;
-          return params.transform(normalized);
-        } finally {
-          pdfium.FPDFText_ClosePage(textPage);
-          pdfium.FPDF_ClosePage(page);
-        }
-      },
-      (
-        docHandle: document.document.address,
-        pageNumber: pageNumber,
-        bbLeft: bbLeft,
-        bbBottom: bbBottom,
-        normalizeHebrew: Pdfrx.normalizeHebrewText,
-        decodeLegacyHebrew: Pdfrx.decodeLegacyHebrewText,
-        transform: transform,
-      ),
-    );
+          final doubleSize = sizeOf<Double>();
+          final rectBuffer = arena<Double>(4);
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docHandle);
+          final page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          final textPage = pdfium.FPDFText_LoadPage(page);
+          try {
+            final charCount = pdfium.FPDFText_CountChars(textPage);
+            final sb = StringBuffer();
+            final charRects = <PdfRect>[];
+            for (var i = 0; i < charCount; i++) {
+              sb.writeCharCode(pdfium.FPDFText_GetUnicode(textPage, i));
+              pdfium.FPDFText_GetCharBox(
+                textPage,
+                i,
+                rectBuffer, // L
+                rectBuffer.offset(doubleSize * 2), // R
+                rectBuffer.offset(doubleSize * 3), // B
+                rectBuffer.offset(doubleSize), // T
+              );
+              charRects.add(_rectFromLTRBBuffer(rectBuffer, params.bbLeft, params.bbBottom));
+            }
+            final raw = PdfPageRawText(sb.toString(), charRects);
+            // On the worker, so the reordering does not cost the UI isolate.
+            final normalized = params.normalizeHebrew
+                ? PdfHebrewTextNormalizer.normalize(raw, decodeLegacyEncoding: params.decodeLegacyHebrew)
+                : raw;
+            return params.transform(normalized);
+          } finally {
+            pdfium.FPDFText_ClosePage(textPage);
+            pdfium.FPDF_ClosePage(page);
+          }
+        },
+        (
+          docHandle: document.document.address,
+          pageNumber: pageNumber,
+          bbLeft: bbLeft,
+          bbBottom: bbBottom,
+          normalizeHebrew: Pdfrx.normalizeHebrewText,
+          decodeLegacyHebrew: Pdfrx.decodeLegacyHebrewText,
+          transform: transform,
+          cancellationAddress: flag.address,
+        ),
+        cancellationAddress: flag.address,
+      );
+    } finally {
+      token?.detach(flag);
+      if (token != null) calloc.free(flag);
+    }
   }
 
   @override
@@ -2627,14 +2656,18 @@ Future<R> _computeWithIdlePdfium<M, R>(R Function(M message) callback, M message
 );
 
 class _PdfiumIdleTask<M, R> extends BackgroundWorkerTask<R> {
-  _PdfiumIdleTask(this.callback, this.message, this.documents);
+  _PdfiumIdleTask(this.callback, this.message, this.documents, {this.cancellationAddress = 0});
   final R Function(Arena arena, M message) callback;
   final M message;
   final List<int>? documents;
+  final int cancellationAddress;
   late R _result;
 
   @override
-  bool get isReady => !_PdfiumRenderTask._activePages.any((page) => documents?.contains(page.$1) ?? true);
+  bool get isCanceled => cancellationAddress != 0 && Pointer<Bool>.fromAddress(cancellationAddress).value;
+
+  @override
+  bool get isReady => isCanceled || !_PdfiumRenderTask._activePages.any((page) => documents?.contains(page.$1) ?? true);
 
   @override
   bool run() {
