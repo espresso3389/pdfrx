@@ -166,6 +166,19 @@ class _WordPattern implements Pattern {
 }
 
 void main() {
+  test('a dense page yields to cancellation before completing its scan', () async {
+    final searcher = _GatedSearcher(_FakeController(_FakeDocument(1)), {1: 'word ' * 50000});
+    addTearDown(searcher.dispose);
+    searcher.startTextSearch('word', goToFirstMatch: false, searchImmediately: true);
+    final cancelled = Completer<bool>();
+    Timer.run(() {
+      cancelled.complete(searcher.isSearchComplete);
+      searcher.stopTextSearch();
+    });
+    expect(await cancelled.future, isFalse);
+    expect(searcher.matches, isEmpty);
+  });
+
   test('navigating before any match is found leaves the current index unset', () async {
     final searcher = _GatedSearcher(_FakeController(_FakeDocument(1)), {1: 'word'});
     addTearDown(searcher.dispose);

@@ -452,6 +452,10 @@ abstract class _PdfTextSearcherBase<T> extends Listenable {
               break;
             }
             pageMatches.add(_createMatch(f));
+            if (pageMatches.length % 128 == 0) {
+              await Future<void>.delayed(Duration.zero);
+              if (searchSession != _searchSession) return;
+            }
           }
         }
         if (searchSession != _searchSession) return;
