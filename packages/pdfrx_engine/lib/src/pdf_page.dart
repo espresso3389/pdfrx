@@ -121,11 +121,13 @@ abstract class PdfPage {
   Future<List<PdfPageImageObject>> loadImages();
 }
 
-/// Optional backend capability for formatted text without retained character geometry.
-///
-/// Implementations must return exactly the [PdfPageBaseExtensions.loadStructuredText]
-/// full text, including the same normalization, whitespace and reading order.
-/// They may still need temporary geometry during extraction and formatting.
+/// Optional backend cancellation for queued text extraction.
+abstract interface class PdfPageCancelableTextSource {
+  /// Loads raw text while allowing work that has not started to be cancelled.
+  Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken);
+}
+
+/// Optional formatted text extraction without retained geometry; preserves structured text exactly.
 abstract interface class PdfPageSearchTextSource {
   /// Loads formatted text, or null when the page is unavailable.
   Future<String?> loadSearchTextUncached();
@@ -275,6 +277,17 @@ class _PageLinkKey {
 
 /// Extension methods for [PdfPage].
 extension PdfPageBaseExtensions on PdfPage {
+  /// Uses backend cancellation when available; running synchronous extraction cannot be interrupted.
+  Future<PdfPageRawText?> loadTextCancellable(PdfPageRenderCancellationToken token) async {
+    if (token.isCanceled) return null;
+    final page = this;
+    if (page is PdfPageCancelableTextSource) {
+      return (page as PdfPageCancelableTextSource).loadTextWithCancellation(token);
+    }
+    final result = await loadText();
+    return token.isCanceled ? null : result;
+  }
+
   /// Loads the same text as [loadStructuredText], without returning geometry.
   ///
   /// Native PDFium formats on its worker and transfers only a string. Backends
