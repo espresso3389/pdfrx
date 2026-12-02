@@ -33,7 +33,11 @@ void main() {
           return http.StreamedResponse(
             Stream.value(bytes.sublist(start, end)),
             206,
-            headers: {'cache-control': 'no-store', 'content-range': 'bytes $start-${end - 1}/${bytes.length}'},
+            headers: {
+              'cache-control': 'no-store',
+              'etag': '"stable"',
+              'content-range': 'bytes $start-${end - 1}/${bytes.length}',
+            },
           );
         }
         return http.StreamedResponse(

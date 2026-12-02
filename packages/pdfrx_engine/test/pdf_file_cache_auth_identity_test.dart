@@ -85,6 +85,7 @@ void main() {
         Stream.value(content.sublist(start, last + 1)),
         206,
         headers: {
+          'etag': '"stable"',
           'content-range': 'bytes $start-$last/${content.length}',
           'cache-control': 'private,must-revalidate,max-age=3600',
           'date': HttpDate.format(DateTime.now()),
