@@ -3898,10 +3898,6 @@ class _PdfViewerState extends State<PdfViewer>
     Duration duration = const Duration(milliseconds: 0),
     double? zoom,
   }) async {
-    // Clear any cached partial images to avoid stale tiles after
-    // going to the new matrix
-    _imageCache.releasePartialImages();
-
     zoom = zoom ?? _currentZoom;
     final tx = -documentOffset.dx * zoom;
     final ty = -documentOffset.dy * zoom;
