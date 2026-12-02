@@ -1738,6 +1738,16 @@ function _updateMissingFonts(docHandle) {
   return result;
 }
 
+function _captureMissingFonts(fonts, operation) {
+  const previous = lastMissingFonts;
+  lastMissingFonts = fonts;
+  try {
+    return operation();
+  } finally {
+    lastMissingFonts = previous;
+  }
+}
+
 function _resetMissingFonts() {
   missingFonts = {};
 }
@@ -1854,7 +1864,7 @@ function _loadPagesInLimitedTime(docHandle, pagesLoadedCountSoFar, maxPageCountT
  * @param {number[]} loadedPageIndices
  * @param {number|null} maxPageCountToLoadAdditionally
  * @param {number} timeoutMs
- * @returns {Promise<PdfPage[]>}
+ * @returns {Promise<{pages: PdfPage[], missingFonts: Object}>}
  */
 async function _loadPagesInLimitedTimeAsync(
   docHandle,
@@ -1869,14 +1879,18 @@ async function _loadPagesInLimitedTimeAsync(
   const t = timeoutMs != null ? Date.now() + timeoutMs : null;
   /** @type {PdfPage[]} */
   const pages = [];
-  _resetMissingFonts();
+  const fonts = {};
   for (let i = pagesLoadedCountSoFar; i < pageCount; i++) {
     if (loadedPages.has(i)) {
       continue;
     }
     await _ensurePageAvailable(docHandle, i, lifetime);
     lifetime.assertOpen();
-    pages.push(_loadPageMetadata(docHandle, i));
+    pages.push(_captureMissingFonts(fonts, () => _loadPageMetadata(docHandle, i)));
+    if (pages.length % 8 === 0) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      lifetime.assertOpen();
+    }
     if (maxPageCountToLoadAdditionally != null && pages.length >= maxPageCountToLoadAdditionally) {
       break;
     }
@@ -1884,8 +1898,7 @@ async function _loadPagesInLimitedTimeAsync(
       break;
     }
   }
-  _updateMissingFonts(docHandle);
-  return pages;
+  return { pages, missingFonts: fonts };
 }
 
 /**
@@ -1894,27 +1907,30 @@ async function _loadPagesInLimitedTimeAsync(
  * @param {number} docHandle
  * @param {number[]} pageIndices
  * @param {number} timeoutMs
- * @returns {Promise<PdfPage[]>}
+ * @returns {Promise<{pages: PdfPage[], missingFonts: Object}>}
  */
 async function _loadPageIndicesInLimitedTimeAsync(docHandle, pageIndices, timeoutMs, lifetime) {
   const pageCount = Pdfium.wasmExports.FPDF_GetPageCount(docHandle);
   const t = Date.now() + timeoutMs;
   /** @type {PdfPage[]} */
   const pages = [];
-  _resetMissingFonts();
+  const fonts = {};
   for (const i of pageIndices) {
     if (i < 0 || i >= pageCount) {
       continue;
     }
     await _ensurePageAvailable(docHandle, i, lifetime);
     lifetime.assertOpen();
-    pages.push(_loadPageMetadata(docHandle, i));
+    pages.push(_captureMissingFonts(fonts, () => _loadPageMetadata(docHandle, i)));
+    if (pages.length % 8 === 0) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      lifetime.assertOpen();
+    }
     if (Date.now() > t) {
       break;
     }
   }
-  _updateMissingFonts(docHandle);
-  return pages;
+  return { pages, missingFonts: fonts };
 }
 
 /**
@@ -1930,10 +1946,9 @@ function loadPagesProgressively(params) {
 
 async function _loadPagesProgressively(params, lifetime) {
   const { docHandle, firstPageIndex, loadedPageIndices, pageIndices, loadUnitDuration } = params;
-  const pages = pageIndices
+  return pageIndices
     ? await _loadPageIndicesInLimitedTimeAsync(docHandle, pageIndices, loadUnitDuration, lifetime)
     : await _loadPagesInLimitedTimeAsync(docHandle, firstPageIndex, loadedPageIndices, null, loadUnitDuration, lifetime);
-  return { pages, missingFonts: missingFonts[docHandle] };
 }
 
 /**
@@ -1971,13 +1986,17 @@ async function _reloadPages(params, lifetime) {
     }
   }
 
-  _resetMissingFonts();
+  const fonts = {};
   for (const pageIndex of indicesToLoad) {
     await _ensurePageAvailable(docHandle, pageIndex, lifetime);
     lifetime.assertOpen();
-    pages.push(_loadPageMetadata(docHandle, pageIndex));
+    pages.push(_captureMissingFonts(fonts, () => _loadPageMetadata(docHandle, pageIndex)));
+    if (pages.length % 8 === 0) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      lifetime.assertOpen();
+    }
   }
-  return { pages, missingFonts: missingFonts[docHandle] };
+  return { pages, missingFonts: fonts };
 }
 
 /**
@@ -2281,6 +2300,11 @@ function cancelRender(params) {
  * }}
  */
 function _renderPage(params) {
+  const fonts = {};
+  return _captureMissingFonts(fonts, () => _renderPageWithFonts(params, fonts));
+}
+
+function _renderPageWithFonts(params, fonts) {
   const {
     docHandle,
     pageIndex,
@@ -2302,7 +2326,6 @@ function _renderPage(params) {
   let bitmap = 0;
 
   try {
-    _resetMissingFonts();
     pageHandle = Pdfium.wasmExports.FPDF_LoadPage(docHandle, pageIndex);
     if (!pageHandle) {
       throw new Error(`Failed to load page ${pageIndex} from document ${docHandle}`);
@@ -2365,7 +2388,6 @@ function _renderPage(params) {
       }
     }
 
-    _updateMissingFonts(docHandle);
 
     return {
       result: {
@@ -2373,7 +2395,7 @@ function _renderPage(params) {
         imageBitmap: imageBitmap,
         width: width,
         height: height,
-        missingFonts: missingFonts[docHandle],
+        missingFonts: fonts,
       },
       transfer: imageBitmap ? [imageBitmap] : [copiedBuffer],
     };
@@ -2430,10 +2452,15 @@ function loadText(params) {
 }
 
 async function _loadText(params, lifetime) {
-  _resetMissingFonts();
   const { pageIndex, docHandle } = params;
   await _ensurePageAvailable(docHandle, pageIndex, lifetime);
   lifetime.assertOpen();
+  const fonts = {};
+  return _captureMissingFonts(fonts, () => _loadTextWithFonts(params, fonts));
+}
+
+function _loadTextWithFonts(params, fonts) {
+  const { pageIndex, docHandle } = params;
   const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(docHandle, pageIndex);
   const textPage = Pdfium.wasmExports.FPDFText_LoadPage(pageHandle);
   if (textPage == null) return { fullText: '' };
@@ -2461,8 +2488,7 @@ async function _loadText(params, lifetime) {
   Pdfium.wasmExports.FPDFText_ClosePage(textPage);
   Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
 
-  _updateMissingFonts(docHandle);
-  return { fullText, charRects, missingFonts: missingFonts[docHandle] };
+  return { fullText, charRects, missingFonts: fonts };
 }
 
 // Page objects belong to the loaded page. Keep only index paths between requests.
@@ -3147,7 +3173,7 @@ class PdfFontMapper {
       if (bExact) new Int32Array(Pdfium.memory.buffer, bExact, 1)[0] = 1;
       return this._createMappedFontHandle(cachedFont);
     }
-    if (!fontNamesToIgnore[faceName] && !this.missingFonts[faceName]) {
+    if (!fontNamesToIgnore[faceName]) {
       this.missingFonts[faceName] = {
         face: faceName,
         weight: weight,
