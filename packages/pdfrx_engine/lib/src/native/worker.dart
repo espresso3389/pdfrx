@@ -33,6 +33,11 @@ abstract class BackgroundWorkerTask<R> {
   void dispose();
 }
 
+/// Optional native backend support for cooperative work under the PDFium process gate.
+abstract interface class PdfrxCooperativeTaskRunner {
+  Future<R> computeCooperativeTask<M, R>(BackgroundWorkerTask<R> Function(M message) createTask, M message);
+}
+
 /// Scheduling priority of a [BackgroundWorker.compute] call.
 ///
 /// All PDFium work in the process funnels through a single worker isolate, so a long run of background work
