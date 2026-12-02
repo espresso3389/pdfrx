@@ -1,5 +1,5 @@
 // dart compile exe tool/pdf_search_text_benchmark.dart -o /tmp/pdf-search-benchmark
-// /tmp/pdf-search-benchmark [input.pdf|-] [rounds=5] [trials=3] [negative|dense]
+// /tmp/pdf-search-benchmark [input.pdf|-] [rounds=5] [trials=3] [negative|dense] [dense-query]
 // With no input, generates an 80-page deterministic text PDF. Timings are
 // diagnostic measurements, not CI thresholds or whole-viewer performance claims.
 import 'dart:convert';
@@ -14,13 +14,28 @@ Future<void> main(List<String> args) async {
   final rounds = args.length > 1 ? int.parse(args[1]) : 5;
   final trials = args.length > 2 ? int.parse(args[2]) : 3;
   final dense = args.length > 3 && args[3] == 'dense';
+  final denseQuery = args.length > 4 ? args[4] : null;
   pdfrxInitialize();
+  Pdfrx.normalizeHebrewText = true;
+  Pdfrx.decodeLegacyHebrewText = true;
+  final fallbackFont = Platform.environment['PDFRX_BENCHMARK_FALLBACK_FONT'];
+  final manager = PdfFontManager.platform(resolvers: [if (fallbackFont != null) _FallbackFont(fallbackFont)]);
   // Warm PDFium, native hooks and fonts before measuring either path.
   final warmup = await PdfDocument.openData(input);
-  await warmup.pages.first.loadStructuredText();
+  final missingFonts = <PdfFontQuery>[];
+  final subscription = warmup.events.listen((event) {
+    if (event is PdfDocumentMissingFontsEvent) missingFonts.addAll(event.missingFonts);
+  });
+  for (final page in warmup.pages) {
+    await page.loadStructuredText();
+  }
   await warmup.pages.first.loadSearchText();
+  await Future<void>.delayed(Duration.zero);
+  await subscription.cancel();
+  await manager.loadMissingFonts(missingFonts);
   await warmup.dispose();
   final results = <Map<String, Object>>[];
+  String? expectedTextHash;
   for (var trial = 0; trial < trials; trial++) {
     for (final compact in trial.isEven ? [false, true] : [true, false]) {
       final document = await PdfDocument.openData(input);
@@ -31,12 +46,16 @@ Future<void> main(List<String> args) async {
         final loads = <int>[];
         final geometryReturned = <int>[];
         final stringUnits = <int>[];
+        final matchingPages = <int>[];
+        final textHashes = <String>[];
         for (var round = 0; round < rounds; round++) {
           var extractions = 0;
           var rectangles = 0;
           var transferredUnits = 0;
+          var matches = 0;
+          final pageHashes = <String>[];
           final query = dense
-              ? ['Ordinary', 'searchable', 'document', 'text', 'line'][round % 5]
+              ? denseQuery ?? ['Ordinary', 'searchable', 'document', 'text', 'line'][round % 5]
               : '__missing_query_$round';
           final clock = Stopwatch()..start();
           for (final page in document.pages) {
@@ -53,17 +72,25 @@ Future<void> main(List<String> args) async {
               text = pageText.fullText;
             }
             if (text.contains(query)) {
+              matches++;
               if (compact) {
                 if (geometryCache.get(page.pageNumber) == null) extractions++;
                 rectangles += (await geometryCache.load(page)).charRects.length;
               }
               if (!dense) throw StateError('Unexpected match');
             }
+            pageHashes.add(sha256.convert(utf8.encode(text)).toString());
           }
           times.add(clock.elapsedMicroseconds / 1000);
+          final textHash = sha256.convert(ascii.encode(pageHashes.join('\n'))).toString();
+          expectedTextHash ??= textHash;
+          if (textHash != expectedTextHash) throw StateError('Canonical text differs between search paths.');
+          textHashes.add(textHash);
           loads.add(extractions);
           geometryReturned.add(rectangles);
           stringUnits.add(transferredUnits);
+          matchingPages.add(matches);
+          if (dense && matches == 0) throw StateError('Dense query did not match any pages; check fonts and query.');
         }
         results.add({
           'trial': trial,
@@ -73,6 +100,8 @@ Future<void> main(List<String> args) async {
           'extraction_calls': loads,
           'structured_rectangles_returned': geometryReturned,
           'compact_worker_string_code_units': stringUnits,
+          'matching_pages': matchingPages,
+          'canonical_text_sha256': textHashes,
           'retained_pages': compact ? compactCache.length : geometryCache.length,
           'geometry_cache_bytes': geometryCache.estimatedBytes,
           'estimated_cache_bytes': compact ? compactCache.estimatedBytes : geometryCache.estimatedBytes,
@@ -92,12 +121,27 @@ Future<void> main(List<String> args) async {
       'rounds': rounds,
       'trials': trials,
       'query_mode': dense ? 'dense' : 'negative',
+      'dense_query': ?denseQuery,
+      'normalize_hebrew': Pdfrx.normalizeHebrewText,
+      'decode_legacy_hebrew': Pdfrx.decodeLegacyHebrewText,
+      if (fallbackFont != null)
+        'fallback_font_sha256': sha256.convert(await File(fallbackFont).readAsBytes()).toString(),
       'note':
           'Cache bytes are conservative estimates, not RSS. Only compact miss strings cross the worker boundary; '
-          'structured rectangle counts describe the caller result, not measured transport bytes.',
+          'structured rectangle counts describe the caller result, not measured transport bytes. '
+          'Scan timing includes per-page SHA-256 parity checks.',
       'results': results,
     }),
   );
+}
+
+class _FallbackFont implements PdfFontResolver {
+  _FallbackFont(this.path);
+  final String path;
+
+  @override
+  PdfFontResolution resolve(PdfFontQuery query, PdfFontResolveContext context) =>
+      PdfFontResolution.localFontFile(fontFilePath: path, targetFace: query.face);
 }
 
 Uint8List _buildTextPdf(int pageCount) {
