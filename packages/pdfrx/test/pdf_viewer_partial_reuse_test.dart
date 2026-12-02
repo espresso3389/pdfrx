@@ -13,6 +13,31 @@ var _nextDocument = 0;
 void main() {
   setUp(() => pdfrxInitialize());
 
+  for (final pageCount in [100, 1000, 10000]) {
+    _testWidgets('search notifications and color changes preserve $pageCount pages; explicit invalidation relayouts', (
+      tester,
+    ) async {
+      final fixture = await _Fixture.open(tester, pageCount: pageCount);
+      final layout = _CountingLayout();
+      await tester.pumpWidget(fixture.widget(layout: layout));
+      await tester.pump();
+      final before = layout.calls;
+      final searcher = PdfTextSearchSession(fixture.controller);
+      for (var i = 0; i < 20; i++) {
+        searcher.notifyListeners();
+        await tester.pump();
+        await tester.pumpWidget(fixture.widget(layout: layout, color: Color(0xff000000 + i)));
+      }
+      expect(layout.calls, before);
+      fixture.controller.invalidate();
+      await tester.pump();
+      await tester.pump();
+      expect(layout.calls, before + 1);
+      searcher.dispose();
+      await fixture.close(tester);
+    });
+  }
+
   for (final shared in [false, true]) {
     _testWidgets('twenty small pans reuse one partial with a ${shared ? 'shared' : 'local'} budget', (tester) async {
       final fixture = await _Fixture.open(tester, shared: shared);
@@ -217,10 +242,31 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
   expect(condition(), isTrue, reason: 'condition did not become true');
 }
 
+class _CountingLayout extends PdfPageLayoutStrategy {
+  int calls = 0;
+
+  @override
+  PdfPageLayout resolve(PdfPageLayoutContext context) {
+    calls++;
+    return const SequentialPagesLayout().resolve(context);
+  }
+
+  @override
+  bool operator ==(Object other) => identical(this, other);
+
+  @override
+  int get hashCode => identityHashCode(this);
+}
+
 class _Fixture {
-  _Fixture({required this.shared, required this.maximumBytes, required this.freePan, required PdfPageRotation rotation})
-    : document = _Document(rotation),
-      budget = PdfImageCacheBudget(maximumBytes: maximumBytes);
+  _Fixture({
+    required this.shared,
+    required this.maximumBytes,
+    required this.freePan,
+    required PdfPageRotation rotation,
+    int pageCount = 1,
+  }) : document = _Document(rotation, pageCount: pageCount),
+       budget = PdfImageCacheBudget(maximumBytes: maximumBytes);
   final bool shared;
   final int maximumBytes;
   final bool freePan;
@@ -237,8 +283,15 @@ class _Fixture {
     bool freePan = false,
     int maximumBytes = 4 * 1024 * 1024,
     PdfPageRotation rotation = PdfPageRotation.none,
+    int pageCount = 1,
   }) async {
-    final result = _Fixture(shared: shared, maximumBytes: maximumBytes, freePan: freePan, rotation: rotation);
+    final result = _Fixture(
+      shared: shared,
+      maximumBytes: maximumBytes,
+      freePan: freePan,
+      rotation: rotation,
+      pageCount: pageCount,
+    );
     addTearDown(result.document.dispose);
     addTearDown(result.budget.dispose);
     await tester.pumpWidget(result.widget());
@@ -246,13 +299,19 @@ class _Fixture {
     return result;
   }
 
-  Widget widget({bool visible = true}) => MaterialApp(
+  Widget widget({
+    bool visible = true,
+    PdfPageLayoutStrategy layout = const SequentialPagesLayout(),
+    Color color = const Color(0xff9e9e9e),
+  }) => MaterialApp(
     home: RepaintBoundary(
       key: boundaryKey,
       child: PdfViewer(
         PdfDocumentRefDirect(document, autoDispose: false),
         controller: controller,
         params: PdfViewerParams(
+          layoutStrategy: layout,
+          backgroundColor: color,
           isVisible: visible,
           imageCacheBudget: shared ? budget : null,
           maxImageBytesCachedOnMemory: maximumBytes,
@@ -313,8 +372,9 @@ class _Fixture {
 }
 
 class _Document extends PdfDocument {
-  _Document(PdfPageRotation rotation) : super(sourceName: 'test:partial-reuse:${_nextDocument++}') {
-    _pages = [_Page(this, rotation)];
+  _Document(PdfPageRotation rotation, {int pageCount = 1})
+    : super(sourceName: 'test:partial-reuse:${_nextDocument++}') {
+    _pages = List.generate(pageCount, (i) => _Page(this, rotation, pageNumber: i + 1));
   }
   final _events = StreamController<PdfDocumentEvent>.broadcast();
   late List<PdfPage> _pages;
@@ -363,11 +423,11 @@ class _Document extends PdfDocument {
 }
 
 class _Page implements PdfPage {
-  _Page(this.document, this.rotation);
+  _Page(this.document, this.rotation, {this.pageNumber = 1});
   @override
   final _Document document;
   @override
-  int get pageNumber => 1;
+  final int pageNumber;
   @override
   double get width => rotation == PdfPageRotation.none ? 600 : 800;
   @override

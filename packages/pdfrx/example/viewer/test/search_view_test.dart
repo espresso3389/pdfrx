@@ -53,7 +53,7 @@ class _Controller extends PdfViewerController {
   @override
   PdfDocument get document => _document;
   @override
-  void invalidate() {}
+  void invalidate({bool relayout = true}) {}
   @override
   void setCurrentPageNumber(int pageNumber) {}
   @override
