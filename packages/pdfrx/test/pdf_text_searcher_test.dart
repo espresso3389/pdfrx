@@ -62,7 +62,7 @@ class _FakeController extends PdfViewerController {
   PdfDocument get document => fakeDocument;
 
   @override
-  void invalidate() {}
+  void invalidate({bool relayout = true}) {}
 
   @override
   Rect calcRectForRectInsidePage({required int pageNumber, required PdfRect rect}) => Rect.zero;

@@ -392,7 +392,11 @@ class _PdfViewerState extends State<PdfViewer>
   @override
   void didUpdateWidget(covariant PdfViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _layoutDirty = true;
+    _layoutDirty =
+        _layoutDirty ||
+        widget.params.layoutStrategy != oldWidget.params.layoutStrategy ||
+        widget.params.boundaryMargin != oldWidget.params.boundaryMargin ||
+        (widget.params.paging != null) != (oldWidget.params.paging != null);
     if (widget.params.linkHandlerParams?.enableAutoLinkDetection !=
         oldWidget.params.linkHandlerParams?.enableAutoLinkDetection) {
       _canvasLinkPainter.resetAll();
@@ -6915,8 +6919,8 @@ class PdfViewerController extends ValueListenable<Matrix4> {
 
   /// Invalidates the current Widget display state.
   ///
-  /// Almost identical to `setState` but can be called outside the state.
-  void invalidate() => _state._invalidate(relayout: true);
+  /// Rebuilds the viewer, optionally preserving unchanged page geometry.
+  void invalidate({bool relayout = true}) => _state._invalidate(relayout: relayout);
 
   /// The text selection delegate.
   PdfTextSelectionDelegate get textSelectionDelegate => _state;

@@ -219,7 +219,7 @@ abstract class _PdfTextSearcherBase<T> extends Listenable {
   final List<VoidCallback> _listeners = [];
 
   void notifyListeners() {
-    controller?.invalidate();
+    controller?.invalidate(relayout: false);
     // A listener may remove itself or dispose the searcher during a result
     // update; do not mutate the collection currently being iterated.
     for (final listener in List<VoidCallback>.of(_listeners)) {
@@ -628,7 +628,7 @@ abstract class _PdfTextSearcherBase<T> extends Listenable {
       return;
     }
     this.controller?.setCurrentPageNumber(_pageNumberOf(match));
-    this.controller?.invalidate();
+    this.controller?.invalidate(relayout: false);
     notifyListeners();
   }
 

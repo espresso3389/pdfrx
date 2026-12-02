@@ -255,7 +255,7 @@ class _Controller extends PdfViewerController {
   bool get isReady => true;
 
   @override
-  void invalidate() {}
+  void invalidate({bool relayout = true}) {}
 
   @override
   FutureOr<T?> useDocument<T>(
