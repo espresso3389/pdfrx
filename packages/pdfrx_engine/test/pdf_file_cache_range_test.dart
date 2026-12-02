@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as path;
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 import 'package:pdfrx_engine/src/native/pdf_file_cache.dart';
+import 'package:pdfrx_engine/src/native/http_cache_control.dart';
 import 'package:test/test.dart';
 
 class _Document implements PdfDocument {
@@ -53,19 +54,24 @@ void main() {
   final uri = Uri.parse('https://example.org/book.pdf');
   final content = ascii.encode('ABCDEFGH');
 
-  http.StreamedResponse ranged(int start, int last, {List<int>? body}) => http.StreamedResponse(
-    Stream.value(body ?? content.sublist(start, last + 1)),
-    206,
-    headers: {'content-range': 'bytes $start-$last/${content.length}'},
-  );
+  http.StreamedResponse ranged(int start, int last, {List<int>? body, String? etag = '"stable"'}) =>
+      http.StreamedResponse(
+        Stream.value(body ?? content.sublist(start, last + 1)),
+        206,
+        headers: {'content-range': 'bytes $start-$last/${content.length}', 'etag': ?etag},
+      );
 
   Future<({PdfFileCache cache, _ReadingBackend backend})> fixture(
-    Future<http.StreamedResponse> Function(String? range) respond,
-  ) async {
+    Future<http.StreamedResponse> Function(String? range) respond, {
+    void Function(http.BaseRequest)? onRequest,
+  }) async {
     final directory = await Directory.systemTemp.createTemp('pdfrx-range-test-');
     final cache = await PdfFileCache.fromFile(File(path.join(directory.path, 'book.cache')));
     final oldClientFactory = Pdfrx.createHttpClient;
-    Pdfrx.createHttpClient = () => MockClient.streaming((request, _) => respond(request.headers['range']));
+    Pdfrx.createHttpClient = () => MockClient.streaming((request, _) {
+      onRequest?.call(request);
+      return respond(request.headers['range']);
+    });
     addTearDown(() async {
       Pdfrx.createHttpClient = oldClientFactory;
       await cache.close();
@@ -157,6 +163,58 @@ void main() {
     await open(f);
     expect(ascii.decode(f.backend.received!), 'ABCDEFGH');
     expect(seenRanges, ['bytes=0-3', 'bytes=4-7']);
+    expect(f.cache.isFullyCached, isTrue);
+  });
+
+  test('pins each later range and rejects an equal-length changed representation', () async {
+    final requests = <http.BaseRequest>[];
+    final f = await fixture(
+      (range) async =>
+          range == 'bytes=0-3' ? ranged(0, 3, etag: '"v1"') : ranged(4, 7, etag: '"v2"', body: ascii.encode('efgh')),
+      onRequest: requests.add,
+    );
+    await expectLater(open(f), throwsA(isA<PdfException>()));
+    expect(requests.last.headers['If-Match'], '"v1"');
+    expect(f.cache.isCached(1), isFalse);
+    expect(f.backend.received, isNull);
+  });
+
+  for (final etag in [null, 'W/"weak"']) {
+    test('downloads one full representation when the range validator is $etag', () async {
+      final ranges = <String?>[];
+      final f = await fixture((range) async {
+        ranges.add(range);
+        return range == null
+            ? http.StreamedResponse(Stream.value(ascii.encode('abcdefgh')), 200, contentLength: 8)
+            : ranged(0, 3, etag: etag);
+      });
+      await open(f);
+      expect(ranges, ['bytes=0-3', null]);
+      expect(ascii.decode(f.backend.received!), 'abcdefgh');
+      expect(f.cache.isFullyCached, isTrue);
+    });
+  }
+
+  test('replaces a validator-less partial cache before an unknown-length full download', () async {
+    final f = await fixture((range) async {
+      expect(range, isNull);
+      return http.StreamedResponse(Stream.value(ascii.encode('abc')), 200);
+    });
+    f.cache.setBlockSize(4);
+    await f.cache.initializeWithFileSize(8, truncateExistingContent: true);
+    await f.cache.write(0, content.sublist(0, 4));
+    await f.cache.setCached(0);
+    final now = DateTime.now();
+    await f.cache.setCacheControlState(
+      HttpCacheControlState.fromHeaders(
+        {'cache-control': 'max-age=3600', 'etag': 'W/"weak"'},
+        requestTime: now,
+        responseTime: now,
+      ),
+    );
+    await open(f);
+    expect(f.cache.fileSize, 3);
+    expect(ascii.decode(f.backend.received!), 'abc');
     expect(f.cache.isFullyCached, isTrue);
   });
 

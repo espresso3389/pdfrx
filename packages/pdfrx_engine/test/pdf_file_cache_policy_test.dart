@@ -80,7 +80,7 @@ void main() {
   http.StreamedResponse partial(int start, Map<String, String> headers) => http.StreamedResponse(
     Stream.value(data.sublist(start, start + 4)),
     206,
-    headers: {...headers, 'content-range': 'bytes $start-${start + 3}/${data.length}'},
+    headers: {'etag': '"stable"', ...headers, 'content-range': 'bytes $start-${start + 3}/${data.length}'},
   );
   Map<String, String> policy(String cacheControl, {String? etag}) => {
     'cache-control': cacheControl,

@@ -625,6 +625,20 @@ Future<PdfDocument> pdfDocumentFromUri(
       );
     }
 
+    if (!resolvedCache.isFullyCached && !_isStrongEtag(resolvedCache.cacheControlState.etag)) {
+      await _downloadBlock(
+        httpClientWrapper,
+        uri,
+        resolvedCache,
+        progressCallback,
+        0,
+        skipCached: false,
+        useRangeAccess: false,
+        headers: headers,
+        timeout: timeout,
+      );
+    }
+
     // Even complete disk caches have a header and bitmap before the PDF payload.
     final fullyCached = resolvedCache.isFullyCached;
     final document = await entryFunctions.openCustom(
@@ -790,207 +804,234 @@ Future<void> _downloadBlocks(
       }
     }
   }
-  int? fileSize;
-  final blockOffset = blockId * cache.blockSize;
-  final end = blockOffset + cache.blockSize * blockCount;
-  final download = _HttpDownload(httpClientWrapper, timeout);
-  httpClientWrapper.active = download;
-  final request = http.AbortableRequest('GET', uri, abortTrigger: download.abortTrigger)
-    ..headers.addAll({
-      if (useRangeAccess) 'Range': 'bytes=$blockOffset-${end - 1}',
-      if (addCacheControlHeaders) ...cache.cacheControlState.getHeadersForFetch(),
-      ...?headers,
-    });
-  try {
-    final requestTime = DateTime.now();
-    late final http.StreamedResponse response;
+  Future<void> fetch({bool full = false}) async {
+    int? fileSize;
+    final blockOffset = full ? 0 : blockId * cache.blockSize;
+    final end = blockOffset + cache.blockSize * blockCount;
+    final download = _HttpDownload(httpClientWrapper, timeout);
+    httpClientWrapper.active = download;
+    final storedEtag = cache.cacheControlState.etag;
+    final pinnedEtag = !full && !addCacheControlHeaders && cache.cachedBytes > 0 && _isStrongEtag(storedEtag)
+        ? storedEtag
+        : null;
+    final request = http.AbortableRequest('GET', uri, abortTrigger: download.abortTrigger)
+      ..headers.addAll({
+        if (useRangeAccess && !full) 'Range': 'bytes=$blockOffset-${end - 1}',
+        if (addCacheControlHeaders) ...cache.cacheControlState.getHeadersForFetch(),
+        ...?headers,
+        'If-Match': ?pinnedEtag,
+      });
     try {
-      response = await download.send(request);
-    } on TimeoutException {
-      rethrow;
-    } catch (e) {
-      throw PdfException('Failed to download PDF file: $e');
-    }
-    final responseTime = DateTime.now();
-    if (response.statusCode == 304) {
-      while (await download.moveNext()) {}
-      final validators = cache.cacheControlState.getHeadersForFetch();
-      if (!addCacheControlHeaders ||
-          !cache.isInitialized ||
-          validators.isEmpty ||
-          !validators.entries.every((entry) => request.headers[entry.key] == entry.value) ||
-          (cache.cacheControlState.etag == null && request.headers.containsKey('if-none-match'))) {
-        throw const PdfException('Unexpected 304 response without a cached representation to validate');
+      final requestTime = DateTime.now();
+      late final http.StreamedResponse response;
+      try {
+        response = await download.send(request);
+      } on TimeoutException {
+        rethrow;
+      } catch (e) {
+        throw PdfException('Failed to download PDF file: $e');
       }
-      final responseHeaders = {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value};
-      final receivedEtag = responseHeaders['etag']?.trim();
-      final storedEtag = cache.cacheControlState.etag?.trim();
-      if (receivedEtag != null) {
-        // RFC 9111 section 4.3.4: a returned strong validator must identify the
-        // stored representation. Only a weak returned tag permits weak comparison.
-        final matches = receivedEtag.startsWith('W/')
-            ? storedEtag != null &&
-                  receivedEtag.substring(2) == (storedEtag.startsWith('W/') ? storedEtag.substring(2) : storedEtag)
-            : receivedEtag == storedEtag;
-        if (!matches) throw const PdfException('304 ETag does not match the cached representation');
+      final responseTime = DateTime.now();
+      if (response.statusCode == 304) {
+        while (await download.moveNext()) {}
+        final validators = cache.cacheControlState.getHeadersForFetch();
+        if (!addCacheControlHeaders ||
+            !cache.isInitialized ||
+            validators.isEmpty ||
+            !validators.entries.every((entry) => request.headers[entry.key] == entry.value) ||
+            (cache.cacheControlState.etag == null && request.headers.containsKey('if-none-match'))) {
+          throw const PdfException('Unexpected 304 response without a cached representation to validate');
+        }
+        final responseHeaders = {for (final entry in response.headers.entries) entry.key.toLowerCase(): entry.value};
+        final receivedEtag = responseHeaders['etag']?.trim();
+        final storedEtag = cache.cacheControlState.etag?.trim();
+        if (receivedEtag != null) {
+          // RFC 9111 section 4.3.4: a returned strong validator must identify the
+          // stored representation. Only a weak returned tag permits weak comparison.
+          final matches = receivedEtag.startsWith('W/')
+              ? storedEtag != null &&
+                    receivedEtag.substring(2) == (storedEtag.startsWith('W/') ? storedEtag.substring(2) : storedEtag)
+              : receivedEtag == storedEtag;
+          if (!matches) throw const PdfException('304 ETag does not match the cached representation');
+        }
+        final state = cache.cacheControlState.revalidated(
+          responseHeaders,
+          requestTime: requestTime,
+          responseTime: responseTime,
+        );
+        if (receivedEtag == null &&
+            responseHeaders.containsKey('last-modified') &&
+            cache.cacheControlState.etag == null &&
+            state.lastModified != cache.cacheControlState.lastModified) {
+          throw const PdfException('304 Last-Modified does not match the cached representation');
+        }
+        // Retain compatibility with servers omitting validators on 304, but only
+        // after the exact stored conditional above, never a caller's different condition.
+        if (state.cacheControl.noStore) await cache._useMemoryOnly();
+        await cache.setCacheControlState(state);
+        return;
       }
-      final state = cache.cacheControlState.revalidated(
-        responseHeaders,
+
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        throw PdfException('Failed to download PDF file: ${response.statusCode} ${response.reasonPhrase}');
+      }
+
+      if (addCacheControlHeaders || full || !useRangeAccess) {
+        await cache.invalidateCache();
+      }
+
+      final isFullDownload = response.statusCode == 200;
+      if (isFullDownload) {
+        // The server does not support range request and returns the whole file, which starts at byte 0.
+        if (blockOffset != 0) {
+          throw const PdfException('Server ignored the byte-range request for a later block');
+        }
+        // IOClient decodes gzip but keeps the compressed Content-Length header.
+        // Derive the decoded size from the completed stream instead.
+        fileSize = response.headers['content-encoding']?.trim().toLowerCase() == 'gzip' ? null : response.contentLength;
+      } else {
+        final contentRange = response.headers['content-range'];
+        final m = contentRange == null ? null : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(contentRange.trim());
+        if (m == null) {
+          throw PdfException('Invalid Content-Range: $contentRange');
+        }
+        fileSize = int.parse(m.group(3)!);
+        // Bytes written at the wrong offset would be served from the cache as if they were valid.
+        if (int.parse(m.group(1)!) != blockOffset ||
+            int.parse(m.group(2)!) != min(end, fileSize) - 1 ||
+            (cache.isInitialized && cache.fileSize != fileSize)) {
+          throw PdfException('Content-Range $contentRange does not match the requested bytes $blockOffset-${end - 1}');
+        }
+      }
+      final state = HttpCacheControlState.fromHeaders(
+        response.headers,
         requestTime: requestTime,
         responseTime: responseTime,
       );
-      if (receivedEtag == null &&
-          responseHeaders.containsKey('last-modified') &&
-          cache.cacheControlState.etag == null &&
-          state.lastModified != cache.cacheControlState.lastModified) {
-        throw const PdfException('304 Last-Modified does not match the cached representation');
+      if (pinnedEtag != null && (state.etag != pinnedEtag || isFullDownload)) {
+        throw const PdfException('PDF representation changed during a range download');
       }
-      // Retain compatibility with servers omitting validators on 304, but only
-      // after the exact stored conditional above, never a caller's different condition.
+      if (!isFullDownload) {
+        if (!_isStrongEtag(state.etag) && blockOffset == 0 && cache.cachedBytes == 0 && !full) {
+          download.cancel();
+          await fetch(full: true);
+          return;
+        }
+        if (!_isStrongEtag(state.etag) && end < fileSize!) {
+          throw const PdfException('Partial PDF response requires a strong representation validator');
+        }
+        if (full && (blockOffset != 0 || min(end, fileSize!) < fileSize)) {
+          throw const PdfException('Server did not return a complete PDF representation');
+        }
+      }
       if (state.cacheControl.noStore) await cache._useMemoryOnly();
+      if (!cache.isInitialized) {
+        await cache.initializeWithFileSize(fileSize ?? 0, truncateExistingContent: true);
+      }
       await cache.setCacheControlState(state);
-      return;
-    }
 
-    if (response.statusCode != 200 && response.statusCode != 206) {
-      throw PdfException('Failed to download PDF file: ${response.statusCode} ${response.reasonPhrase}');
-    }
-
-    if (addCacheControlHeaders) {
-      await cache.invalidateCache();
-    }
-
-    final isFullDownload = response.statusCode == 200;
-    if (isFullDownload) {
-      // The server does not support range request and returns the whole file, which starts at byte 0.
-      if (blockOffset != 0) {
-        throw const PdfException('Server ignored the byte-range request for a later block');
-      }
-      // IOClient decodes gzip but keeps the compressed Content-Length header.
-      // Derive the decoded size from the completed stream instead.
-      fileSize = response.headers['content-encoding']?.trim().toLowerCase() == 'gzip' ? null : response.contentLength;
-    } else {
-      final contentRange = response.headers['content-range'];
-      final m = contentRange == null ? null : RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(contentRange.trim());
-      if (m == null) {
-        throw PdfException('Invalid Content-Range: $contentRange');
-      }
-      fileSize = int.parse(m.group(3)!);
-      // Bytes written at the wrong offset would be served from the cache as if they were valid.
-      if (int.parse(m.group(1)!) != blockOffset ||
-          int.parse(m.group(2)!) != min(end, fileSize) - 1 ||
-          (cache.isInitialized && cache.fileSize != fileSize)) {
-        throw PdfException('Content-Range $contentRange does not match the requested bytes $blockOffset-${end - 1}');
-      }
-    }
-    final state = HttpCacheControlState.fromHeaders(
-      response.headers,
-      requestTime: requestTime,
-      responseTime: responseTime,
-    );
-    if (state.cacheControl.noStore) await cache._useMemoryOnly();
-    if (!cache.isInitialized) {
-      await cache.initializeWithFileSize(fileSize ?? 0, truncateExistingContent: true);
-    }
-    await cache.setCacheControlState(state);
-
-    var offset = blockOffset;
-    var cachedBytesSoFar = cache.cachedBytes;
-    var bytesThisRequest = 0;
-    const maxWriteBatch = 256 * 1024;
-    final pendingWrite = BytesBuilder();
-    Future<void> flushWrite() async {
-      if (pendingWrite.isEmpty) return;
-      final bytes = pendingWrite.takeBytes();
-      await cache.write(offset, bytes);
-      offset += bytes.length;
-    }
-
-    while (await download.moveNext()) {
-      final bytes = download.current;
-      if (!isFullDownload && bytesThisRequest + bytes.length > min(end, cache.fileSize) - blockOffset) {
-        throw const PdfException('Range response exceeds the requested bytes');
-      }
-      // Fast transports often deliver many small chunks for one coalesced
-      // range. Batch disk seeks/writes without retaining a whole range body.
-      if (bytes.length >= maxWriteBatch) {
-        await flushWrite();
+      var offset = blockOffset;
+      var cachedBytesSoFar = cache.cachedBytes;
+      var bytesThisRequest = 0;
+      const maxWriteBatch = 256 * 1024;
+      final pendingWrite = BytesBuilder();
+      Future<void> flushWrite() async {
+        if (pendingWrite.isEmpty) return;
+        final bytes = pendingWrite.takeBytes();
         await cache.write(offset, bytes);
         offset += bytes.length;
-      } else {
-        if (pendingWrite.length + bytes.length > maxWriteBatch) await flushWrite();
-        pendingWrite.add(bytes);
       }
-      cachedBytesSoFar += bytes.length;
-      bytesThisRequest += bytes.length;
-      Pdfrx.debugBytesFetched += bytes.length;
-      progressCallback?.call(cachedBytesSoFar, fileSize);
-    }
-    await flushWrite();
 
-    if (isFullDownload) {
-      if (fileSize != null) {
-        if (fileSize != bytesThisRequest) {
-          throw PdfException('File size mismatch after full download: expected $fileSize, got $bytesThisRequest');
+      while (await download.moveNext()) {
+        final bytes = download.current;
+        if (!isFullDownload && bytesThisRequest + bytes.length > min(end, cache.fileSize) - blockOffset) {
+          throw const PdfException('Range response exceeds the requested bytes');
         }
-      } else {
-        fileSize = cachedBytesSoFar;
+        // Fast transports often deliver many small chunks for one coalesced
+        // range. Batch disk seeks/writes without retaining a whole range body.
+        if (bytes.length >= maxWriteBatch) {
+          await flushWrite();
+          await cache.write(offset, bytes);
+          offset += bytes.length;
+        } else {
+          if (pendingWrite.length + bytes.length > maxWriteBatch) await flushWrite();
+          pendingWrite.add(bytes);
+        }
+        cachedBytesSoFar += bytes.length;
+        bytesThisRequest += bytes.length;
+        Pdfrx.debugBytesFetched += bytes.length;
+        progressCallback?.call(cachedBytesSoFar, fileSize);
       }
-      await cache.initializeWithFileSize(fileSize, truncateExistingContent: false);
-      await cache.setCached(0, lastBlock: cache.totalBlocks - 1);
-    } else {
-      // Mark only what actually arrived. A block marked resident on bytes that
-      // never landed is unrecoverable: every later read is served from the cache
-      // file, returns the zeroes sitting in the hole, and the page renders blank
-      // with no error and no retry. Short responses should not happen against a
-      // well-behaved server, which is exactly why this needs to be loud.
-      final bytesExpected = min(cache.blockSize * blockCount, cache.fileSize - blockOffset);
-      if (bytesThisRequest < bytesExpected) {
-        final blocksFilled = bytesThisRequest ~/ cache.blockSize;
-        if (Pdfrx.debugLazyLoading) {
+      await flushWrite();
+
+      if (isFullDownload) {
+        if (fileSize != null) {
+          if (fileSize != bytesThisRequest) {
+            throw PdfException('File size mismatch after full download: expected $fileSize, got $bytesThisRequest');
+          }
+        } else {
+          fileSize = cachedBytesSoFar;
+        }
+        await cache.initializeWithFileSize(fileSize, truncateExistingContent: false);
+        await cache.setCached(0, lastBlock: cache.totalBlocks - 1);
+      } else {
+        // Mark only what actually arrived. A block marked resident on bytes that
+        // never landed is unrecoverable: every later read is served from the cache
+        // file, returns the zeroes sitting in the hole, and the page renders blank
+        // with no error and no retry. Short responses should not happen against a
+        // well-behaved server, which is exactly why this needs to be loud.
+        final bytesExpected = min(cache.blockSize * blockCount, cache.fileSize - blockOffset);
+        if (bytesThisRequest < bytesExpected) {
+          final blocksFilled = bytesThisRequest ~/ cache.blockSize;
+          if (Pdfrx.debugLazyLoading) {
+            pdfrxLazyLog(
+              'FETCH block $blockId SHORT -- asked for ${_fmtBytes(bytesExpected)}, got '
+              '${_fmtBytes(bytesThisRequest)}; marking $blocksFilled of $blockCount block(s) resident '
+              'so the rest is re-fetched rather than read back as zeroes',
+            );
+          }
+          if (blocksFilled > 0) {
+            await cache.setCached(blockId, lastBlock: blockId + blocksFilled - 1);
+          }
+          // The pending read must not consume the hole either.
+          throw PdfException(
+            'Short range response for block $blockId: expected $bytesExpected bytes, got $bytesThisRequest',
+          );
+        } else {
+          await cache.setCached(blockId, lastBlock: blockId + blockCount - 1);
+        }
+      }
+
+      if (Pdfrx.debugLazyLoading) {
+        if (isFullDownload) {
           pdfrxLazyLog(
-            'FETCH block $blockId SHORT -- asked for ${_fmtBytes(bytesExpected)}, got '
-            '${_fmtBytes(bytesThisRequest)}; marking $blocksFilled of $blockCount block(s) resident '
-            'so the rest is re-fetched rather than read back as zeroes',
+            'FETCH whole file ${_fmtBytes(bytesThisRequest)} -- the server ignored '
+            'the Range header, so demand paging is NOT in effect',
+          );
+        } else {
+          final resident = cache.fileSize > 0 ? cache.cachedBytes * 100 ~/ cache.fileSize : 0;
+          pdfrxLazyLog(
+            'FETCH block $blockId  bytes=$blockOffset-${end - 1}  HTTP ${response.statusCode}  '
+            'got ${_fmtBytes(bytesThisRequest)}  '
+            'resident ${_fmtBytes(cache.cachedBytes)}/${_fmtBytes(cache.fileSize)} ($resident%)',
           );
         }
-        if (blocksFilled > 0) {
-          await cache.setCached(blockId, lastBlock: blockId + blocksFilled - 1);
-        }
-        // The pending read must not consume the hole either.
-        throw PdfException(
-          'Short range response for block $blockId: expected $bytesExpected bytes, got $bytesThisRequest',
-        );
-      } else {
-        await cache.setCached(blockId, lastBlock: blockId + blockCount - 1);
       }
-    }
-
-    if (Pdfrx.debugLazyLoading) {
-      if (isFullDownload) {
-        pdfrxLazyLog(
-          'FETCH whole file ${_fmtBytes(bytesThisRequest)} -- the server ignored '
-          'the Range header, so demand paging is NOT in effect',
-        );
+    } catch (_) {
+      download.cancel();
+      rethrow;
+    } finally {
+      if (identical(httpClientWrapper.active, download)) httpClientWrapper.active = null;
+      if (download._cancelled) {
+        // The old client is detached. A custom stream may never finish cancelling.
+        download.close().ignore();
       } else {
-        final resident = cache.fileSize > 0 ? cache.cachedBytes * 100 ~/ cache.fileSize : 0;
-        pdfrxLazyLog(
-          'FETCH block $blockId  bytes=$blockOffset-${end - 1}  HTTP ${response.statusCode}  '
-          'got ${_fmtBytes(bytesThisRequest)}  '
-          'resident ${_fmtBytes(cache.cachedBytes)}/${_fmtBytes(cache.fileSize)} ($resident%)',
-        );
+        await download.close();
       }
-    }
-  } catch (_) {
-    download.cancel();
-    rethrow;
-  } finally {
-    if (identical(httpClientWrapper.active, download)) httpClientWrapper.active = null;
-    if (download._cancelled) {
-      // The old client is detached. A custom stream may never finish cancelling.
-      download.close().ignore();
-    } else {
-      await download.close();
     }
   }
+
+  await fetch();
 });
+
+bool _isStrongEtag(String? value) => value != null && value.startsWith('"') && value.endsWith('"');
