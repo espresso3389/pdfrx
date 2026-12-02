@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:pdfrx_engine/native_worker.dart';
+import 'package:pdfrx_engine/src/native/worker.dart';
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 import 'package:test/test.dart';
 
