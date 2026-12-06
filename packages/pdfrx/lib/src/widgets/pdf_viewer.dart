@@ -1191,6 +1191,12 @@ class _PdfViewerState extends State<PdfViewer>
 
         callOnViewerSizeChanged();
       });
+    } else if (isLayoutChanged &&
+        !isViewSizeChanged &&
+        _retargetNavigation != null &&
+        _layout!.pageLayouts.length == oldSnapshot.layout?.pageLayouts.length) {
+      // Re-anchoring would cancel the running jump; move it with its pages instead.
+      _txController.runWithDeferredNotifications(() => _retargetNavigation!(oldSnapshot.layout!));
     } else if (isLayoutChanged && !isViewSizeChanged) {
       // Page sizes changed under the viewer (e.g. progressive loading measured pages above the current one). Re-anchor
       // within this frame: deferring it to a microtask paints one frame of the old matrix over the new layout, and the
@@ -1900,6 +1906,10 @@ class _PdfViewerState extends State<PdfViewer>
 
   /// Last page number that is explicitly requested to go to.
   int? _gotoTargetPageNumber;
+
+  /// Moves the running page-targeted animation from the given previous layout to the current one, or null if no
+  /// such animation runs.
+  void Function(PdfPageLayout oldLayout)? _retargetNavigation;
 
   bool _onKey(PdfViewerKeyHandlerParams params, LogicalKeyboardKey key, bool isRealKeyPress) {
     final result = widget.params.onKey?.call(params, key, isRealKeyPress);
@@ -3814,12 +3824,19 @@ class _PdfViewerState extends State<PdfViewer>
     await _animateTo(destination, duration: duration, anchor: anchor);
   }
 
+  /// Animates to [destination] and returns whether it was reached: false if [destination] is null or a newer
+  /// navigation canceled the animation.
+  ///
+  /// If pages move during the animation (without the page count changing), the destination follows
+  /// [targetPageNumber] and the starting point follows the page shown when the animation started.
   Future<bool> _animateTo(
     Matrix4? destination, {
     Duration duration = const Duration(milliseconds: 200),
     PdfPageAnchor? anchor,
+    int? targetPageNumber,
   }) async {
     Animation<Matrix4>? animation;
+    void Function(PdfPageLayout)? retarget;
     void update() {
       if (_animationResettingGuard != 0) return;
       _txController.setValueWithoutNormalization(animation!.value);
@@ -3832,19 +3849,37 @@ class _PdfViewerState extends State<PdfViewer>
       _animationResettingGuard++;
       _animController.reset();
       _animationResettingGuard--;
+      _retargetNavigation = null;
       final destinationInSafeRange = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
       if (duration == Duration.zero) {
         _txController.setValueWithoutNormalization(destinationInSafeRange);
         return true;
       }
-      animation = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange).animate(_animController);
+      final tween = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange);
+      animation = tween.animate(_animController);
       animation.addListener(update);
+      if (targetPageNumber != null) {
+        final startPageNumber = _pageNumber;
+        _retargetNavigation = retarget = (oldLayout) {
+          // Shift by the pages' displacement only, so the result does not depend on the animation's progress.
+          Matrix4 follow(Matrix4 m, int? pageNumber) {
+            if (pageNumber == null) return m;
+            final d = _layout!.pageLayouts[pageNumber - 1].topLeft - oldLayout.pageLayouts[pageNumber - 1].topLeft;
+            return m.clone()..translateByDouble(-d.dx, -d.dy, 0, 1);
+          }
+
+          tween.begin = follow(tween.begin!, startPageNumber);
+          tween.end = follow(tween.end!, targetPageNumber);
+          _txController.setValueWithoutNormalization(animation!.value);
+        };
+      }
       await _animController.animateTo(1.0, duration: duration, curve: Curves.easeInOut).orCancel;
       return true;
     } on TickerCanceled {
       return false;
     } finally {
       animation?.removeListener(update);
+      if (retarget != null && identical(_retargetNavigation, retarget)) _retargetNavigation = null;
     }
   }
 
@@ -3917,6 +3952,7 @@ class _PdfViewerState extends State<PdfViewer>
       ),
       duration: duration,
       anchor: anchor,
+      targetPageNumber: targetPageNumber,
     );
     if (completed) _setCurrentPageNumber(targetPageNumber);
   }
@@ -3953,6 +3989,7 @@ class _PdfViewerState extends State<PdfViewer>
       ),
       duration: duration,
       anchor: anchor,
+      targetPageNumber: pageNumber,
     );
     if (completed) _setCurrentPageNumber(pageNumber);
   }
@@ -3963,7 +4000,8 @@ class _PdfViewerState extends State<PdfViewer>
     if (dest != null) {
       _gotoTargetPageNumber = dest.pageNumber;
     }
-    if (!await _animateTo(_snapDestination(m, pageNumber: dest?.pageNumber), duration: duration)) return false;
+    final destination = _snapDestination(m, pageNumber: dest?.pageNumber);
+    if (!await _animateTo(destination, duration: duration, targetPageNumber: dest?.pageNumber)) return false;
     if (dest != null) {
       _setCurrentPageNumber(dest.pageNumber);
     }
