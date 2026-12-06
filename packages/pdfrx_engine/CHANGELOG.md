@@ -1,3 +1,8 @@
+# 0.10.2
+
+- Run native PDFium work in steps with the optional `PdfrxCooperativeTaskRunner` interface. Rendering can run between steps, and a document supplied to a task stays open until the task completes. [#891](https://github.com/espresso3389/pdfrx/pull/891)
+- Set `Pdfrx.pinHttpRangeRepresentation` to verify that partial native HTTP responses belong to the same version of a PDF. Enabling it refreshes unverified disk caches and uses a full download when a strong ETag is unavailable. The default continues to allow progressive downloads without an ETag. [#892](https://github.com/espresso3389/pdfrx/pull/892)
+
 # 0.10.1
 
 - Add `PdfPage.loadTextCancellable()`. Native PDFium can skip queued text extraction before it starts. Proxy pages forward cancellation, and existing backends can continue implementing `loadText()`. [#904](https://github.com/espresso3389/pdfrx/pull/904)

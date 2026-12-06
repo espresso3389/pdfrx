@@ -1,3 +1,8 @@
+# 3.4.0
+
+- Keep animated navigation aligned with its destination when page dimensions become available during the animation. This applies to page, rectangle, and PDF link destinations with the built-in sizing delegates. [#896](https://github.com/espresso3389/pdfrx/pull/896)
+- Expose cooperative PDFium tasks and opt-in HTTP range validation through `pdfrx_engine` 0.10.2. Native progressive loading keeps its existing defaults. [#891](https://github.com/espresso3389/pdfrx/pull/891), [#892](https://github.com/espresso3389/pdfrx/pull/892)
+
 # 3.3.0
 
 - Expose cancellable page text extraction through `pdfrx_engine` 0.10.1. Dense in-page searches also yield to cancellation. [#903](https://github.com/espresso3389/pdfrx/pull/903), [#904](https://github.com/espresso3389/pdfrx/pull/904)
