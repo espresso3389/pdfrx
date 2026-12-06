@@ -43,7 +43,7 @@ extension PdfPageProxyExtension on PdfPage {
 }
 
 /// PDF page wrapper that renumbers the page number.
-class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource {
+class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource {
   PdfPageRenumbered(PdfPage basePage, {required this.pageNumber})
     : basePage = basePage.unwrapUntil((p) => p is! PdfPageRenumbered)!;
 
@@ -77,6 +77,10 @@ class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource {
 
   @override
   Future<PdfPageRawText?> loadText() => basePage.loadText();
+
+  @override
+  Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken) =>
+      basePage.loadTextCancellable(cancellationToken);
 
   @override
   Future<List<PdfPageImageObject>> loadImages() => basePage.loadImages();
@@ -115,7 +119,7 @@ class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource {
 }
 
 /// PDF page wrapper that applies an absolute rotation to the base page.
-class PdfPageRotated implements PdfPageProxy, PdfPageSearchTextSource {
+class PdfPageRotated implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource {
   PdfPageRotated(PdfPage basePage, this.rotation) : basePage = basePage.unwrapUntil((p) => p is! PdfPageRotated)!;
 
   @override
@@ -186,6 +190,10 @@ class PdfPageRotated implements PdfPageProxy, PdfPageSearchTextSource {
 
   @override
   Future<PdfPageRawText?> loadText() => basePage.loadText();
+
+  @override
+  Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken) =>
+      basePage.loadTextCancellable(cancellationToken);
 
   @override
   Future<String?> loadSearchTextUncached() => basePage.loadSearchText();

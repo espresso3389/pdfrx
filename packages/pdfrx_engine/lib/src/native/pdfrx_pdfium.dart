@@ -2155,9 +2155,15 @@ class _PdfPagePdfium extends PdfPage
     PdfPageRenderCancellationToken? cancellationToken,
   }) async {
     if (document.isDisposed || !isLoaded) return null;
+    if (cancellationToken != null && cancellationToken is! PdfPageRenderCancellationTokenPdfium) {
+      throw ArgumentError(
+        'cancellationToken must be created by PdfPage.createCancellationToken().',
+        'cancellationToken',
+      );
+    }
     final token = cancellationToken as PdfPageRenderCancellationTokenPdfium?;
     if (token != null && !identical(token.page, this)) {
-      throw ArgumentError('Cancellation token belongs to another page');
+      throw ArgumentError('Cancellation token belongs to another page', 'cancellationToken');
     }
     if (token?.isCanceled == true) return null;
     final flag = token == null ? nullptr.cast<Bool>() : calloc<Bool>();

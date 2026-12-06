@@ -121,13 +121,24 @@ abstract class PdfPage {
   Future<List<PdfPageImageObject>> loadImages();
 }
 
-/// Optional backend cancellation for queued text extraction.
+/// Optional backend capability for text extraction that can be cancelled before it starts.
+///
+/// Use [PdfPageBaseExtensions.loadTextCancellable] rather than calling this directly; it falls back
+/// to [PdfPage.loadText] on backends without this capability. Proxy pages forward it to their base page.
 abstract interface class PdfPageCancelableTextSource {
-  /// Loads raw text while allowing work that has not started to be cancelled.
+  /// Loads the same raw text as [PdfPage.loadText], or null if [cancellationToken] is canceled
+  /// before the extraction starts.
+  ///
+  /// [cancellationToken] must be created by [PdfPage.createCancellationToken] on this page.
+  /// Extraction that has already started is not interrupted.
   Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken);
 }
 
-/// Optional formatted text extraction without retained geometry; preserves structured text exactly.
+/// Optional backend capability for formatted text without retained character geometry.
+///
+/// Implementations must return exactly the [PdfPageBaseExtensions.loadStructuredText]
+/// full text, including the same normalization, whitespace and reading order.
+/// They may still need temporary geometry during extraction and formatting.
 abstract interface class PdfPageSearchTextSource {
   /// Loads formatted text, or null when the page is unavailable.
   Future<String?> loadSearchTextUncached();
@@ -277,12 +288,15 @@ class _PageLinkKey {
 
 /// Extension methods for [PdfPage].
 extension PdfPageBaseExtensions on PdfPage {
-  /// Uses backend cancellation when available; running synchronous extraction cannot be interrupted.
+  /// Loads the same raw text as [PdfPage.loadText], or null if [token] is canceled.
+  ///
+  /// Backends that support it skip extraction that has not started yet; extraction that is already
+  /// running cannot be interrupted. Other backends load the text and return null if [token] was
+  /// canceled meanwhile. [token] must be created by [PdfPage.createCancellationToken] on this page.
   Future<PdfPageRawText?> loadTextCancellable(PdfPageRenderCancellationToken token) async {
     if (token.isCanceled) return null;
-    final page = this;
-    if (page is PdfPageCancelableTextSource) {
-      return (page as PdfPageCancelableTextSource).loadTextWithCancellation(token);
+    if (this case final PdfPageCancelableTextSource source) {
+      return source.loadTextWithCancellation(token);
     }
     final result = await loadText();
     return token.isCanceled ? null : result;
