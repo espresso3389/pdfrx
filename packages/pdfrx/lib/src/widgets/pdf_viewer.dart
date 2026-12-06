@@ -41,6 +41,16 @@ import 'scroll_interaction/pdf_viewer_scroll_interaction_delegate.dart';
 import 'sizing/pdf_viewer_size_delegate.dart';
 import 'zoom_steps/pdf_viewer_zoom_steps_delegate.dart';
 
+@internal
+void invalidateSearchHighlights(PdfViewerController controller) {
+  // Subclasses can customize invalidation, including controllers without an attached viewer.
+  if (controller.runtimeType == PdfViewerController) {
+    controller._state._invalidate();
+  } else {
+    controller.invalidate();
+  }
+}
+
 /// A widget to display PDF document.
 ///
 /// To create a [PdfViewer] widget, use one of the following constructors:
@@ -394,7 +404,11 @@ class _PdfViewerState extends State<PdfViewer>
   @override
   void didUpdateWidget(covariant PdfViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _layoutDirty = true;
+    _layoutDirty =
+        _layoutDirty ||
+        widget.params.layoutStrategy != oldWidget.params.layoutStrategy ||
+        widget.params.boundaryMargin != oldWidget.params.boundaryMargin ||
+        (widget.params.paging != null) != (oldWidget.params.paging != null);
     if (widget.params.linkHandlerParams?.enableAutoLinkDetection !=
         oldWidget.params.linkHandlerParams?.enableAutoLinkDetection) {
       _canvasLinkPainter.resetAll();
