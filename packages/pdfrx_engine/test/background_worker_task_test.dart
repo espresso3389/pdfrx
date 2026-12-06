@@ -69,6 +69,21 @@ void main() {
     });
   }
 
+  test('a blocked task with no owner is disposed and the worker remains usable', () async {
+    final events = ReceivePort();
+    final disposed = events.first;
+    try {
+      await expectLater(
+        BackgroundWorker.computeTask(_TestTask.new, (steps: 1, error: 7, port: events.sendPort, exclusive: false)),
+        throwsA(isA<Exception>().having((e) => e.toString(), 'error', contains('without a runnable resource owner'))),
+      );
+      expect(await disposed, 'disposed');
+      expect(await BackgroundWorker.compute((_) => 42, null), 42);
+    } finally {
+      events.close();
+    }
+  });
+
   test('task factory errors complete the request', () async {
     await expectLater(
       BackgroundWorker.computeTask<int, int>((_) => throw StateError('factory failed'), 0),
@@ -216,6 +231,7 @@ class _TestTask extends BackgroundWorkerTask<int> {
 
   @override
   bool get isReady {
+    if (params.error == 7) return false;
     if (params.error == 5) throw StateError('stage 5');
     return !params.exclusive || _ownsResource || !_owned;
   }
