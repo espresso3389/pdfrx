@@ -780,6 +780,7 @@ class _PdfViewerState extends State<PdfViewer>
         _canvasLinkPainter.releaseLinksForPage(change.key);
         _textCache?.invalidate(change.key);
         _textSelectionIndexes.invalidate(change.key);
+        _textSemanticsCache.invalidatePage(change.key);
       }
       // Only drop the selection if one of the changed pages is actually part of it;
       // otherwise incremental loading of unrelated pages would keep clearing it.
@@ -5582,21 +5583,6 @@ class _PdfPageImageCache {
     final tokens = cancellationTokens[pageNumber];
     tokens?.remove(token);
     if (tokens?.isEmpty ?? false) cancellationTokens.remove(pageNumber);
-  }
-
-  void releasePartialImages() {
-    for (final request in pageImagePartialRenderingRequests.values) {
-      request.cancel();
-    }
-    pageImagePartialRenderingRequests.clear();
-    for (final image in pageImagesPartial.values) {
-      image.dispose();
-    }
-    pageImagesPartial.clear();
-    for (final failure in partialRenderFailures.values) {
-      failure.dispose();
-    }
-    partialRenderFailures.clear();
   }
 
   void releaseAllImages() {

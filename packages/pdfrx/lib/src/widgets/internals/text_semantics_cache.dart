@@ -31,6 +31,15 @@ class PdfTextSemanticsCache {
     return lines;
   }
 
+  /// Drops cached lines for [pageNumber] so replaced page texts are not kept alive.
+  void invalidatePage(int pageNumber) {
+    _entries.removeWhere((text, _) {
+      if (text.pageNumber != pageNumber) return false;
+      _characters -= text.fullText.length;
+      return true;
+    });
+  }
+
   void clear() {
     _entries.clear();
     _characters = 0;

@@ -2,8 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:pdfrx/src/widgets/internals/text_semantics_cache.dart';
 
-PdfPageText text(String value) => PdfPageText(
-  pageNumber: 1,
+PdfPageText text(String value, {int pageNumber = 1}) => PdfPageText(
+  pageNumber: pageNumber,
   fullText: value,
   charRects: [for (var i = 0; i < value.length; i++) PdfRect(i.toDouble(), 10, i + 1.0, 0)],
   fragments: const [],
@@ -53,6 +53,18 @@ void main() {
     expect(cache.lines(second), isNot(same(secondLines)));
     final oversized = text('123456789');
     expect(cache.lines(oversized), isNot(same(cache.lines(oversized))));
+  });
+
+  test('invalidating a page drops only that page and frees its budget', () {
+    final cache = PdfTextSemanticsCache(maximumCharacters: 8, maximumPages: 4);
+    final first = text('abcd');
+    final second = text('efgh', pageNumber: 2);
+    final firstLines = cache.lines(first);
+    final secondLines = cache.lines(second);
+    cache.invalidatePage(1);
+    expect(cache.lines(second), same(secondLines));
+    expect(cache.lines(first), isNot(same(firstLines)));
+    expect(cache.lines(second), same(secondLines));
   });
 }
 
