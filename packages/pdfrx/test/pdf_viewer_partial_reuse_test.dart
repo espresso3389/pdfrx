@@ -14,6 +14,23 @@ void main() {
   setUp(() => pdfrxInitialize());
 
   for (final shared in [false, true]) {
+    _testWidgets('goToPosition reuses covered partials with shared budget $shared', (tester) async {
+      final fixture = await _Fixture.open(tester, shared: shared);
+      await fixture.center(tester);
+      final before = fixture.document.calls.length;
+      for (var i = 1; i <= 20; i++) {
+        final matrix = fixture.controller.calcMatrixFor(fixture.centerPoint + Offset(i * 0.5, 0), zoom: 2);
+        await fixture.controller.goToPosition(
+          documentOffset: Offset(-matrix.storage[12] / 2, -matrix.storage[13] / 2),
+          zoom: 2,
+        );
+        await tester.pump();
+        await _pumpUntil(tester, () => fixture.ready);
+      }
+      expect(fixture.document.calls.length, before);
+      await fixture.close(tester);
+    });
+
     _testWidgets('twenty small pans reuse one partial with a ${shared ? 'shared' : 'local'} budget', (tester) async {
       final fixture = await _Fixture.open(tester, shared: shared);
       await fixture.center(tester);
