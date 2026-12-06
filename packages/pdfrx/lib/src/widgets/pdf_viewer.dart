@@ -2683,12 +2683,17 @@ class _PdfViewerState extends State<PdfViewer>
       // for every page in the cache extent even when nothing can select it --
       // and on a scanned document that means parsing the entire content stream,
       // on the same worker isolate the render needs, to return zero fragments.
-      // Only visible (pinned) pages repaint on load: when the cache extent has more pages than the
-      // text cache holds, repainting for the others evicts and reloads them in an endless loop.
+      // Only pages that are visible when their text arrives repaint: when the cache extent has more
+      // pages than the text cache holds, repainting for the others evicts and reloads them in an
+      // endless loop. Visibility is checked on completion because a page can scroll into view while
+      // its prefetch is still pending, and later requests share that pending load.
+      final pageNumber = page.pageNumber;
       final text = isTextSelectionEnabled
           ? _getCachedTextOrDelayLoadText(
-              page.pageNumber,
-              invalidate: cache.visiblePageNumbers.contains(page.pageNumber),
+              pageNumber,
+              onTextLoaded: () {
+                if (cache.visiblePageNumbers.contains(pageNumber)) _invalidate();
+              },
             )
           : null;
       if (text != null) {

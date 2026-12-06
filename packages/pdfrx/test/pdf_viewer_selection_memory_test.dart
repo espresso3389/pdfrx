@@ -412,6 +412,23 @@ void main() {
     expect(cache.length, lessThanOrEqualTo(cache.maximumPages));
     await _unmount(tester);
   });
+
+  testWidgets('a prefetched page repaints when its text arrives after it scrolls into view', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final document = _Document(10);
+    addTearDown(document.dispose);
+    final gate = document.block(3);
+    final controller = await _mount(tester, document, verticalCacheExtent: 4);
+    await _pumpUntil(tester, () => gate.started.isCompleted);
+    await controller.goToPage(pageNumber: 3, duration: Duration.zero);
+    await _pumpFrames(tester, 5);
+    expect(find.bySemanticsLabel(document.textForPage(3)), findsNothing);
+    gate.release.complete();
+    await _pumpFrames(tester, 5);
+    expect(find.bySemanticsLabel(document.textForPage(3)), findsOneWidget);
+    await _unmount(tester);
+    semantics.dispose();
+  });
 }
 
 List<String> _recordClipboardWrites(WidgetTester tester) {
