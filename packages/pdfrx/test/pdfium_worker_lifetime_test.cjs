@@ -418,7 +418,7 @@ test('bundled WASM releases range handles, callbacks, and allocations across 20 
         nativeClosed = false;
         forcedWait = true;
         var availability = rangeDocumentAvailabilities[document.docHandle];
-        availability.cache.ranges = [];
+        availability.cache.ranges = new PdfSparseRangeIndex();
         availability.takeSegments = () => [{ offset: 0, end: 1 }];
       `);
       const started = deferred(), release = deferred();

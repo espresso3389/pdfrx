@@ -27,6 +27,7 @@ import 'internals/page_link_loader.dart';
 import 'internals/pdf_error_widget.dart';
 import 'internals/pdf_viewer_key_handler.dart';
 import 'internals/text_selection_index.dart';
+import 'internals/text_semantics_cache.dart';
 import 'internals/widget_size_sniffer.dart';
 import 'layout/pdf_fit_mode.dart';
 import 'layout/pdf_page_layout_strategy.dart';
@@ -300,6 +301,7 @@ class _PdfViewerState extends State<PdfViewer>
   final _updateStream = BehaviorSubject<Matrix4>();
 
   final _textSelectionIndexes = TextSelectionIndexCache();
+  final _textSemanticsCache = PdfTextSemanticsCache();
   PdfPageTextCache? _textCache;
   PdfPageTextCacheLease? _textCacheLease;
   ({int? first, int? last, List<int> visible})? _textCachePins;
@@ -540,6 +542,7 @@ class _PdfViewerState extends State<PdfViewer>
     _textCacheLease = null;
     _textCachePins = null;
     _textCache = null;
+    _textSemanticsCache.clear();
     _textSelectionIndexes.clear();
     _pendingTextLoads.clear();
     _clearTextSelections(invalidate: false);
@@ -777,6 +780,7 @@ class _PdfViewerState extends State<PdfViewer>
         _canvasLinkPainter.releaseLinksForPage(change.key);
         _textCache?.invalidate(change.key);
         _textSelectionIndexes.invalidate(change.key);
+        _textSemanticsCache.invalidatePage(change.key);
       }
       // Only drop the selection if one of the changed pages is actually part of it;
       // otherwise incremental loading of unrelated pages would keep clearing it.
@@ -2275,9 +2279,9 @@ class _PdfViewerState extends State<PdfViewer>
 
       final children = <Widget>[];
       final text = _getCachedTextOrDelayLoadText(page.pageNumber);
-      if (text != null && text.fullText.trim().isNotEmpty && text.charRects.isNotEmpty) {
+      if (text != null && text.fullText.isNotEmpty && text.charRects.isNotEmpty) {
         var lineIndex = 0;
-        for (final line in _enumerateTextSemanticsLines(text)) {
+        for (final line in _textSemanticsCache.lines(text)) {
           final lineRect = line.bounds.toRectInDocument(page: page, pageRect: pageRect);
           final rectExternal = _documentToRenderBox(lineRect, renderBox);
           if (rectExternal == null || rectExternal.isEmpty) continue;
@@ -2351,28 +2355,6 @@ class _PdfViewerState extends State<PdfViewer>
     }
 
     return widgets;
-  }
-
-  Iterable<({String text, PdfRect bounds, PdfTextDirection direction})> _enumerateTextSemanticsLines(
-    PdfPageText pageText,
-  ) sync* {
-    var lineStart = 0;
-    for (var i = 0; i <= pageText.fullText.length; i++) {
-      if (i < pageText.fullText.length && pageText.fullText.codeUnitAt(i) != 0x0a) continue;
-
-      final lineEnd = i;
-      if (lineStart < lineEnd) {
-        final lineText = pageText.fullText.substring(lineStart, lineEnd).trim();
-        if (lineText.isNotEmpty) {
-          yield (
-            text: lineText,
-            bounds: pageText.charRects.boundingRect(start: lineStart, end: lineEnd),
-            direction: pageText.getFragmentForTextIndex(lineStart)?.direction ?? PdfTextDirection.ltr,
-          );
-        }
-      }
-      lineStart = i + 1;
-    }
   }
 
   TextDirection _toFlutterTextDirection(PdfTextDirection direction) {
@@ -2701,7 +2683,19 @@ class _PdfViewerState extends State<PdfViewer>
       // for every page in the cache extent even when nothing can select it --
       // and on a scanned document that means parsing the entire content stream,
       // on the same worker isolate the render needs, to return zero fragments.
-      final text = isTextSelectionEnabled ? _getCachedTextOrDelayLoadText(page.pageNumber) : null;
+      // Only pages that are visible when their text arrives repaint: when the cache extent has more
+      // pages than the text cache holds, repainting for the others evicts and reloads them in an
+      // endless loop. Visibility is checked on completion because a page can scroll into view while
+      // its prefetch is still pending, and later requests share that pending load.
+      final pageNumber = page.pageNumber;
+      final text = isTextSelectionEnabled
+          ? _getCachedTextOrDelayLoadText(
+              pageNumber,
+              onTextLoaded: () {
+                if (cache.visiblePageNumbers.contains(pageNumber)) _invalidate();
+              },
+            )
+          : null;
       if (text != null) {
         final selectionInPage = _loadTextSelectionForPageNumber(page.pageNumber);
         if (selectionInPage != null) {
@@ -3120,6 +3114,7 @@ class _PdfViewerState extends State<PdfViewer>
     if (!keepSelection) _clearTextSelections(invalidate: false);
     _updateTextCachePins(keepVisible: keepVisible, keepSelection: keepSelection);
     _textCache?.clear(keepPinned: true);
+    _textSemanticsCache.clear();
     _textSelectionIndexes.clear();
     _canvasLinkPainter.resetAll();
     _releaseCachedImages(keepVisible: keepVisible && widget.params.isVisible);
@@ -3898,10 +3893,6 @@ class _PdfViewerState extends State<PdfViewer>
     Duration duration = const Duration(milliseconds: 0),
     double? zoom,
   }) async {
-    // Clear any cached partial images to avoid stale tiles after
-    // going to the new matrix
-    _imageCache.releasePartialImages();
-
     zoom = zoom ?? _currentZoom;
     final tx = -documentOffset.dx * zoom;
     final ty = -documentOffset.dy * zoom;
@@ -5597,21 +5588,6 @@ class _PdfPageImageCache {
     final tokens = cancellationTokens[pageNumber];
     tokens?.remove(token);
     if (tokens?.isEmpty ?? false) cancellationTokens.remove(pageNumber);
-  }
-
-  void releasePartialImages() {
-    for (final request in pageImagePartialRenderingRequests.values) {
-      request.cancel();
-    }
-    pageImagePartialRenderingRequests.clear();
-    for (final image in pageImagesPartial.values) {
-      image.dispose();
-    }
-    pageImagesPartial.clear();
-    for (final failure in partialRenderFailures.values) {
-      failure.dispose();
-    }
-    partialRenderFailures.clear();
   }
 
   void releaseAllImages() {
