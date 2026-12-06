@@ -2706,7 +2706,7 @@ class _PdfViewerState extends State<PdfViewer>
       }
 
       if ((!enableLowResolutionPagePreview || pageScale > shownPreviewScale) && partial != null) {
-        partial.draw(canvas, filterQuality, pageImageColorFilter);
+        partial.draw(canvas, rect, filterQuality, pageImageColorFilter);
       }
 
       if (paintedVisiblePages != null && cache.visiblePageNumbers.contains(page.pageNumber)) {
@@ -5961,13 +5961,24 @@ class _PdfImageWithScaleAndRect extends _PdfImageWithScale {
   int get bottom => top + height;
   int get right => left + width;
 
-  void draw(Canvas canvas, [FilterQuality filterQuality = FilterQuality.low, ColorFilter? colorFilter]) {
+  /// Draws the image on the page at [pageRect], its current place in the layout. The image was rendered for
+  /// [PartialRenderingRegion.pageRect]; when measuring other pages has moved the page since then, the image moves
+  /// with it until its replacement is rendered.
+  void draw(Canvas canvas, Rect pageRect, [FilterQuality filterQuality = FilterQuality.low, ColorFilter? colorFilter]) {
+    final renderedPageRect = region.pageRect;
     canvas.save();
-    canvas.clipRect(region.pageRect);
+    canvas.clipRect(pageRect);
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-      rect,
+      pageRect == renderedPageRect
+          ? rect
+          : Rect.fromLTRB(
+              pageRect.left + (rect.left - renderedPageRect.left) * pageRect.width / renderedPageRect.width,
+              pageRect.top + (rect.top - renderedPageRect.top) * pageRect.height / renderedPageRect.height,
+              pageRect.left + (rect.right - renderedPageRect.left) * pageRect.width / renderedPageRect.width,
+              pageRect.top + (rect.bottom - renderedPageRect.top) * pageRect.height / renderedPageRect.height,
+            ),
       Paint()
         ..filterQuality = filterQuality
         ..colorFilter = colorFilter,
