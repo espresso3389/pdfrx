@@ -127,7 +127,11 @@ void main() {
   http.StreamedResponse range(int start) => http.StreamedResponse(
     Stream.value(bytes.sublist(start, start + 4)),
     206,
-    headers: {'content-range': 'bytes $start-${start + 3}/${bytes.length}', 'cache-control': 'max-age=600'},
+    headers: {
+      'etag': '"stable"',
+      'content-range': 'bytes $start-${start + 3}/${bytes.length}',
+      'cache-control': 'max-age=600',
+    },
   );
 
   Future<_Document> open({Duration? requestTimeout = timeout, PdfDownloadProgressCallback? progress}) async =>
@@ -190,7 +194,7 @@ void main() {
     final bodyStarted = Completer<void>();
     final stalled = StreamController<List<int>>(onListen: bodyStarted.complete, onCancel: () => cleanup.future);
     respond = (request) => request.headers['range'] == 'bytes=4-7'
-        ? http.StreamedResponse(stalled.stream, 206, headers: {'content-range': 'bytes 4-7/12'})
+        ? http.StreamedResponse(stalled.stream, 206, headers: {'etag': '"stable"', 'content-range': 'bytes 4-7/12'})
         : range(request.headers['range'] == 'bytes=0-3' ? 0 : 8);
     final document = await open();
     addTearDown(document.dispose);
@@ -216,7 +220,10 @@ void main() {
       if (start == 4 && failMiddle) {
         failMiddle = false;
         stalled.controller.add(bytes.sublist(4, 6));
-        return stalled.response(status: 206, headers: {'content-range': 'bytes 4-7/${bytes.length}'});
+        return stalled.response(
+          status: 206,
+          headers: {'etag': '"stable"', 'content-range': 'bytes 4-7/${bytes.length}'},
+        );
       }
       return range(start);
     };
@@ -336,7 +343,10 @@ void main() {
           broken.controller.add(bytes.sublist(4, 6));
           if (failure == 'disconnect') broken.controller.addError(const HttpException('Connection lost'));
           unawaited(broken.controller.close());
-          return broken.response(status: 206, headers: {'content-range': 'bytes 4-7/${bytes.length}'});
+          return broken.response(
+            status: 206,
+            headers: {'etag': '"stable"', 'content-range': 'bytes 4-7/${bytes.length}'},
+          );
         }
         return range(start);
       };
