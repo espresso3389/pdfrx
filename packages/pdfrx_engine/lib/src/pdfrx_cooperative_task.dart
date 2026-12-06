@@ -7,7 +7,7 @@ import 'pdf_document.dart';
 
 /// Scheduling priority of work on the native PDFium worker.
 ///
-/// All PDFium work in the process funnels through a single worker isolate, so a long run of background work
+/// Each native PDFium backend schedules its work through a worker isolate, so a long run of background work
 /// (text extraction, outline parsing, document loading, ...) can delay latency-sensitive work such as rendering the
 /// pages currently on screen. The worker keeps one queue per priority and always picks the pending item of the highest
 /// priority; items of the same priority run in FIFO order.
@@ -25,8 +25,8 @@ enum BackgroundWorkerPriority {
 /// A synchronous native task that yields between units of work.
 ///
 /// Instances are created and retained on the worker isolate. Native calls belong in [run] and [dispose], which run on
-/// the PDFium worker without overlapping any other PDFium call. Readiness must depend only on resources released by
-/// another queued task; a task that is not ready fails with a [StateError] once no other queued work can run.
+/// the PDFium worker and participate in the process gate when enabled. Readiness must depend only on resources released by
+/// another queued task; the caller's future fails once no queued work can run.
 abstract class BackgroundWorkerTask<R> {
   /// Whether this task can acquire its resources or resume its existing work.
   bool get isReady => true;
@@ -60,7 +60,8 @@ abstract interface class PdfrxCooperativeTaskRunner {
   /// the task completes because [document] stays open until then; otherwise it is null. A step does not start, and a
   /// canceled task is not drained, while a progressive page render is paused on [document]. Other work, including
   /// renders of [document], may run between steps, so a step must not leave a PDFium operation on the document
-  /// unfinished. A task whose [BackgroundWorkerTask.isReady] stays false keeps [document] open, and its disposal
+  /// unfinished. The handle is borrowed. Do not close it, retain it after completion, or use native handles in
+  /// the factory or scheduling getters. A task whose [BackgroundWorkerTask.isReady] stays false keeps [document] open, and its disposal
   /// waiting, until no other queued work can run.
   ///
   /// Without [document], the task waits until no page render of any document is paused, which may take long while
