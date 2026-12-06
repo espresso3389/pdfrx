@@ -2685,7 +2685,7 @@ void main() {
   }
 
   group('pages measured during an animated jump', () {
-    /// Jumps from page 2 to page 8 while pages 4 and 5 are measured [measureAtMs] into the 500 ms animation (or
+    /// Jumps from page 2 to page 8 while pages 4, 5 and 8 are measured [measureAtMs] into the 500 ms animation (or
     /// before it starts when null); returns where page 8 lands in the view and the reported page changes.
     Future<(Offset, List<int?>)> jump(
       WidgetTester tester,
@@ -2696,7 +2696,7 @@ void main() {
       bool paged = false,
     }) async {
       final document = _TestDocument(10, loadAllOnProgressive: false, unloadedPageHeight: 400);
-      document.loadPagesForTest([2, 8]);
+      document.loadPagesForTest([2]);
       final controller = PdfViewerController();
       final pageChanges = <int?>[];
       await tester.pumpWidget(
@@ -2723,7 +2723,7 @@ void main() {
         await _pumpPaintWork(tester);
       }
       if (measureAtMs == null) {
-        document.loadPagesForTest([4, 5]);
+        document.loadPagesForTest([4, 5, 8]);
         await _pumpPaintWork(tester);
       }
       expect(controller.pageNumber, 2);
@@ -2738,7 +2738,7 @@ void main() {
       if (measureAtMs != null) {
         await tester.pump(Duration(milliseconds: measureAtMs));
         final targetTop = controller.layout.pageLayouts[7].top;
-        document.loadPagesForTest([4, 5]);
+        document.loadPagesForTest([4, 5, 8]);
         await tester.pump();
         // The layout follows the measured pages at once, while the jump keeps going.
         expect(controller.layout.pageLayouts[7].top, greaterThan(targetTop));
