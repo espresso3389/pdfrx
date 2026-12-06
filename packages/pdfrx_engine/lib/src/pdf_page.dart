@@ -121,6 +121,19 @@ abstract class PdfPage {
   Future<List<PdfPageImageObject>> loadImages();
 }
 
+/// Optional backend capability for text extraction that can be cancelled before it starts.
+///
+/// Use [PdfPageBaseExtensions.loadTextCancellable] rather than calling this directly; it falls back
+/// to [PdfPage.loadText] on backends without this capability. Proxy pages forward it to their base page.
+abstract interface class PdfPageCancelableTextSource {
+  /// Loads the same raw text as [PdfPage.loadText], or null if [cancellationToken] is canceled
+  /// before the extraction starts.
+  ///
+  /// [cancellationToken] must be created by [PdfPage.createCancellationToken] on this page.
+  /// Extraction that has already started is not interrupted.
+  Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken);
+}
+
 /// Optional backend capability for formatted text without retained character geometry.
 ///
 /// Implementations must return exactly the [PdfPageBaseExtensions.loadStructuredText]
@@ -275,6 +288,20 @@ class _PageLinkKey {
 
 /// Extension methods for [PdfPage].
 extension PdfPageBaseExtensions on PdfPage {
+  /// Loads the same raw text as [PdfPage.loadText], or null if [token] is canceled.
+  ///
+  /// Backends that support it skip extraction that has not started yet; extraction that is already
+  /// running cannot be interrupted. Other backends load the text and return null if [token] was
+  /// canceled meanwhile. [token] must be created by [PdfPage.createCancellationToken] on this page.
+  Future<PdfPageRawText?> loadTextCancellable(PdfPageRenderCancellationToken token) async {
+    if (token.isCanceled) return null;
+    if (this case final PdfPageCancelableTextSource source) {
+      return source.loadTextWithCancellation(token);
+    }
+    final result = await loadText();
+    return token.isCanceled ? null : result;
+  }
+
   /// Loads the same text as [loadStructuredText], without returning geometry.
   ///
   /// Native PDFium formats on its worker and transfers only a string. Backends
