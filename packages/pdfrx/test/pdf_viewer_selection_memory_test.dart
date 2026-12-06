@@ -398,6 +398,20 @@ void main() {
     expect(selection.selectedTextIfLoaded, newText);
     await _unmount(tester);
   });
+
+  testWidgets('an idle viewer does not keep reloading text for pages outside the viewport', (tester) async {
+    final document = _Document(60);
+    addTearDown(document.dispose);
+    // The cache extent paints more pages than the text cache can hold.
+    await _mount(tester, document, verticalCacheExtent: 40);
+    final cache = PdfPageTextCache.forDocument(document);
+    await _pumpFrames(tester, 30);
+    final loads = document.loads;
+    await _pumpFrames(tester, 30);
+    expect(document.loads, loads);
+    expect(cache.length, lessThanOrEqualTo(cache.maximumPages));
+    await _unmount(tester);
+  });
 }
 
 List<String> _recordClipboardWrites(WidgetTester tester) {
@@ -410,15 +424,22 @@ List<String> _recordClipboardWrites(WidgetTester tester) {
   return writes;
 }
 
-Future<PdfViewerController> _mount(WidgetTester tester, _Document document) async {
+Future<PdfViewerController> _mount(WidgetTester tester, _Document document, {double verticalCacheExtent = 0}) async {
   final controller = PdfViewerController();
   var ready = false;
-  await tester.pumpWidget(_viewer(document, controller, onReady: () => ready = true));
+  await tester.pumpWidget(
+    _viewer(document, controller, verticalCacheExtent: verticalCacheExtent, onReady: () => ready = true),
+  );
   await _pumpUntil(tester, () => ready);
   return controller;
 }
 
-Widget _viewer(_Document document, PdfViewerController controller, {void Function()? onReady}) => MaterialApp(
+Widget _viewer(
+  _Document document,
+  PdfViewerController controller, {
+  double verticalCacheExtent = 0,
+  void Function()? onReady,
+}) => MaterialApp(
   home: SizedBox(
     width: 500,
     height: 400,
@@ -428,7 +449,7 @@ Widget _viewer(_Document document, PdfViewerController controller, {void Functio
       params: PdfViewerParams(
         onViewerReady: (_, _) => onReady?.call(),
         horizontalCacheExtent: 0,
-        verticalCacheExtent: 0,
+        verticalCacheExtent: verticalCacheExtent,
         textSelectionParams: const PdfTextSelectionParams(showContextMenuAutomatically: false),
       ),
     ),
@@ -441,6 +462,13 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
   }
   expect(condition(), isTrue);
+}
+
+Future<void> _pumpFrames(WidgetTester tester, int frames) async {
+  for (var frame = 0; frame < frames; frame++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
+  }
 }
 
 Future<void> _unmount(WidgetTester tester) async {
