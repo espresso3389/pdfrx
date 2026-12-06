@@ -2,6 +2,8 @@
 // /tmp/pdf-search-benchmark [input.pdf|-] [rounds=5] [trials=3] [negative|dense] [dense-query]
 // With no input, generates an 80-page deterministic text PDF. Timings are
 // diagnostic measurements, not CI thresholds or whole-viewer performance claims.
+// Set PDFRX_BENCHMARK_HEBREW=1 for Hebrew normalization and legacy decoding.
+// Set PDFRX_BENCHMARK_FALLBACK_FONT to a font path to resolve missing fonts before timing.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -15,25 +17,42 @@ Future<void> main(List<String> args) async {
   final trials = args.length > 2 ? int.parse(args[2]) : 3;
   final dense = args.length > 3 && args[3] == 'dense';
   final denseQuery = args.length > 4 ? args[4] : null;
+  if (!dense && denseQuery != null) throw ArgumentError('A custom query requires dense mode.');
   pdfrxInitialize();
-  Pdfrx.normalizeHebrewText = true;
-  Pdfrx.decodeLegacyHebrewText = true;
+  if (Platform.environment['PDFRX_BENCHMARK_HEBREW'] == '1') {
+    Pdfrx.normalizeHebrewText = true;
+    Pdfrx.decodeLegacyHebrewText = true;
+  }
   final fallbackFont = Platform.environment['PDFRX_BENCHMARK_FALLBACK_FONT'];
-  final manager = PdfFontManager.platform(resolvers: [if (fallbackFont != null) _FallbackFont(fallbackFont)]);
   // Warm PDFium, native hooks and fonts before measuring either path.
   final warmup = await PdfDocument.openData(input);
-  final missingFonts = <PdfFontQuery>[];
-  final subscription = warmup.events.listen((event) {
-    if (event is PdfDocumentMissingFontsEvent) missingFonts.addAll(event.missingFonts);
-  });
-  for (final page in warmup.pages) {
-    await page.loadStructuredText();
+  try {
+    if (fallbackFont == null) {
+      await warmup.pages.first.loadStructuredText();
+    } else {
+      final missingFonts = <(String, int, bool, PdfFontCharset, int), PdfFontQuery>{};
+      final subscription = warmup.events.listen((event) {
+        if (event is PdfDocumentMissingFontsEvent) {
+          for (final q in event.missingFonts) {
+            missingFonts[(q.face, q.weight, q.isItalic, q.charset, q.pitchFamily)] = q;
+          }
+        }
+      });
+      try {
+        for (final page in warmup.pages) {
+          await page.loadStructuredText();
+        }
+        await Future<void>.delayed(Duration.zero);
+      } finally {
+        await subscription.cancel();
+      }
+      await PdfFontManager.platform(resolvers: [_FallbackFont(fallbackFont)])
+          .loadMissingFonts(missingFonts.values.toList());
+    }
+    await warmup.pages.first.loadSearchText();
+  } finally {
+    await warmup.dispose();
   }
-  await warmup.pages.first.loadSearchText();
-  await Future<void>.delayed(Duration.zero);
-  await subscription.cancel();
-  await manager.loadMissingFonts(missingFonts);
-  await warmup.dispose();
   final results = <Map<String, Object>>[];
   String? expectedTextHash;
   for (var trial = 0; trial < trials; trial++) {
@@ -53,7 +72,7 @@ Future<void> main(List<String> args) async {
           var rectangles = 0;
           var transferredUnits = 0;
           var matches = 0;
-          final pageHashes = <String>[];
+          final pageTexts = <String>[];
           final query = dense
               ? denseQuery ?? ['Ordinary', 'searchable', 'document', 'text', 'line'][round % 5]
               : '__missing_query_$round';
@@ -79,9 +98,11 @@ Future<void> main(List<String> args) async {
               }
               if (!dense) throw StateError('Unexpected match');
             }
-            pageHashes.add(sha256.convert(utf8.encode(text)).toString());
+            pageTexts.add(text);
           }
+          clock.stop();
           times.add(clock.elapsedMicroseconds / 1000);
+          final pageHashes = pageTexts.map((text) => sha256.convert(utf8.encode(text)).toString());
           final textHash = sha256.convert(ascii.encode(pageHashes.join('\n'))).toString();
           expectedTextHash ??= textHash;
           if (textHash != expectedTextHash) throw StateError('Canonical text differs between search paths.');
@@ -129,7 +150,7 @@ Future<void> main(List<String> args) async {
       'note':
           'Cache bytes are conservative estimates, not RSS. Only compact miss strings cross the worker boundary; '
           'structured rectangle counts describe the caller result, not measured transport bytes. '
-          'Scan timing includes per-page SHA-256 parity checks.',
+          'Text parity is checked after each timed scan.',
       'results': results,
     }),
   );
