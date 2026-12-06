@@ -37,6 +37,7 @@ import '../pdf_rect.dart';
 import '../pdf_text.dart';
 import '../pdf_text_formatter.dart';
 import '../pdfrx.dart';
+import '../pdfrx_cooperative_task.dart';
 import '../pdfrx_entry_functions.dart';
 import '../utils/shuffle_in_place.dart';
 import 'pdf_file_cache.dart';
@@ -517,7 +518,7 @@ _PdfLoadResult _pdfLoadResult(pdfium_bindings.FPDF_DOCUMENT Function() load) {
   });
 }
 
-class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
+class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions, PdfrxCooperativeTaskRunner {
   PdfrxEntryFunctionsImpl();
 
   @override
@@ -531,6 +532,31 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
   @override
   Future<R> compute<M, R>(FutureOr<R> Function(M message) callback, M message) async {
     return await BackgroundWorker.compute(callback, message);
+  }
+
+  @override
+  Future<R> computeCooperativeTask<M, R>(
+    BackgroundWorkerTask<R> Function(M message, int? nativeDocumentHandle) createTask,
+    M message, {
+    PdfDocument? document,
+    BackgroundWorkerPriority? priority,
+  }) async {
+    final pdfiumDocument = switch (document) {
+      null => null,
+      final _PdfDocumentPdfium document => document,
+      _ => throw ArgumentError.value(document, 'document', 'Not a PDFium document'),
+    };
+    Future<R> compute() async {
+      final result = await BackgroundWorker.computeTask(
+        (params) => _CooperativeTask(params.createTask(params.message, params.document), params.document),
+        (createTask: createTask, message: message, document: pdfiumDocument?.document.address),
+        priority: priority,
+      );
+      pdfiumDocument?._notifyMissingFonts(result.missingFonts);
+      return result.value;
+    }
+
+    return pdfiumDocument == null ? compute() : pdfiumDocument._lifetime.use(compute);
   }
 
   @override
@@ -2686,6 +2712,31 @@ class _PdfiumIdleTask<M, R> extends BackgroundWorkerTask<R> {
 
   @override
   void dispose() {}
+}
+
+/// Runs a caller's task only while no progressive render is paused on its document (or on any document).
+class _CooperativeTask<R> extends BackgroundWorkerTask<_WithMissingFonts<R>> {
+  _CooperativeTask(this._task, this._document) : _missingFonts = _MissingFonts(documentAddress: _document);
+  final BackgroundWorkerTask<R> _task;
+  final int? _document;
+  final _MissingFonts _missingFonts;
+
+  bool get _isDocumentIdle => !_PdfiumRenderTask._activePages.any((page) => _document == null || page.$1 == _document);
+
+  @override
+  bool get isCanceled => _isDocumentIdle && _task.isCanceled;
+
+  @override
+  bool get isReady => _isDocumentIdle && (_task.isCanceled || _task.isReady);
+
+  @override
+  bool run() => _missingFonts.run(_task.run);
+
+  @override
+  _WithMissingFonts<R> get result => _WithMissingFonts(_task.result, _missingFonts);
+
+  @override
+  void dispose() => _missingFonts.run(_task.dispose);
 }
 
 class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {

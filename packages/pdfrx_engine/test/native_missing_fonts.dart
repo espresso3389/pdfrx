@@ -217,6 +217,18 @@ void registerNativeMissingFontTests() {
       );
     });
 
+    test('cooperative tasks report fonts to their document', () async {
+      final document = await open(pages: 1);
+      final reports = observe(document);
+      await settle();
+      final opening = reports.length;
+      final runner = PdfrxEntryFunctions.instance as PdfrxCooperativeTaskRunner;
+      final pdf = _fontPdf('PdfrxMissingFaceC');
+      expect(await runner.computeCooperativeTask(_LoadTextTask.new, pdf, document: document), greaterThan(0));
+      await settle();
+      expect(faces(reports.skip(opening)), {'PdfrxMissingFaceC'});
+    });
+
     test('a pending unrelated source does not delay opening and receiving fonts', () async {
       final release = Completer<void>();
       final reading = Completer<void>();
@@ -498,6 +510,38 @@ class _ForwardingPdfium extends bindings.PDFium {
       delegate.FPDF_RenderPage_Continue(page, pause);
   @override
   void FPDF_RenderPage_Close(bindings.FPDF_PAGE page) => delegate.FPDF_RenderPage_Close(page);
+}
+
+/// Opens [pdf] on the worker and loads its first page's text, which maps its fonts.
+class _LoadTextTask extends BackgroundWorkerTask<int> {
+  _LoadTextTask(this.pdf, int? _);
+  final Uint8List pdf;
+  var _count = 0;
+
+  @override
+  bool run() {
+    final pdfium = native.pdfium;
+    final data = malloc<Uint8>(pdf.length);
+    try {
+      data.asTypedList(pdf.length).setAll(0, pdf);
+      final document = pdfium.FPDF_LoadMemDocument(data.cast(), pdf.length, nullptr);
+      final page = pdfium.FPDF_LoadPage(document, 0);
+      final text = pdfium.FPDFText_LoadPage(page);
+      _count = pdfium.FPDFText_CountChars(text);
+      pdfium.FPDFText_ClosePage(text);
+      pdfium.FPDF_ClosePage(page);
+      pdfium.FPDF_CloseDocument(document);
+    } finally {
+      malloc.free(data);
+    }
+    return true;
+  }
+
+  @override
+  int get result => _count;
+
+  @override
+  void dispose() {}
 }
 
 Uint8List _fontPdf(String face) {

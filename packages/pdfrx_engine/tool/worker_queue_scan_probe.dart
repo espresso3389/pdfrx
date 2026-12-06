@@ -33,7 +33,8 @@ Future<void> main(List<String> arguments) async {
         end,
         params.replaceFirst(getter, 'bool get isCanceled { _ordinaryCancellationReads++; return false; }'),
       )
-      .replaceFirst(import, "import 'package:pdfrx_engine/src/pdfrx.dart';");
+      .replaceFirst(import, "import 'package:pdfrx_engine/src/pdfrx.dart';")
+      .replaceAll("'../pdfrx_cooperative_task.dart'", "'package:pdfrx_engine/src/pdfrx_cooperative_task.dart'");
   final scratch = Directory.fromUri(package.uri.resolve('.dart_tool/'));
   await scratch.create(recursive: true);
   final temp = await scratch.createTemp('worker-scan-');
