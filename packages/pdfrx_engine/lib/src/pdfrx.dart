@@ -62,8 +62,18 @@ class Pdfrx {
   /// Values from 1 through 4 are supported. Requests are also capped at 4 MiB,
   /// except when one configured block is larger. Use 1 for low-latency endpoints
   /// where coalescing does not help. Single-flight and one-request concurrency
-  /// remain enabled. Captured when a document opens; ignored on Web/CoreGraphics.
+  /// remain enabled. Captured when a document opens; ignored on Web.
   static int maxHttpRangeBlocks = 4;
+
+  /// Whether HTTP range reads are pinned to one representation of the file by its strong `ETag`.
+  ///
+  /// When true, later ranges are sent with `If-Match`, so a file replaced on the server is never
+  /// mixed with cached blocks of the old one. A server that sends no ETag or only a weak one cannot
+  /// be pinned, so the whole file is downloaded instead (see `PdfDocument.openUri`).
+  /// Set this to false to send unconditional range requests, for example to servers whose strong
+  /// ETags differ between load-balanced nodes, accepting that a file replaced while it is read may
+  /// be assembled from both versions. Captured when a document opens; ignored on Web.
+  static bool pinHttpRangeRepresentation = true;
 
   /// To override the default pdfium WASM modules directory URL. It must be terminated by '/'.
   static String? pdfiumWasmModulesUrl;

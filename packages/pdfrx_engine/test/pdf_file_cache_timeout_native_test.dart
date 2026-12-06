@@ -59,13 +59,13 @@ void main() {
         return http.StreamedResponse(
           stalled.stream,
           206,
-          headers: {'content-range': 'bytes $start-${end - 1}/${bytes.length}'},
+          headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${bytes.length}'},
         );
       }
       return http.StreamedResponse(
         Stream.value(bytes.sublist(start, end)),
         206,
-        headers: {'content-range': 'bytes $start-${end - 1}/${bytes.length}'},
+        headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${bytes.length}'},
       );
     });
     addTearDown(() async {
