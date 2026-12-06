@@ -70,10 +70,10 @@ class Pdfrx {
   /// When true, later ranges are sent with `If-Match`, so a file replaced on the server is never
   /// mixed with cached blocks of the old one. A server that sends no ETag or only a weak one cannot
   /// be pinned, so the whole file is downloaded instead (see `PdfDocument.openUri`).
-  /// Set this to false to send unconditional range requests, for example to servers whose strong
+  /// The default is false to preserve unconditional range requests, for example to servers whose strong
   /// ETags differ between load-balanced nodes, accepting that a file replaced while it is read may
   /// be assembled from both versions. Captured when a document opens; ignored on Web.
-  static bool pinHttpRangeRepresentation = true;
+  static bool pinHttpRangeRepresentation = false;
 
   /// To override the default pdfium WASM modules directory URL. It must be terminated by '/'.
   static String? pdfiumWasmModulesUrl;

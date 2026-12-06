@@ -189,7 +189,14 @@ void main() {
     expect(f.cache.isFullyCached, isTrue);
   });
 
+  void enablePinning() {
+    expect(Pdfrx.pinHttpRangeRepresentation, isFalse);
+    Pdfrx.pinHttpRangeRepresentation = true;
+    addTearDown(() => Pdfrx.pinHttpRangeRepresentation = false);
+  }
+
   test('pins each later range and rejects an equal-length changed representation', () async {
+    enablePinning();
     final requests = <http.BaseRequest>[];
     final f = await fixture(
       (range) async =>
@@ -204,6 +211,7 @@ void main() {
 
   for (final etag in [null, 'W/"weak"', '"']) {
     test('downloads one full representation when the range validator is $etag', () async {
+      enablePinning();
       final ranges = <String?>[];
       final f = await fixture((range) async {
         ranges.add(range);
@@ -219,6 +227,7 @@ void main() {
   }
 
   test('replaces a weak-ETag partial cache before an unknown-length full download', () async {
+    enablePinning();
     final f = await fixture((range) async {
       expect(range, isNull);
       return http.StreamedResponse(Stream.value(ascii.encode('abc')), 200);
@@ -275,6 +284,7 @@ void main() {
     test(
       honorsIfMatch ? 'recovers on reopen after a 412 to a pinned range' : 'recovers on reopen after an ETag mismatch',
       () async {
+        enablePinning();
         final f = await replacedFile(honorsIfMatch: honorsIfMatch);
         await expectLater(open((cache: f.cache, backend: f.backend)), throwsA(isA<PdfException>()));
         expect(f.requests.last.headers['If-Match'], '"v1"');
@@ -291,6 +301,7 @@ void main() {
   }
 
   test('keeps later reads of the open document pinned after a 412', () async {
+    enablePinning();
     final f = await replacedFile();
     final backend = _CapturingBackend();
     await pdfDocumentFromUri(uri, cache: f.cache, blockSize: 4, entryFunctions: backend);
@@ -301,6 +312,7 @@ void main() {
   });
 
   test('reuses the cached blocks when revalidation after a 412 returns 304', () async {
+    enablePinning();
     // A transient 412 (for example from another server node) while the file is unchanged.
     var transient412 = true;
     final f = await replacedFile(
@@ -336,9 +348,7 @@ void main() {
   });
 
   test('sends unconditional ranges like before when representation pinning is off', () async {
-    final previous = Pdfrx.pinHttpRangeRepresentation;
-    Pdfrx.pinHttpRangeRepresentation = false;
-    addTearDown(() => Pdfrx.pinHttpRangeRepresentation = previous);
+    expect(Pdfrx.pinHttpRangeRepresentation, isFalse);
     final f = await replacedFile();
     await open((cache: f.cache, backend: f.backend));
     expect(f.requests.every((request) => !request.headers.containsKey('If-Match')), isTrue);
@@ -346,7 +356,39 @@ void main() {
     expect(ascii.decode(f.backend.received!), 'ABCDefgh');
   });
 
+  test('strict open refreshes a complete cache populated by unconditional ranges', () async {
+    final requests = <http.BaseRequest>[];
+    var strict = false;
+    final f = await fixture((range) async {
+      final first = range == 'bytes=0-3';
+      return ranged(
+        first ? 0 : 4,
+        first ? 3 : 7,
+        etag: first && !strict ? '"old"' : '"new"',
+        body: ascii.encode(first ? (strict ? 'abcd' : 'ABCD') : 'efgh'),
+      );
+    }, onRequest: requests.add);
+    await open(f);
+    expect(ascii.decode(f.backend.received!), 'ABCDefgh');
+    enablePinning();
+    strict = true;
+    final reopened = await PdfFileCache.fromFile(f.cache.file);
+    addTearDown(reopened.close);
+    requests.clear();
+    await pdfDocumentFromUri(uri, cache: reopened, blockSize: 4, entryFunctions: f.backend, headers: {'if-match': '*'});
+    expect(ascii.decode(f.backend.received!), 'abcdefgh');
+    expect(requests.map((r) => r.headers['if-match']), ['*', '*']);
+  });
+
+  test('strict open rejects a partial response to the full-file fallback', () async {
+    enablePinning();
+    final f = await fixture((_) async => ranged(0, 3, etag: null));
+    await expectLater(open(f), throwsA(isA<PdfException>()));
+    expect(f.backend.received, isNull);
+  });
+
   test('downloads a one-block PDF without a validator once', () async {
+    enablePinning();
     final ranges = <String?>[];
     final f = await fixture((range) async {
       ranges.add(range);
@@ -361,9 +403,7 @@ void main() {
   });
 
   test('keeps range reads without a validator when representation pinning is off', () async {
-    final previous = Pdfrx.pinHttpRangeRepresentation;
-    Pdfrx.pinHttpRangeRepresentation = false;
-    addTearDown(() => Pdfrx.pinHttpRangeRepresentation = previous);
+    expect(Pdfrx.pinHttpRangeRepresentation, isFalse);
     final requests = <http.BaseRequest>[];
     final f = await fixture(
       (range) async => range == 'bytes=0-3' ? ranged(0, 3, etag: null) : ranged(4, 7, etag: null),

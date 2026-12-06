@@ -199,7 +199,7 @@ abstract class PdfDocument {
   /// [preferRangeAccess] to prefer range access to download the PDF. The default is false.
   /// On Web, range access requires a CORS-enabled server that supports range requests.
   /// It is not supported if pdfrx is running without libpdfrx (**typically on Dart only**).
-  /// Outside Web, range reads are pinned with `If-Match` to the strong `ETag` of the first response,
+  /// Outside Web, enable `Pdfrx.pinHttpRangeRepresentation` to pin range reads with `If-Match` to the strong `ETag` of the first response,
   /// so cached blocks always come from one version of the file. A `412` or a changed ETag fails the
   /// read and makes the next open revalidate the cache. A server that sends no ETag, only
   /// `Last-Modified`, or a weak ETag cannot be pinned: the whole file is downloaded before the
@@ -214,7 +214,7 @@ abstract class PdfDocument {
   /// It also limits waiting for headers or the next body chunk. When omitted, the idle limit is five seconds
   /// and the total limit is five minutes. Expiration aborts the request; partially downloaded blocks are not cached.
   /// Increase this value for slow connections or large full downloads from servers without range support
-  /// or without a strong `ETag`.
+  /// or, with pinning enabled, without a strong `ETag`.
   static Future<PdfDocument> openUri(
     Uri uri, {
     PdfPasswordProvider? passwordProvider,

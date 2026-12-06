@@ -123,7 +123,6 @@ void main() {
         request.response.statusCode = 206;
         request.response.headers.set('content-range', 'bytes $start-${end - 1}/${data.length}');
         request.response.headers.set('cache-control', 'max-age=600');
-        request.response.headers.set('etag', '"stable"');
         request.response.contentLength = end - start;
         request.response.add(data.sublist(start, end));
         await request.response.close();
@@ -224,7 +223,7 @@ void main() {
       (start, end) async => http.StreamedResponse(
         Stream.value(data.sublist(start, end)),
         206,
-        headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${data.length}'},
+        headers: {'content-range': 'bytes $start-${end - 1}/${data.length}'},
       ),
     );
     final results = await Future.wait([document.bytes(4, 8), document.bytes(4, 8)]);
@@ -256,7 +255,7 @@ void main() {
       return http.StreamedResponse(
         Stream.value(data.sublist(start, end)),
         206,
-        headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${data.length}'},
+        headers: {'content-range': 'bytes $start-${end - 1}/${data.length}'},
       );
     });
     final first = document.bytes(4, 16);
@@ -282,7 +281,7 @@ void main() {
       return http.StreamedResponse(
         Stream.value(data.sublist(start, bodyEnd)),
         206,
-        headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${data.length}'},
+        headers: {'content-range': 'bytes $start-${end - 1}/${data.length}'},
       );
     });
     await expectLater(document.bytes(4, 16), throwsA(isA<PdfException>()));
@@ -298,7 +297,7 @@ void main() {
       (start, end) async => http.StreamedResponse(
         Stream.value(start == 4 ? List.filled(end - start + 4, 255) : data.sublist(start, end)),
         206,
-        headers: {'etag': '"stable"', 'content-range': 'bytes $start-${end - 1}/${data.length}'},
+        headers: {'content-range': 'bytes $start-${end - 1}/${data.length}'},
       ),
     );
     expect(await document.bytes(20, 4), data.sublist(20, 24));
@@ -319,7 +318,6 @@ void main() {
         Stream.value(data.sublist(start, start + 4)),
         206,
         headers: {
-          'etag': '"stable"',
           'content-range': 'bytes $start-${start + 3}/${data.length}',
           if (start == 4) 'cache-control': 'no-store',
         },
@@ -385,7 +383,7 @@ void main() {
         return http.StreamedResponse(
           Stream.value(data.sublist(0, 4)),
           206,
-          headers: {'etag': '"stable"', 'content-range': 'bytes 0-3/${data.length}'},
+          headers: {'content-range': 'bytes 0-3/${data.length}'},
         );
       }
       started.complete();

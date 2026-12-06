@@ -238,6 +238,9 @@ class PdfFileCache {
 
   static const header1Size = 16;
   static const headerMagic = 34567;
+  // Older clients must discard strict caches before adding unconditional ranges.
+  static const _pinnedHeaderMagic = 34568;
+  bool _pinnedFormat = false;
   static const dataStrSizeMax = 128;
 
   Future<void> _saveCacheState() => _write(_cacheStatePosition!, _cacheState);
@@ -253,7 +256,8 @@ class PdfFileCache {
       final header = Uint8List(header1Size);
       await _read(header, 0, 0, header.length);
       final headerInt = header.buffer.asInt32List();
-      if (headerInt[0] != headerMagic) {
+      _pinnedFormat = headerInt[0] == _pinnedHeaderMagic;
+      if (!_pinnedFormat && headerInt[0] != headerMagic) {
         throw const PdfException('Invalid cache file');
       }
       _fileSize = headerInt[1];
@@ -368,7 +372,7 @@ class PdfFileCache {
     _headerSize = _cacheStatePosition! + _cacheState.length;
 
     final header = Int32List(3);
-    header[0] = headerMagic;
+    header[0] = _pinnedFormat ? _pinnedHeaderMagic : headerMagic;
     header[1] = fileSize;
     header[2] = blockSize;
 
@@ -576,14 +580,13 @@ class _HttpDownload {
 /// Responses with `no-store` use volatile blocks until the document is disposed;
 /// a server that sends the entire document therefore requires that payload in memory.
 ///
-/// Range reads are pinned with `If-Match` to the strong `ETag` of the first response. A `412` or a
+/// With [Pdfrx.pinHttpRangeRepresentation] enabled, range reads are pinned with `If-Match` to the strong `ETag` of the first response. A `412` or a
 /// different ETag fails the read and marks the cache stale, so the next open revalidates it and
 /// never reuses blocks of the old representation. A server that sends no ETag, only `Last-Modified`
 /// or a weak ETag (as some CDNs and compressing proxies do) cannot be pinned: the whole file is
 /// downloaded before the document opens, partial caches from such servers are replaced on the next
 /// open, and with `no-store` the entire PDF stays in memory while the document is open. A file of at
-/// most one block is fetched once. Set [Pdfrx.pinHttpRangeRepresentation] to false to send
-/// unconditional range requests instead.
+/// most one block is fetched once. Unconditional range requests remain the default.
 ///
 /// [timeout] bounds each complete HTTP request, including its response body.
 /// When omitted, headers and body inactivity are limited to five seconds, with
@@ -606,10 +609,11 @@ Future<PdfDocument> pdfDocumentFromUri(
   progressCallback?.call(0);
   // Keep the cache in a non-null local variable. Some Dart backends used by Windows ARM64 builds do not
   // promote the nullable parameter reliably after `??=` once it is captured by the read/onDispose callbacks.
+  final pinRepresentation = Pdfrx.pinHttpRangeRepresentation;
   final resolvedCache = cache ?? await PdfFileCache.fromUri(uri, headers: headers);
   final httpClientWrapper = _HttpClientWrapper(
     Pdfrx.createHttpClient ?? () => http.Client(),
-    pinRepresentation: Pdfrx.pinHttpRangeRepresentation,
+    pinRepresentation: pinRepresentation,
   );
   Future<void>? closing;
   Future<void> close() {
@@ -623,6 +627,14 @@ Future<PdfDocument> pdfDocumentFromUri(
       await resolvedCache._useMemoryOnly(preserveContents: false);
       await resolvedCache.invalidateCache();
     }
+    if (httpClientWrapper.pinRepresentation && resolvedCache.isInitialized && !resolvedCache._pinnedFormat) {
+      // Even a complete legacy cache may have combined blocks from different responses.
+      useRangeAccess = useRangeAccess && _isStrongEtag(resolvedCache.cacheControlState.etag);
+      await resolvedCache.invalidateCache();
+    } else if (!httpClientWrapper.pinRepresentation && resolvedCache._pinnedFormat && resolvedCache.isInitialized) {
+      await resolvedCache._write(0, Int32List.fromList([PdfFileCache.headerMagic]).buffer.asUint8List());
+    }
+    resolvedCache._pinnedFormat = httpClientWrapper.pinRepresentation;
     if (!resolvedCache.isInitialized) {
       resolvedCache.setBlockSize(blockSize ?? PdfFileCache.defaultBlockSize);
       await _downloadBlock(
@@ -849,9 +861,9 @@ Future<void> _downloadBlocks(
     ..headers.addAll({
       if (useRangeAccess) 'Range': 'bytes=$blockOffset-${end - 1}',
       if (addCacheControlHeaders) ...cache.cacheControlState.getHeadersForFetch(),
-      ...?headers,
-      // Intentionally overrides a caller's If-Match: cached blocks must come from one representation.
       'If-Match': ?pinnedEtag,
+      // Preserve caller preconditions; the response validator is independently checked below.
+      ...?headers,
     });
   try {
     final requestTime = DateTime.now();
@@ -915,7 +927,10 @@ Future<void> _downloadBlocks(
       throw PdfException('Failed to download PDF file: ${response.statusCode} ${response.reasonPhrase}');
     }
 
-    if (addCacheControlHeaders || !useRangeAccess) {
+    if (httpClientWrapper.pinRepresentation && !useRangeAccess && response.statusCode != 200) {
+      throw const PdfException('Expected a complete response for a pinned PDF download');
+    }
+    if (addCacheControlHeaders || (httpClientWrapper.pinRepresentation && !useRangeAccess)) {
       await cache.invalidateCache();
     }
 
@@ -1054,4 +1069,5 @@ Future<void> _downloadBlocks(
   }
 });
 
-bool _isStrongEtag(String? value) => value != null && value.length >= 2 && value.startsWith('"') && value.endsWith('"');
+final _strongEtag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
+bool _isStrongEtag(String? value) => value != null && _strongEtag.hasMatch(value);
