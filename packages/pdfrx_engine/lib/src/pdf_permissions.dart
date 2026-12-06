@@ -9,13 +9,13 @@ class PdfPermissions {
   final int securityHandlerRevision;
 
   /// Determine whether the PDF file allows copying of the contents.
-  bool get allowsCopying => (permissions & 4) != 0;
+  bool get allowsCopying => (permissions & 16) != 0;
 
   /// Determine whether the PDF file allows document assembly.
   bool get allowsDocumentAssembly => (permissions & 8) != 0;
 
   /// Determine whether the PDF file allows printing of the pages.
-  bool get allowsPrinting => (permissions & 16) != 0;
+  bool get allowsPrinting => (permissions & 4) != 0;
 
   /// Determine whether the PDF file allows modifying annotations, form fields, and their associated
   bool get allowsModifyAnnotations => (permissions & 32) != 0;
