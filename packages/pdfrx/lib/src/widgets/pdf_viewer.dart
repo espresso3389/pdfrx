@@ -45,7 +45,8 @@ import 'zoom_steps/pdf_viewer_zoom_steps_delegate.dart';
 final _fontReloadSource = Object();
 
 @internal
-void invalidateSearchHighlights(PdfViewerController controller) {
+void invalidateSearchHighlights(PdfViewerController? controller) {
+  if (controller == null) return;
   // Subclasses can customize invalidation, including controllers without an attached viewer.
   if (controller.runtimeType == PdfViewerController) {
     controller._state._invalidate();
