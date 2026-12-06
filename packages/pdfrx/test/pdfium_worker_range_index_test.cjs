@@ -42,6 +42,67 @@ function countOffsetReads(entries) {
   return () => reads;
 }
 
+test('sparse appends keep the interval index and tail lookups visit logarithmically many entries', () => {
+  const { cache } = setup();
+  const index = cache.ranges;
+  for (let i = 0; i < 1024; i++) cache._addRange(i * 2 * blockSize, (i * 2 + 1) * blockSize);
+  assert.equal(cache.ranges, index);
+  const reads = countOffsetReads(cache.ranges);
+  assert.equal(cache.missingRanges(2046 * blockSize, blockSize).length, 0);
+  assert.ok(reads() < 20, `tail lookup visited ${reads()} offsets`);
+});
+
+for (const count of [256, 512, 1024]) {
+  test(`reverse sparse inserts avoid moving a growing array (${count} intervals)`, () => {
+    const { cache } = setup();
+    let movedReferences = 0;
+    cache.ranges = new Proxy(cache.ranges, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) movedReferences++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const index = cache.ranges;
+    for (let i = count - 1; i >= 0; i--) cache._addRange(i * 2 * blockSize, (i * 2 + 1) * blockSize);
+    assert.equal(cache.ranges, index);
+    assert.equal(cache.ranges.length, count);
+    assert.ok(movedReferences < count * 32);
+    for (let i = 0; i < count; i++) {
+      assert.equal(cache.isDataAvailable(i * 2 * blockSize, blockSize), true);
+      assert.equal(cache.isDataAvailable((i * 2 + 1) * blockSize, 1), false);
+    }
+    cache._addRange(0, count * 2 * blockSize);
+    assert.equal(cache.ranges.length, 1);
+    assert.equal(cache.isDataAvailable(0, count * 2 * blockSize), true);
+  });
+}
+
+test('interval metadata stays proportional to live holes and releases merged entries', () => {
+  const { cache } = setup();
+  const reachableNodes = () => {
+    const pending = [cache.ranges.root];
+    const visited = new Set();
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node) continue;
+      assert.equal(visited.has(node), false);
+      visited.add(node);
+      pending.push(node.left, node.right);
+    }
+    return visited.size;
+  };
+  for (let round = 0; round < 4; round++) {
+    for (let i = 0; i < 1024; i++) cache._addRange(i * 2, i * 2 + 1);
+    assert.equal(reachableNodes(), 1024);
+  }
+  cache.isDataAvailable(2046, 1);
+  cache._addRange(0, 2048);
+  assert.equal(reachableNodes(), 1);
+  assert.equal(cache.ranges.lookup, null);
+  cache.dispose();
+  assert.equal(reachableNodes(), 0);
+});
+
 test('out-of-order chunks, trimmed overlaps and boundary reads preserve first received bytes', () => {
   const state = setup();
   const data = Uint8Array.from({ length: 3 * blockSize + 29 }, (_, i) => (i * 13 + Math.floor(i / 251)) % 251);
