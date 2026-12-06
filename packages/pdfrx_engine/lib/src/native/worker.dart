@@ -9,46 +9,11 @@ import 'package:synchronized/extension.dart';
 import 'package:synchronized/synchronized.dart';
 
 import '../pdfrx.dart';
+import '../pdfrx_cooperative_task.dart';
+
+export '../pdfrx_cooperative_task.dart' show BackgroundWorkerPriority, BackgroundWorkerTask;
 
 typedef PdfrxComputeCallback<M, R> = FutureOr<R> Function(M message);
-
-/// A synchronous native task that yields between units of work.
-///
-/// Instances are created and retained on the worker isolate. Native calls belong in [run] and [dispose], which run
-/// under the process gate. Readiness must depend only on resources released by another queued task.
-abstract class BackgroundWorkerTask<R> {
-  /// Whether this task can acquire its resources or resume its existing work.
-  bool get isReady => true;
-
-  /// Canceled tasks are drained first so their resources can be released promptly.
-  bool get isCanceled => false;
-
-  /// Runs one synchronous step; returns true when [result] is available.
-  bool run();
-
-  /// The completed result, which must be sendable between isolates.
-  R get result;
-
-  /// Releases task-owned native resources after completion or failure.
-  void dispose();
-}
-
-/// Scheduling priority of a [BackgroundWorker.compute] call.
-///
-/// All PDFium work in the process funnels through a single worker isolate, so a long run of background work
-/// (text extraction, outline parsing, document loading, ...) can delay latency-sensitive work such as rendering the
-/// pages currently on screen. The worker keeps one queue per priority and always picks the pending item of the highest
-/// priority; items of the same priority run in FIFO order.
-enum BackgroundWorkerPriority {
-  /// Latency-sensitive work (page rendering, on-demand measurement of visible pages).
-  high,
-
-  /// Everything else. This is the default outside [Pdfrx.runAsBackgroundWork].
-  normal,
-
-  /// Background work that should wait for everything else; the default inside [Pdfrx.runAsBackgroundWork].
-  low,
-}
 
 /// Background worker based on Dart [Isolate].
 class BackgroundWorker {

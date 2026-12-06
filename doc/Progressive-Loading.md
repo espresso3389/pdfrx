@@ -111,6 +111,8 @@ Small response chunks are collected into writes of at most 256 KiB, reducing dis
 
 The first request remains one block so a range-capable server can serve a small first-page request without downloading the whole PDF. A `200` response to that initial request is the supported full-download fallback. A `200` response to a later range, a mismatched `Content-Range`, and short or oversized bodies are rejected. Coalescing does not make every PDF faster: the amount fetched depends on the PDF's layout and PDFium's reads. The `preferRangeAccess` default is unchanged.
 
+Native range requests are unconditional by default. Set [`Pdfrx.pinHttpRangeRepresentation`](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/Pdfrx/pinHttpRangeRepresentation.html) to `true` before opening a document to pin later ranges to the first response's strong `ETag` with `If-Match`. An HTTP 412 or changed validator fails the read and triggers revalidation on the next open. Enabling pinning refreshes cache entries created by unconditional reads. Without a strong validator, a multi-block PDF requires a full download before opening. With `Cache-Control: no-store` the full PDF stays in memory while open.
+
 The native HTTP cache keeps at most 512 MiB and 1,024 **inactive** entries by default, and expires entries 30 days after their last release. Configure [`Pdfrx.diskCachePolicy`](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/Pdfrx/diskCachePolicy.html) before opening documents:
 
 ```dart

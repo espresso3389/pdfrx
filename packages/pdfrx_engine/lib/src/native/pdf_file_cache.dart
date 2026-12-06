@@ -238,6 +238,9 @@ class PdfFileCache {
 
   static const header1Size = 16;
   static const headerMagic = 34567;
+  // Older clients must discard strict caches before adding unconditional ranges.
+  static const _pinnedHeaderMagic = 34568;
+  bool _pinnedFormat = false;
   static const dataStrSizeMax = 128;
 
   Future<void> _saveCacheState() => _write(_cacheStatePosition!, _cacheState);
@@ -253,7 +256,8 @@ class PdfFileCache {
       final header = Uint8List(header1Size);
       await _read(header, 0, 0, header.length);
       final headerInt = header.buffer.asInt32List();
-      if (headerInt[0] != headerMagic) {
+      _pinnedFormat = headerInt[0] == _pinnedHeaderMagic;
+      if (!_pinnedFormat && headerInt[0] != headerMagic) {
         throw const PdfException('Invalid cache file');
       }
       _fileSize = headerInt[1];
@@ -315,6 +319,15 @@ class PdfFileCache {
     _initialized = false;
   }
 
+  /// Forces the next open to revalidate after the server reported a different representation.
+  Future<void> _markStale() => setCacheControlState(
+    HttpCacheControlState(
+      cacheControl: _cacheControlState.cacheControl,
+      etag: _cacheControlState.etag,
+      lastModified: _cacheControlState.lastModified,
+    ),
+  );
+
   Future<void> resetAll() async {
     await invalidateCache();
     await _reloadFile();
@@ -359,7 +372,7 @@ class PdfFileCache {
     _headerSize = _cacheStatePosition! + _cacheState.length;
 
     final header = Int32List(3);
-    header[0] = headerMagic;
+    header[0] = _pinnedFormat ? _pinnedHeaderMagic : headerMagic;
     header[1] = fileSize;
     header[2] = blockSize;
 
@@ -438,8 +451,11 @@ class PdfFileCache {
 }
 
 class _HttpClientWrapper {
-  _HttpClientWrapper(this.createHttpClient);
+  _HttpClientWrapper(this.createHttpClient, {required this.pinRepresentation});
   final http.Client Function() createHttpClient;
+
+  /// [Pdfrx.pinHttpRangeRepresentation] captured when the document opened.
+  final bool pinRepresentation;
 
   http.Client? _client;
   bool closed = false;
@@ -563,6 +579,15 @@ class _HttpDownload {
 /// Uses HTTP range requests and [PdfFileCache] for demand loading.
 /// Responses with `no-store` use volatile blocks until the document is disposed;
 /// a server that sends the entire document therefore requires that payload in memory.
+///
+/// With [Pdfrx.pinHttpRangeRepresentation] enabled, range reads are pinned with `If-Match` to the strong `ETag` of the first response. A `412` or a
+/// different ETag fails the read and marks the cache stale, so the next open revalidates it and
+/// never reuses blocks of the old representation. A server that sends no ETag, only `Last-Modified`
+/// or a weak ETag (as some CDNs and compressing proxies do) cannot be pinned: the whole file is
+/// downloaded before the document opens, partial caches from such servers are replaced on the next
+/// open, and with `no-store` the entire PDF stays in memory while the document is open. A file of at
+/// most one block is fetched once. Unconditional range requests remain the default.
+///
 /// [timeout] bounds each complete HTTP request, including its response body.
 /// When omitted, headers and body inactivity are limited to five seconds, with
 /// a five-minute total limit. Expiration aborts the request and discards incomplete blocks.
@@ -584,8 +609,12 @@ Future<PdfDocument> pdfDocumentFromUri(
   progressCallback?.call(0);
   // Keep the cache in a non-null local variable. Some Dart backends used by Windows ARM64 builds do not
   // promote the nullable parameter reliably after `??=` once it is captured by the read/onDispose callbacks.
+  final pinRepresentation = Pdfrx.pinHttpRangeRepresentation;
   final resolvedCache = cache ?? await PdfFileCache.fromUri(uri, headers: headers);
-  final httpClientWrapper = _HttpClientWrapper(Pdfrx.createHttpClient ?? () => http.Client());
+  final httpClientWrapper = _HttpClientWrapper(
+    Pdfrx.createHttpClient ?? () => http.Client(),
+    pinRepresentation: pinRepresentation,
+  );
   Future<void>? closing;
   Future<void> close() {
     httpClientWrapper.close();
@@ -598,6 +627,14 @@ Future<PdfDocument> pdfDocumentFromUri(
       await resolvedCache._useMemoryOnly(preserveContents: false);
       await resolvedCache.invalidateCache();
     }
+    if (httpClientWrapper.pinRepresentation && resolvedCache.isInitialized && !resolvedCache._pinnedFormat) {
+      // Even a complete legacy cache may have combined blocks from different responses.
+      useRangeAccess = useRangeAccess && _isStrongEtag(resolvedCache.cacheControlState.etag);
+      await resolvedCache.invalidateCache();
+    } else if (!httpClientWrapper.pinRepresentation && resolvedCache._pinnedFormat && resolvedCache.isInitialized) {
+      await resolvedCache._write(0, Int32List.fromList([PdfFileCache.headerMagic]).buffer.asUint8List());
+    }
+    resolvedCache._pinnedFormat = httpClientWrapper.pinRepresentation;
     if (!resolvedCache.isInitialized) {
       resolvedCache.setBlockSize(blockSize ?? PdfFileCache.defaultBlockSize);
       await _downloadBlock(
@@ -620,6 +657,22 @@ Future<PdfDocument> pdfDocumentFromUri(
         0,
         addCacheControlHeaders: true,
         useRangeAccess: useRangeAccess,
+        headers: headers,
+        timeout: timeout,
+      );
+    }
+
+    if (httpClientWrapper.pinRepresentation &&
+        !resolvedCache.isFullyCached &&
+        !_isStrongEtag(resolvedCache.cacheControlState.etag)) {
+      // Ranges cannot be pinned to this representation; replace any partial cache with the whole file.
+      await _downloadBlock(
+        httpClientWrapper,
+        uri,
+        resolvedCache,
+        progressCallback,
+        0,
+        useRangeAccess: false,
         headers: headers,
         timeout: timeout,
       );
@@ -795,10 +848,21 @@ Future<void> _downloadBlocks(
   final end = blockOffset + cache.blockSize * blockCount;
   final download = _HttpDownload(httpClientWrapper, timeout);
   httpClientWrapper.active = download;
+  final storedEtag = cache.cacheControlState.etag;
+  final pinnedEtag =
+      httpClientWrapper.pinRepresentation &&
+          useRangeAccess &&
+          !addCacheControlHeaders &&
+          cache.cachedBytes > 0 &&
+          _isStrongEtag(storedEtag)
+      ? storedEtag
+      : null;
   final request = http.AbortableRequest('GET', uri, abortTrigger: download.abortTrigger)
     ..headers.addAll({
       if (useRangeAccess) 'Range': 'bytes=$blockOffset-${end - 1}',
       if (addCacheControlHeaders) ...cache.cacheControlState.getHeadersForFetch(),
+      'If-Match': ?pinnedEtag,
+      // Preserve caller preconditions; the response validator is independently checked below.
       ...?headers,
     });
   try {
@@ -852,11 +916,21 @@ Future<void> _downloadBlocks(
       return;
     }
 
-    if (response.statusCode != 200 && response.statusCode != 206) {
+    final isSuccess = response.statusCode == 200 || response.statusCode == 206;
+    if (pinnedEtag != null && (response.statusCode == 412 || (isSuccess && response.headers['etag'] != pinnedEtag))) {
+      // Keep the current document from mixing representations, but revalidate on the next open.
+      await cache._markStale();
+      throw PdfException('PDF representation changed during a range download: ${response.statusCode}');
+    }
+
+    if (!isSuccess) {
       throw PdfException('Failed to download PDF file: ${response.statusCode} ${response.reasonPhrase}');
     }
 
-    if (addCacheControlHeaders) {
+    if (httpClientWrapper.pinRepresentation && !useRangeAccess && response.statusCode != 200) {
+      throw const PdfException('Expected a complete response for a pinned PDF download');
+    }
+    if (addCacheControlHeaders || (httpClientWrapper.pinRepresentation && !useRangeAccess)) {
       await cache.invalidateCache();
     }
 
@@ -994,3 +1068,6 @@ Future<void> _downloadBlocks(
     }
   }
 });
+
+final _strongEtag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
+bool _isStrongEtag(String? value) => value != null && _strongEtag.hasMatch(value);
