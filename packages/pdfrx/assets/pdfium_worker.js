@@ -2477,7 +2477,6 @@ function _renderPageWithFonts(params, fonts) {
       }
     }
 
-
     return {
       result: {
         imageData: copiedBuffer,
