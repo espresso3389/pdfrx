@@ -41,6 +41,9 @@ import 'scroll_interaction/pdf_viewer_scroll_interaction_delegate.dart';
 import 'sizing/pdf_viewer_size_delegate.dart';
 import 'zoom_steps/pdf_viewer_zoom_steps_delegate.dart';
 
+// A shared listenable notifies every viewer synchronously when this particular reload publishes.
+final _fontReloadSource = Object();
+
 @internal
 void invalidateSearchHighlights(PdfViewerController controller) {
   // Subclasses can customize invalidation, including controllers without an attached viewer.
@@ -265,7 +268,6 @@ class _PdfViewerState extends State<PdfViewer>
   PdfViewerController? _controller;
   late final _txController = _PdfViewerTransformationController(this);
   late final AnimationController _animController;
-  Animation<Matrix4>? _animGoTo;
   int _animationResettingGuard = 0;
 
   PdfDocument? _document;
@@ -562,8 +564,14 @@ class _PdfViewerState extends State<PdfViewer>
     _clearTextSelections(invalidate: false);
     _pagesBeingMeasured.clear();
     _measurementFailures.clear();
+    final preserveFontReloadPage =
+        currentDocument != null &&
+        _pageNumber != null &&
+        _documentRefKey == widget.documentRef.key &&
+        _document != null &&
+        identical((Zone.current[_fontReloadSource] as WeakReference<PdfDocument>?)?.target, _document);
+    _initialPageNumber = preserveFontReloadPage ? _clampInitialPageNumber(currentDocument, _pageNumber!) : null;
     _pageNumber = null;
-    _initialPageNumber = null;
     // Wake any load-finished wait for the previous document; it sees _document change and bails out.
     _completeInitialPageImageWaiter();
     _documentLoadFinishedNotified = false;
@@ -3802,13 +3810,22 @@ class _PdfViewerState extends State<PdfViewer>
     Duration duration = const Duration(milliseconds: 200),
     PdfPageAnchor? anchor,
   }) async {
+    await _animateTo(destination, duration: duration, anchor: anchor);
+  }
+
+  Future<bool> _animateTo(
+    Matrix4? destination, {
+    Duration duration = const Duration(milliseconds: 200),
+    PdfPageAnchor? anchor,
+  }) async {
+    Animation<Matrix4>? animation;
     void update() {
       if (_animationResettingGuard != 0) return;
-      _txController.setValueWithoutNormalization(_animGoTo!.value);
+      _txController.setValueWithoutNormalization(animation!.value);
     }
 
     try {
-      if (destination == null) return; // do nothing
+      if (destination == null) return false;
       _confinedSpread = null;
       _stopInteractiveViewerAnimation();
       _animationResettingGuard++;
@@ -3817,13 +3834,16 @@ class _PdfViewerState extends State<PdfViewer>
       final destinationInSafeRange = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
       if (duration == Duration.zero) {
         _txController.setValueWithoutNormalization(destinationInSafeRange);
-        return;
+        return true;
       }
-      _animGoTo = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange).animate(_animController);
-      _animGoTo!.addListener(update);
-      await _animController.animateTo(1.0, duration: duration, curve: Curves.easeInOut);
+      animation = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange).animate(_animController);
+      animation.addListener(update);
+      await _animController.animateTo(1.0, duration: duration, curve: Curves.easeInOut).orCancel;
+      return true;
+    } on TickerCanceled {
+      return false;
     } finally {
-      _animGoTo?.removeListener(update);
+      animation?.removeListener(update);
     }
   }
 
@@ -3888,7 +3908,7 @@ class _PdfViewerState extends State<PdfViewer>
     _gotoTargetPageNumber = pageNumber;
 
     final pageMatrix = _calcMatrixForPage(pageNumber: targetPageNumber, anchor: anchor);
-    await _goTo(
+    final completed = await _animateTo(
       _calcMatrixForClampedToNearestBoundary(
         _snapDestination(pageMatrix, pageNumber: targetPageNumber)!,
         viewSize: _viewSize!,
@@ -3897,7 +3917,7 @@ class _PdfViewerState extends State<PdfViewer>
       duration: duration,
       anchor: anchor,
     );
-    _setCurrentPageNumber(targetPageNumber);
+    if (completed) _setCurrentPageNumber(targetPageNumber);
   }
 
   /// Scrolls/zooms so that the specified PDF document coordinate appears at
@@ -3925,7 +3945,7 @@ class _PdfViewerState extends State<PdfViewer>
     Duration duration = const Duration(milliseconds: 200),
   }) async {
     _gotoTargetPageNumber = pageNumber;
-    await _goTo(
+    final completed = await _animateTo(
       _snapDestination(
         _calcMatrixForRectInsidePage(pageNumber: pageNumber, rect: rect, anchor: anchor),
         pageNumber: pageNumber,
@@ -3933,7 +3953,7 @@ class _PdfViewerState extends State<PdfViewer>
       duration: duration,
       anchor: anchor,
     );
-    _setCurrentPageNumber(pageNumber);
+    if (completed) _setCurrentPageNumber(pageNumber);
   }
 
   Future<bool> _goToDest(PdfDest? dest, {Duration duration = const Duration(milliseconds: 200)}) async {
@@ -3942,7 +3962,7 @@ class _PdfViewerState extends State<PdfViewer>
     if (dest != null) {
       _gotoTargetPageNumber = dest.pageNumber;
     }
-    await _goTo(_snapDestination(m, pageNumber: dest?.pageNumber), duration: duration);
+    if (!await _animateTo(_snapDestination(m, pageNumber: dest?.pageNumber), duration: duration)) return false;
     if (dest != null) {
       _setCurrentPageNumber(dest.pageNumber);
     }
@@ -6967,7 +6987,9 @@ class PdfViewerController extends ValueListenable<Matrix4> {
     PdfFontLoadProgressCallback? onProgress,
     bool verbose = true,
   }) {
-    return document.associateFontManager(
+    final associatedDocument = document;
+    final associatedRef = documentRef;
+    return associatedDocument.associateFontManager(
       fontManager,
       onLoadComplete: (result) async {
         if (verbose) {
@@ -6981,12 +7003,16 @@ class PdfViewerController extends ValueListenable<Matrix4> {
             debugPrint('Failed to load font for ${failure.query}: ${failure.error}');
           }
         }
-        if (result.hasLoadedFonts) {
-          // Because the loading operation is asynchronous, the document might be already disposed when the font
-          // loading is completed; in that case, we should not try to reload the document.
-          final listenable = documentRef.resolveListenable();
-          if (listenable.document != null) {
-            await listenable.load(forceReload: true);
+        if (result.hasLoadedFonts &&
+            isReady &&
+            identical(document, associatedDocument) &&
+            documentRef == associatedRef) {
+          final listenable = associatedRef.resolveListenable();
+          if (identical(listenable.document, associatedDocument)) {
+            await runZoned(
+              () => listenable.load(forceReload: true),
+              zoneValues: {_fontReloadSource: WeakReference(associatedDocument)},
+            );
           }
         }
       },
