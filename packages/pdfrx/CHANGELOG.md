@@ -1,3 +1,10 @@
+# 3.3.0
+
+- Expose cancellable page text extraction through `pdfrx_engine` 0.10.1. Dense in-page searches also yield to cancellation. [#903](https://github.com/espresso3389/pdfrx/pull/903), [#904](https://github.com/espresso3389/pdfrx/pull/904)
+- Reuse page layout for search highlights and color changes, and reuse covered partial renders during `goToPosition()`. Reduce repeated accessibility text loads and geometry calculations while scrolling. [#903](https://github.com/espresso3389/pdfrx/pull/903), [#906](https://github.com/espresso3389/pdfrx/pull/906)
+- Keep the current page when missing fonts trigger a reload. Interrupted navigation now completes without reporting the superseded destination. [#906](https://github.com/espresso3389/pdfrx/pull/906)
+- Reduce repeated work when reading sparse byte ranges on Web and keep missing-font reports scoped to the document during metadata loading. [#903](https://github.com/espresso3389/pdfrx/pull/903)
+
 # 3.2.0
 
 - Extract embedded images with `PdfPage.loadImages()` on native PDFium and Web. Each placement includes page-space bounds and intrinsic dimensions. Decode individual images on demand with `loadImage()`. [#877](https://github.com/espresso3389/pdfrx/pull/877), [#887](https://github.com/espresso3389/pdfrx/pull/887)

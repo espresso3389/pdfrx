@@ -1,3 +1,9 @@
+# 0.10.1
+
+- Add `PdfPage.loadTextCancellable()`. Native PDFium can skip queued text extraction before it starts. Proxy pages forward cancellation, and existing backends can continue implementing `loadText()`. [#904](https://github.com/espresso3389/pdfrx/pull/904)
+- Keep native HTTP cache working copies independently writable when several documents open the same cached URI concurrently. [#906](https://github.com/espresso3389/pdfrx/pull/906)
+- Complete a blocked native worker task with an error when no queued task can release its resources, so subsequent requests can run. [#906](https://github.com/espresso3389/pdfrx/pull/906)
+
 # 0.10.0
 
 - Add `PdfPage.loadImages()` and `PdfRawImage` for on-demand embedded image extraction. Native PDFium reports individual placements inside nested forms and invalidates stale image handles after page edits. **Backend compatibility:** custom `PdfPage` implementations must implement `loadImages()`. [#877](https://github.com/espresso3389/pdfrx/pull/877), [#887](https://github.com/espresso3389/pdfrx/pull/887)
