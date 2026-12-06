@@ -2684,6 +2684,122 @@ void main() {
     });
   }
 
+  group('pages measured during an animated jump', () {
+    /// Jumps from page 2 to page 8 while pages 4 and 5 are measured [measureAtMs] into the 500 ms animation (or
+    /// before it starts when null); returns where page 8 lands in the view and the reported page changes.
+    Future<(Offset, List<int?>)> jump(
+      WidgetTester tester,
+      String kind, {
+      int? measureAtMs,
+      double? startZoom,
+      bool smart = false,
+      bool paged = false,
+    }) async {
+      final document = _TestDocument(10, loadAllOnProgressive: false, unloadedPageHeight: 400);
+      document.loadPagesForTest([2, 8]);
+      final controller = PdfViewerController();
+      final pageChanges = <int?>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PdfViewer(
+            PdfDocumentRefDirect(document, autoDispose: false),
+            controller: controller,
+            initialPageNumber: 2,
+            params: PdfViewerParams(
+              paging: paged ? const PdfPaging() : null,
+              onPageChanged: pageChanges.add,
+              sizeDelegateProvider: smart
+                  ? const PdfViewerSizeDelegateProviderSmart()
+                  : const PdfViewerSizeDelegateProviderLegacy(),
+              behaviorControlParams: const PdfViewerBehaviorControlParams(trailingPageLoadingDelay: Duration(hours: 1)),
+            ),
+          ),
+        ),
+      );
+      await _pumpPaintWork(tester);
+      expect(controller.pageNumber, 2);
+      if (startZoom != null) {
+        await controller.setZoom(controller.visibleRect.center, startZoom, duration: Duration.zero);
+        await _pumpPaintWork(tester);
+      }
+      if (measureAtMs == null) {
+        document.loadPagesForTest([4, 5]);
+        await _pumpPaintWork(tester);
+      }
+      expect(controller.pageNumber, 2);
+      pageChanges.clear();
+      const duration = Duration(milliseconds: 500);
+      unawaited(switch (kind) {
+        'page' => controller.goToPage(pageNumber: 8, duration: duration),
+        'rect' => controller.goToRectInsidePage(pageNumber: 8, rect: const PdfRect(0, 800, 600, 0), duration: duration),
+        _ => controller.goToDest(const PdfDest(8, PdfDestCommand.xyz, [0, 800, null]), duration: duration),
+      });
+      await tester.pump();
+      if (measureAtMs != null) {
+        await tester.pump(Duration(milliseconds: measureAtMs));
+        final targetTop = controller.layout.pageLayouts[7].top;
+        document.loadPagesForTest([4, 5]);
+        await tester.pump();
+        // The layout follows the measured pages at once, while the jump keeps going.
+        expect(controller.layout.pageLayouts[7].top, greaterThan(targetTop));
+      }
+      await _pumpPaintWork(tester);
+      expect(controller.pageNumber, 8);
+      final landing = controller.visibleRect.topLeft - controller.layout.pageLayouts[7].topLeft;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(hours: 1));
+      await tester.runAsync(document.dispose);
+      return (landing, pageChanges);
+    }
+
+    final cases = [
+      for (final kind in ['page', 'rect', 'dest']) (kind: kind, startZoom: null, smart: false, paged: false),
+      (kind: 'page', startZoom: null, smart: true, paged: false),
+      (kind: 'rect', startZoom: 3.0, smart: false, paged: false),
+      (kind: 'page', startZoom: null, smart: false, paged: true),
+    ];
+    for (final c in cases) {
+      final name = [
+        c.kind,
+        if (c.startZoom != null) 'from zoom ${c.startZoom}',
+        if (c.smart) 'smart',
+        if (c.paged) 'paged',
+      ].join(' ');
+      testWidgets('land a $name jump where it lands without the measurement', (tester) async {
+        // Pages passed on the way are reported in order; the target is reported once, at the end.
+        void expectForwardChanges(List<int?> changes, String reason) {
+          expect(changes, isNotEmpty, reason: reason);
+          expect(changes.last, 8, reason: reason);
+          for (var i = 0; i < changes.length; i++) {
+            expect(changes[i], inInclusiveRange(i == 0 ? 3 : changes[i - 1]! + 1, 8), reason: '$reason: $changes');
+          }
+        }
+
+        final (expected, expectedChanges) = await jump(
+          tester,
+          c.kind,
+          startZoom: c.startZoom,
+          smart: c.smart,
+          paged: c.paged,
+        );
+        expectForwardChanges(expectedChanges, 'measured before the jump');
+        for (final measureAtMs in [50, 250, 450]) {
+          final (landing, changes) = await jump(
+            tester,
+            c.kind,
+            measureAtMs: measureAtMs,
+            startZoom: c.startZoom,
+            smart: c.smart,
+            paged: c.paged,
+          );
+          expect(landing.dx, closeTo(expected.dx, 0.5), reason: 'measured at $measureAtMs ms');
+          expect(landing.dy, closeTo(expected.dy, 0.5), reason: 'measured at $measureAtMs ms');
+          expectForwardChanges(changes, 'measured at $measureAtMs ms');
+        }
+      });
+    }
+  });
+
   testWidgets('pages measured above the current page do not move it for a frame', (tester) async {
     final document = _TestDocument(
       10,
