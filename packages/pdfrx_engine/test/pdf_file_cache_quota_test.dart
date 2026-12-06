@@ -186,6 +186,21 @@ void main() {
     }
   });
 
+  test('eight simultaneous cache claims keep every working directory writable', () async {
+    for (var cycle = 0; cycle < 10; cycle++) {
+      final key = uri.replace(path: '/parallel-$cycle.pdf');
+      final seed = await acquire(key);
+      await fill(seed);
+      await seed.close();
+      final copies = await Future.wait(List.generate(8, (_) => acquire(key)));
+      expect(copies.where((cache) => cache.isInitialized), hasLength(1));
+      for (var i = 0; i < copies.length; i++) {
+        await fill(copies[i], value: i + 10);
+        expect(await bytes(copies[i]), List.filled(16, i + 10));
+      }
+    }
+  });
+
   test('authentication identities remain distinct and header order/case still canonicalize', () async {
     final alice = await acquire(uri, headers: {'Authorization': 'Bearer alice', 'X-Tenant': 'one'});
     await fill(alice, value: 1);

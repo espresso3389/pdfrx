@@ -430,7 +430,13 @@ class _WorkerScheduler {
         }
       }
     }
-    throw StateError('Cooperative worker tasks are waiting without a runnable resource owner.');
+    // Only cooperative tasks can be blocked. Fail one through its usual cleanup
+    // path, then recheck readiness in case disposal released a resource.
+    final blocked = _queues.firstWhere((queue) => queue.isNotEmpty).first as _TaskExecuteParams;
+    _remove(blocked);
+    blocked._schedulingError = StateError('Cooperative worker tasks are waiting without a runnable resource owner.');
+    blocked._schedulingStack = StackTrace.current;
+    return blocked;
   }
 }
 
