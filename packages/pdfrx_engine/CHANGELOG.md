@@ -1,3 +1,7 @@
+# 0.10.3
+
+- Correct reversed print and copy permission checks for PDFs. [#908](https://github.com/espresso3389/pdfrx/issues/908)
+
 # 0.10.2
 
 - Run native PDFium work in steps with the optional `PdfrxCooperativeTaskRunner` interface. Rendering can run between steps, and a document supplied to a task stays open until the task completes. [#891](https://github.com/espresso3389/pdfrx/pull/891)

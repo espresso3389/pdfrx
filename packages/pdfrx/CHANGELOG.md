@@ -1,3 +1,7 @@
+# 3.4.1
+
+- Honor PDF copy permissions in the viewer by requiring pdfrx_engine 0.10.3 or later. [#908](https://github.com/espresso3389/pdfrx/issues/908)
+
 # 3.4.0
 
 - Keep animated navigation aligned with its destination when page dimensions become available during the animation. This applies to page, rectangle, and PDF link destinations with the built-in sizing delegates. [#896](https://github.com/espresso3389/pdfrx/pull/896)
