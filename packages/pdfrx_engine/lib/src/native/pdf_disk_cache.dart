@@ -60,35 +60,38 @@ class PdfDiskCacheLease {
     // isolate must nevertheless wait for its pending publication.
     await _closing[entry.path];
     await trim(root: root);
-    final active = await Directory(path.join(root.path, 'active')).create(recursive: true);
-    final directory = await active.createTemp('$pid-');
-    RandomAccessFile? lease;
-    try {
-      lease = await File(path.join(directory.path, 'lease')).open(mode: FileMode.append);
-      await lease.lock();
-      // No payload exists before this marker. A different process only attempts
-      // orphan reclamation after seeing it, and must acquire the lease first.
-      await File(path.join(directory.path, 'ready')).writeAsString(_marker, flush: true);
-      final working = Directory(path.join(directory.path, 'working'));
-      var claimed = false;
-      if (await _isEntry(entry)) {
-        try {
-          await entry.rename(working.path);
-          claimed = true;
-        } on FileSystemException {
-          // Another open or eviction won the atomic rename. Start an empty copy.
+    // Windows can rename the same open source-directory handle into two destinations.
+    return _maintenance.synchronized(() async {
+      final active = await Directory(path.join(root.path, 'active')).create(recursive: true);
+      final directory = await active.createTemp('$pid-');
+      RandomAccessFile? lease;
+      try {
+        lease = await File(path.join(directory.path, 'lease')).open(mode: FileMode.append);
+        await lease.lock();
+        // No payload exists before this marker. A different process only attempts
+        // orphan reclamation after seeing it, and must acquire the lease first.
+        await File(path.join(directory.path, 'ready')).writeAsString(_marker, flush: true);
+        final working = Directory(path.join(directory.path, 'working'));
+        var claimed = false;
+        if (await _isEntry(entry)) {
+          try {
+            await entry.rename(working.path);
+            claimed = true;
+          } on FileSystemException {
+            // Another open or eviction won the atomic rename. Start an empty copy.
+          }
         }
+        if (!claimed) {
+          await working.create();
+          await File(path.join(working.path, 'format')).writeAsString(_marker);
+        }
+        return PdfDiskCacheLease._(root, entry, directory, lease);
+      } catch (_) {
+        await lease?.close();
+        await directory.delete(recursive: true);
+        rethrow;
       }
-      if (!claimed) {
-        await working.create();
-        await File(path.join(working.path, 'format')).writeAsString(_marker);
-      }
-      return PdfDiskCacheLease._(root, entry, directory, lease);
-    } catch (_) {
-      await lease?.close();
-      await directory.delete(recursive: true);
-      rethrow;
-    }
+    });
   }
 
   /// Closes the payload before publication and always releases the working lease.
