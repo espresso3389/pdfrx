@@ -203,6 +203,8 @@ PdfDocumentViewBuilder.asset(
 
 ### Low-Level PDF API (pdfrx_engine)
 
+For page tags, heading text, and content rectangles, see [Exploring tagged PDF structure](https://github.com/espresso3389/pdfrx/blob/master/doc/Tagged-PDF-Structure.md).
+
 For advanced use cases requiring direct PDF manipulation without Flutter widgets, see the [pdfrx_engine API reference](https://pub.dev/documentation/pdfrx_engine/latest/). This includes:
 
 - [PdfDocument](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfDocument-class.html) - Core document interface

@@ -16,6 +16,9 @@ extension PdfPageStructure on PdfPage {
   /// Throws [UnsupportedError] for backends without the capability and
   /// [StateError] for an unavailable PDFium page. For progressive loading,
   /// call this on the page returned by [PdfPageBaseExtensions.ensureLoaded].
+  ///
+  /// See [Exploring tagged PDF structure](https://github.com/espresso3389/pdfrx/blob/master/doc/Tagged-PDF-Structure.md)
+  /// for a heading navigation example and an interactive structure explorer.
   Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) async {
     if (this case final PdfPageStructTreeSource source) return source.loadStructTree(detail: detail);
     throw UnsupportedError('This backend does not support page structure');

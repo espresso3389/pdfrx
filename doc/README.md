@@ -14,6 +14,7 @@ Welcome to the pdfrx documentation! These guides describe the current repository
 
 - [Text Search](Text-Search.md) - Implementing text search functionality
 - [Text Selection](Text-Selection.md) - Selection control, asynchronous extraction, and cached text
+- [Exploring tagged PDF structure](Tagged-PDF-Structure.md) - Inspect page tags, read headings in logical order, and locate their text
 
 ### Navigation & Display
 
