@@ -1,5 +1,58 @@
 part of 'pdf_structure.dart';
 
+// Standard structure types in ISO 32000-1, tables 333-340.
+const _standardRoles = {
+  'Document',
+  'Part',
+  'Art',
+  'Sect',
+  'Div',
+  'BlockQuote',
+  'Caption',
+  'TOC',
+  'TOCI',
+  'Index',
+  'NonStruct',
+  'Private',
+  'P',
+  'H',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'L',
+  'LI',
+  'Lbl',
+  'LBody',
+  'Table',
+  'TR',
+  'TH',
+  'TD',
+  'THead',
+  'TBody',
+  'TFoot',
+  'Span',
+  'Quote',
+  'Note',
+  'Reference',
+  'BibEntry',
+  'Code',
+  'Link',
+  'Annot',
+  'Ruby',
+  'RB',
+  'RT',
+  'RP',
+  'Warichu',
+  'WT',
+  'WP',
+  'Figure',
+  'Formula',
+  'Form',
+};
+
 /// Internal snapshot decoder shared by native PDFium and its Web worker.
 PdfPageStructTree? resolvePdfiumStructure(
   Map<Object?, dynamic> snapshot,
@@ -14,6 +67,20 @@ PdfPageStructTree? resolvePdfiumStructure(
   final objects = snapshot['objects'] as List;
   final scopes = <int, int>{};
   final ambiguous = <int>{};
+  if (detail != PdfStructDetail.hierarchy) {
+    // PDFium omits the stream identity of each reference. An empty marked
+    // sequence leaves no page object, so object-side collisions alone miss it.
+    final referenced = <int>{};
+    void visit(dynamic child) {
+      if (child is int) {
+        if (child >= 0 && !referenced.add(child)) ambiguous.add(child);
+      } else {
+        (child['children'] as List).forEach(visit);
+      }
+    }
+
+    roots.forEach(visit);
+  }
   final effective = <int>[];
   final unavailable = <int>{};
   for (final object in objects.cast<List>()) {
@@ -51,34 +118,36 @@ PdfPageStructTree? resolvePdfiumStructure(
       gap.write(character);
       continue;
     }
-    if (id != currentId || id < 0) {
+    final rect = c[3] as List?;
+    final knownBox = rect != null;
+    final sameSlot = id >= 0 && id == currentId;
+    // A later unavailable box must not discard an earlier, known navigation target.
+    if (sameSlot) {
+      text.write(gap);
+      end = i;
+    }
+    if (!sameSlot || knownBox != hasGeometry) {
       finish();
       if (id >= 0) {
         currentId = id;
         start = i;
         text = StringBuffer();
         boxes = [];
-        hasGeometry = detail == PdfStructDetail.textAndRects;
+        hasGeometry = knownBox;
       }
-    } else {
-      text.write(gap);
     }
     gap.clear();
     if (currentId == null) continue;
     text.write(character);
     end = i + 1;
-    final r = c[3] as List?;
-    if (r == null) {
-      hasGeometry = false;
-    } else {
-      boxes.add(
-        PdfRect(
-          (r[0] as num).toDouble() - left,
-          (r[1] as num).toDouble() - bottom,
-          (r[2] as num).toDouble() - left,
-          (r[3] as num).toDouble() - bottom,
-        ),
+    if (rect != null) {
+      final box = PdfRect(
+        (rect[0] as num).toDouble() - left,
+        (rect[1] as num).toDouble() - bottom,
+        (rect[2] as num).toDouble() - left,
+        (rect[3] as num).toDouble() - bottom,
       );
+      if (box.isNotEmpty) boxes.add(box);
     }
   }
   finish();
@@ -102,7 +171,7 @@ PdfPageStructTree? resolvePdfiumStructure(
     return PdfStructElement(
       type,
       (m['children'] as List).map(node),
-      standardType: _headingLevel(type) != null ? type : null,
+      standardType: _standardRoles.contains(type) ? type : null,
       actualText: m['actualText'] as String?,
       altText: m['altText'] as String?,
       language: m['language'] as String?,

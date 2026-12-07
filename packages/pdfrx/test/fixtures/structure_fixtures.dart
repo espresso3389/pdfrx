@@ -127,10 +127,56 @@ Map<String, Uint8List> structureFixtures() {
     documentChildren: '7 0 R',
     roleMap: '/RoleMap << /ChapterTitle /H2 >>',
   );
+  build(
+    'emptyFormReference',
+    '$base q 1 0 0 1 20 500 cm /Fm Do Q',
+    element('H1', '[0 $mcr]'),
+    'null',
+    '0 [7 0 R] 1 [7 0 R]',
+    form('/Span <</MCID 0>> BDC EMC', font, '/StructParents 1'),
+    [],
+    documentChildren: '7 0 R',
+  );
+  build(
+    'missingFirst',
+    run(0, 'Known', 700),
+    element('H1', '[1 0]'),
+    'null',
+    '0 [7 0 R 7 0 R]',
+    form('', font),
+    [],
+    documentChildren: '7 0 R',
+  );
+  build(
+    'nonText',
+    '/Figure <</MCID 0>> BDC 0 0 25 25 re f EMC',
+    element('Figure', '0'),
+    'null',
+    '0 [7 0 R]',
+    form('', font),
+    [],
+    documentChildren: '7 0 R',
+  );
   fixtures['untagged'] = _pdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>',
+  ]);
+  String page(int contents, int parentKey) =>
+      '<< /Type /Page /Parent 2 0 R /MediaBox [20 30 620 830] /Resources << $font >> '
+      '/Contents $contents 0 R /StructParents $parentKey >>';
+  fixtures['twoPages'] = _pdf([
+    '<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 6 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    page(7, 0),
+    page(8, 1),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /StructTreeRoot /K 9 0 R /ParentTree << /Nums [0 [10 0 R] 1 [11 0 R]] >> >>',
+    stream('', run(0, 'First', 700)),
+    stream('', run(0, 'Next', 600)),
+    '<< /Type /StructElem /S /Document /P 6 0 R /K [10 0 R 11 0 R] >>',
+    '<< /Type /StructElem /S /H1 /P 9 0 R /Pg 3 0 R /K 0 >>',
+    '<< /Type /StructElem /S /H2 /P 9 0 R /Pg 4 0 R /K 0 >>',
   ]);
   return fixtures;
 }
