@@ -63,10 +63,14 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(controller.layout.pageLayouts[1].topLeft - controller.visibleRect.topLeft, pageOnScreen);
+      final updated = controller.layout.pageLayouts[1];
+      expect(updated.topLeft, isNot(shown.topLeft));
+      expect(updated.topLeft - controller.visibleRect.topLeft, pageOnScreen);
       expect(await _snapshot(tester, boundaryKey), before);
 
       document.release();
+      await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+      expect(await _snapshot(tester, boundaryKey), before);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
