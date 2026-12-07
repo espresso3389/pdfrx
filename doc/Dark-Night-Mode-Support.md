@@ -21,6 +21,31 @@ PdfViewer.file(
 
 The filter also affects photographs and other page artwork. Choose a different color matrix if simple inversion does not suit your documents. [`backgroundColor`](https://pub.dev/documentation/pdfrx/latest/pdfrx/PdfViewerParams/backgroundColor.html) controls the area around pages separately.
 
+## Recolor PDF content while rendering
+
+On native PDFium platforms, `PdfViewerParams.darkMode` recolors PDF text and
+vector objects as PDFium renders them. This keeps raster images (such as
+photographs) in their original colors by default, while the page background is
+black. Set `excludeImages: false` to recolor embedded images too; this can make
+some illustrations or scans hard to read.
+
+```dart
+PdfViewer.file(
+  filePath,
+  params: PdfViewerParams(
+    darkMode: true,
+    excludeImages: true, // Keep photos and other raster images unchanged.
+    backgroundColor: Colors.black,
+  ),
+)
+```
+
+The viewer clears its rendered page images when these settings change, so they
+can be toggled while the document is open. This object-level rendering mode is
+available on the native PDFium backend; the WASM backend throws
+`UnsupportedError` when `darkMode` is enabled. Use `pageImageColorFilter` or
+`ColorFiltered` for the WASM backend and for other color-filtering behavior.
+
 ## Filtering the Whole Viewer
 
 Wrap the viewer in Flutter's `ColorFiltered` widget only when you also want to filter its highlights and overlays:

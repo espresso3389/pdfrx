@@ -1168,6 +1168,8 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache {
     double? fullWidth,
     double? fullHeight,
     int? backgroundColor,
+    bool darkMode = false,
+    bool excludeImages = true,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -1187,6 +1189,9 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache {
     width ??= fullWidth.toInt();
     height ??= fullHeight.toInt();
     backgroundColor ??= 0xffffffff; // white background
+    if (darkMode) {
+      throw UnsupportedError('Object-preserving dark mode is currently available on the native PDFium backend only.');
+    }
 
     // This built-in backend shares the engine scheduling zone.
     // ignore: invalid_use_of_internal_member
