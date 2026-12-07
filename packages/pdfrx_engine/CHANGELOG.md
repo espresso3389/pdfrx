@@ -1,3 +1,7 @@
+# 0.10.5
+
+- Read the logical structure of a tagged PDF page with `PdfPage.loadStructTree()`. Headings expose text and page coordinates when available. Ambiguous Form references are reported explicitly. [#911](https://github.com/espresso3389/pdfrx/pull/911)
+
 # 0.10.4
 
 - Correct document assembly permission checks for PDFs using security handler revision 3 or later. [#908](https://github.com/espresso3389/pdfrx/issues/908)

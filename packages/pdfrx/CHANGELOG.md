@@ -1,3 +1,7 @@
+# 3.5.0
+
+- Explore tagged PDF pages on native and Web with `PdfPage.loadStructTree()`. The [usage guide](https://github.com/espresso3389/pdfrx/blob/master/doc/Tagged-PDF-Structure.md) and standalone structure explorer show how to read headings and highlight their text. [#911](https://github.com/espresso3389/pdfrx/pull/911)
+
 # 3.4.2
 
 - Require pdfrx_engine 0.10.4 so document assembly permissions are reported correctly. [#908](https://github.com/espresso3389/pdfrx/issues/908)
