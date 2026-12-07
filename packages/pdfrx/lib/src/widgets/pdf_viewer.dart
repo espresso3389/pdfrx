@@ -5774,14 +5774,15 @@ class _PdfPageImageCache {
     cancellationTokens.clear();
   }
 
-  /// Marks the cached bitmaps for [pageNumber] as needing a re-render.
-  ///
-  /// [page] must only be supplied for a metadata-only update. Bitmaps rendered
-  /// from that same geometry can then be retained after progressive measurement.
-  /// Content reloads and page moves invalidate images regardless of geometry.
+  /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
   void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page}) {
-    final geometry = page == null ? null : _pageGeometryOf(page);
-    bool stillValid(_PdfImageWithScale image) => geometry != null && image.pageGeometry == geometry;
+    if (page == null) {
+      // A changed slot can now contain a different page.
+      removeCacheImagesForPage(pageNumber);
+      return;
+    }
+    final geometry = _pageGeometryOf(page);
+    bool stillValid(_PdfImageWithScale image) => image.pageGeometry == geometry;
 
     final image = pageImages[pageNumber];
     if (image != null && !stillValid(image)) {
