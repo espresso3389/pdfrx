@@ -3,6 +3,7 @@ import 'pdf_image.dart';
 import 'pdf_link.dart';
 import 'pdf_page.dart';
 import 'pdf_page_image_object.dart';
+import 'pdf_structure.dart';
 import 'pdf_text.dart';
 
 /// Proxy interface for [PdfPage].
@@ -43,9 +44,16 @@ extension PdfPageProxyExtension on PdfPage {
 }
 
 /// PDF page wrapper that renumbers the page number.
-class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource {
+class PdfPageRenumbered
+    implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
   PdfPageRenumbered(PdfPage basePage, {required this.pageNumber})
     : basePage = basePage.unwrapUntil((p) => p is! PdfPageRenumbered)!;
+
+  @override
+  Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) async {
+    final tree = await basePage.loadStructTree(detail: detail);
+    return tree == null ? null : PdfPageStructTree(pageNumber, tree.roots);
+  }
 
   @override
   final PdfPage basePage;
@@ -119,8 +127,13 @@ class PdfPageRenumbered implements PdfPageProxy, PdfPageSearchTextSource, PdfPag
 }
 
 /// PDF page wrapper that applies an absolute rotation to the base page.
-class PdfPageRotated implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource {
+class PdfPageRotated
+    implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
   PdfPageRotated(PdfPage basePage, this.rotation) : basePage = basePage.unwrapUntil((p) => p is! PdfPageRotated)!;
+
+  @override
+  Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) =>
+      basePage.loadStructTree(detail: detail);
 
   @override
   final PdfPage basePage;

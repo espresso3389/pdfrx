@@ -34,6 +34,7 @@ import '../pdf_page_proxies.dart';
 import '../pdf_page_status_change.dart';
 import '../pdf_permissions.dart';
 import '../pdf_rect.dart';
+import '../pdf_structure.dart';
 import '../pdf_text.dart';
 import '../pdf_text_formatter.dart';
 import '../pdfrx.dart';
@@ -47,6 +48,8 @@ import 'pdfium_file_access.dart';
 import 'pdfium_file_write.dart';
 import 'worker.dart';
 import 'resource_lifetime.dart';
+
+part 'pdfium_structure.dart';
 
 String? _fontCachePath;
 List<String> _fontPaths = const [];
@@ -2029,7 +2032,7 @@ class _DocumentPageArranger with ShuffleItemsInPlaceMixin {
 
 class _PdfPagePdfium extends PdfPage
     with PdfPageLinkCache
-    implements PdfPageSearchTextSource, PdfPageCancelableTextSource {
+    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
   @override
   final _PdfDocumentPdfium document;
   @override
@@ -2064,7 +2067,7 @@ class _PdfPagePdfium extends PdfPage
 
   final int _assemblyRevision;
 
-  bool get _canLoadImages {
+  bool get _canReadPageObjects {
     if (document.isDisposed || !isLoaded || _assemblyRevision != document._assemblyRevision) return false;
     final pages = document.pages;
     if (pageNumber <= pages.length && identical(pages[pageNumber - 1].unwrap<_PdfPagePdfium>(), this)) return true;
@@ -2173,6 +2176,20 @@ class _PdfPagePdfium extends PdfPage
   Future<String?> loadSearchTextUncached() => _loadText(PdfTextFormatter.formatSearchText);
 
   @override
+  Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available');
+    final tree = await document._computeWithArena(_extractPageStructure, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      detail: detail,
+      left: bbLeft,
+      bottom: bbBottom,
+    ));
+    if (!_canReadPageObjects) throw StateError('Page is no longer available');
+    return tree;
+  }
+
+  @override
   Future<PdfPageRawText?> loadTextWithCancellation(PdfPageRenderCancellationToken cancellationToken) =>
       _loadText((raw) => raw, cancellationToken: cancellationToken);
 
@@ -2252,14 +2269,14 @@ class _PdfPagePdfium extends PdfPage
 
   @override
   Future<List<PdfPageImageObject>> loadImages() async {
-    if (!_canLoadImages) return const [];
+    if (!_canReadPageObjects) return const [];
     final infos = await document._computeWithArena(_collectImageObjects, (
       docHandle: document.document.address,
       pageNumber: pageNumber,
       bbLeft: bbLeft,
       bbBottom: bbBottom,
     ));
-    if (!_canLoadImages) return const [];
+    if (!_canReadPageObjects) return const [];
     return List.unmodifiable([
       for (final info in infos)
         _PdfPageImageObjectPdfium._(
@@ -2650,7 +2667,7 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
   @override
   Future<PdfRawImage?> loadImage() async {
     final document = page.document;
-    if (!page._canLoadImages) return null;
+    if (!page._canReadPageObjects) return null;
     final data = await document._computeWithArena(_PdfPagePdfium._decodeImageObject, (
       docHandle: document.document.address,
       pageNumber: page.pageNumber,
@@ -2658,7 +2675,7 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
       width: width,
       height: height,
     ));
-    if (data == null || !page._canLoadImages) return null;
+    if (data == null || !page._canReadPageObjects) return null;
     return PdfRawImage.create(data.pixels, width: data.width, height: data.height, format: data.format);
   }
 }
