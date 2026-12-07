@@ -39,4 +39,8 @@ class MainPage extends StatelessWidget {
 }
 ```
 
-For more advanced usage, see [[viewer/lib/main.dart]].
+For more advanced usage, see the [viewer](viewer/lib/main.dart).
+
+## Page structure explorer
+
+The [standalone structure explorer](structure_explorer/README.md) lets you open a local PDF and explore the relationship between its structure tree and the rendered page.

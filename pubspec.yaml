@@ -9,6 +9,7 @@ workspace:
   - packages/pdfrx_coregraphics
   - packages/pdfrx/example/viewer
   - packages/pdfrx/example/pdf_combine
+  - packages/pdfrx/example/structure_explorer
 dev_dependencies:
   args: ^2.7.0
   crypto: ^3.0.8
