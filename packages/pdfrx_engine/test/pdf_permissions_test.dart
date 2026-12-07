@@ -16,5 +16,18 @@ void main() {
       expect(permissions.allowsPrinting, isFalse);
       expect(permissions.allowsCopying, isTrue);
     });
+
+    test('uses the assembly bit independently of the modify bit from revision 3 onward', () {
+      for (final revision in [3, 4, 5, 6]) {
+        expect(PdfPermissions(1 << 10, revision).allowsDocumentAssembly, isTrue);
+        expect(PdfPermissions(1 << 3, revision).allowsDocumentAssembly, isFalse);
+      }
+    });
+
+    test('uses the modify bit for assembly in revision 2', () {
+      // Bits 7 through 32 are reserved and set in revision 2.
+      expect(const PdfPermissions(-4, 2).allowsDocumentAssembly, isTrue);
+      expect(const PdfPermissions(-12, 2).allowsDocumentAssembly, isFalse);
+    });
   });
 }
