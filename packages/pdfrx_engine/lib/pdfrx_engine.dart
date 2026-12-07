@@ -24,6 +24,7 @@ export 'src/pdf_page_status_change.dart';
 export 'src/pdf_permissions.dart';
 export 'src/pdf_point.dart';
 export 'src/pdf_rect.dart';
+export 'src/pdf_structure.dart' hide resolvePdfiumStructure;
 export 'src/pdf_text.dart';
 export 'src/pdfrx.dart';
 export 'src/pdfrx_cooperative_task.dart';
