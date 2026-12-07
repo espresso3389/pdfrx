@@ -1,3 +1,7 @@
+# 0.10.4
+
+- Correct document assembly permission checks for PDFs using security handler revision 3 or later. [#908](https://github.com/espresso3389/pdfrx/issues/908)
+
 # 0.10.3
 
 - Correct reversed print and copy permission checks for PDFs. [#908](https://github.com/espresso3389/pdfrx/issues/908)

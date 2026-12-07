@@ -1,3 +1,7 @@
+# 3.4.2
+
+- Require pdfrx_engine 0.10.4 so document assembly permissions are reported correctly. [#908](https://github.com/espresso3389/pdfrx/issues/908)
+
 # 3.4.1
 
 - Honor PDF copy permissions in the viewer by requiring pdfrx_engine 0.10.3 or later. [#908](https://github.com/espresso3389/pdfrx/issues/908)
