@@ -19,14 +19,13 @@ flutter run
 
 ## Read headings in Dart
 
-Call `loadStructTree()` on the page returned by `ensureLoaded()`. The result is a page-level snapshot. Its `headings` iterable visits H1 through H6 in logical order, even when the PDF stores the text in a different order.
+Call `loadStructTree()` directly on a loaded page. With progressive loading, call `ensureLoaded()` on the original page from `document.pages` before applying rotation or page numbering. The resulting structure snapshot visits H1 through H6 in logical order through its `headings` iterable, even when the PDF stores the text in a different order.
 
 ```dart
 import 'package:pdfrx/pdfrx.dart';
 
 Stream<({int level, String label, int pageNumber, PdfRect? target})> headingsOn(PdfPage page) async* {
-  final loaded = await page.ensureLoaded();
-  final tree = await loaded.loadStructTree();
+  final tree = await page.loadStructTree();
   if (tree == null) return;
 
   for (final heading in tree.headings) {
