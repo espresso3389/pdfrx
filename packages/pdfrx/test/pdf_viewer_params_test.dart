@@ -11,4 +11,12 @@ void main() {
     expect(b, equals(const PdfViewerParams(scrollPhysicsScale: ClampingScrollPhysics())));
     expect(b.hashCode, const PdfViewerParams(scrollPhysicsScale: ClampingScrollPhysics()).hashCode);
   });
+
+  test('pageSemanticsLabel takes part in equality', () {
+    String label(int pageNumber) => 'Seite $pageNumber';
+    final a = PdfViewerParams(pageSemanticsLabel: label);
+    expect(a, isNot(equals(const PdfViewerParams())));
+    expect(a, equals(PdfViewerParams(pageSemanticsLabel: label)));
+    expect(a.hashCode, PdfViewerParams(pageSemanticsLabel: label).hashCode);
+  });
 }

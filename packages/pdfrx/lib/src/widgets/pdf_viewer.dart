@@ -2389,7 +2389,7 @@ class _PdfViewerState extends State<PdfViewer>
           child: Semantics(
             container: true,
             explicitChildNodes: true,
-            label: 'Page ${page.pageNumber}',
+            label: widget.params.pageSemanticsLabel?.call(page.pageNumber) ?? 'Page ${page.pageNumber}',
             sortKey: OrdinalSortKey(page.pageNumber.toDouble()),
             child: Stack(fit: StackFit.expand, children: children),
           ),

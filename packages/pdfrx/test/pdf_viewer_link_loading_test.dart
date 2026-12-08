@@ -24,6 +24,25 @@ void main() {
     }
   });
 
+  testWidgets('pageSemanticsLabel names the pages for screen readers', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final document = _Document(1);
+      addTearDown(document.dispose);
+      final controller = PdfViewerController();
+      await tester.pumpWidget(_viewer(document, controller));
+      await _pump(tester);
+      expect(find.bySemanticsLabel('Page 1'), findsOneWidget);
+      await tester.pumpWidget(_viewer(document, controller, pageSemanticsLabel: (pageNumber) => 'Seite $pageNumber'));
+      await _pump(tester);
+      expect(find.bySemanticsLabel('Seite 1'), findsOneWidget);
+      expect(find.bySemanticsLabel('Page 1'), findsNothing);
+      await _unmount(tester);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets('scrolling releases link lists outside the page extent', (tester) async {
     final document = _Document(40);
     addTearDown(document.dispose);
@@ -139,12 +158,14 @@ Widget _viewer(
   bool visible = true,
   bool autoDetect = true,
   void Function(List<PdfLink>)? onPaint,
+  PdfPageSemanticsLabelBuilder? pageSemanticsLabel,
 }) => MaterialApp(
   home: PdfViewer(
     PdfDocumentRefDirect(document, autoDispose: false),
     controller: controller,
     params: PdfViewerParams(
       isVisible: visible,
+      pageSemanticsLabel: pageSemanticsLabel,
       verticalCacheExtent: 0,
       horizontalCacheExtent: 0,
       sizeDelegateProvider: PdfViewerSizeDelegateProviderLegacy(calculateInitialZoom: (_, _, _, _) => 1),

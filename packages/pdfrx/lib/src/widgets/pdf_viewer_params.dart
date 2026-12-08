@@ -46,6 +46,7 @@ class PdfViewerParams {
     this.onePassRenderingSizeThreshold = 2000,
     this.textSelectionParams,
     this.forceEnableTextSemantics = false,
+    this.pageSemanticsLabel,
     this.matchTextColor,
     this.activeMatchTextColor,
     this.pageDropShadow = const BoxShadow(color: Colors.black54, blurRadius: 4, spreadRadius: 2, offset: Offset(2, 2)),
@@ -206,6 +207,15 @@ class PdfViewerParams {
   /// This only works for PDFs whose text can be extracted as structured text.
   /// Image-only scanned PDFs require OCR before they can expose readable text.
   final bool forceEnableTextSemantics;
+
+  /// Function to build the label that screen readers announce for a page.
+  ///
+  /// If null, the label is `Page N` in English. The following fragment illustrates how to localize it:
+  ///
+  /// ```dart
+  /// pageSemanticsLabel: (pageNumber) => 'Seite $pageNumber',
+  /// ```
+  final PdfPageSemanticsLabelBuilder? pageSemanticsLabel;
 
   /// Color for text search match.
   ///
@@ -745,6 +755,7 @@ class PdfViewerParams {
         other.onePassRenderingSizeThreshold == onePassRenderingSizeThreshold &&
         other.textSelectionParams == textSelectionParams &&
         other.forceEnableTextSemantics == forceEnableTextSemantics &&
+        other.pageSemanticsLabel == pageSemanticsLabel &&
         other.matchTextColor == matchTextColor &&
         other.activeMatchTextColor == activeMatchTextColor &&
         other.pageDropShadow == pageDropShadow &&
@@ -815,6 +826,7 @@ class PdfViewerParams {
         onePassRenderingSizeThreshold.hashCode ^
         textSelectionParams.hashCode ^
         forceEnableTextSemantics.hashCode ^
+        pageSemanticsLabel.hashCode ^
         matchTextColor.hashCode ^
         activeMatchTextColor.hashCode ^
         pageDropShadow.hashCode ^
@@ -1627,6 +1639,9 @@ class PdfViewerGeneralTapHandlerDetails {
   /// This is used to determine where the tap is occurred, such as on selected text, non-selected text, or background.
   final PdfViewerPart tapOn;
 }
+
+/// Function to build the label that screen readers announce for the page of [pageNumber].
+typedef PdfPageSemanticsLabelBuilder = String Function(int pageNumber);
 
 /// Function to build page overlays.
 ///
