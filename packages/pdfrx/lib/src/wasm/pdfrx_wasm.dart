@@ -1235,7 +1235,8 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
             'fullWidth': fullWidth,
             'fullHeight': fullHeight,
             'backgroundColor': invert ? backdrop ^ 0x00ffffff : backdrop,
-            if (curve != null) 'toneCurve': curve.samples,
+            // A read-only typed-data view can lose indexed access when cloned into a JS worker.
+            if (curve != null) 'toneCurve': Uint16List.fromList(curve.samples),
             'invert': invert,
             'rotation': rotationOverride != null ? (rotationOverride.index - rotation.index + 4) & 3 : 0,
             'annotationRenderingMode': annotationRenderingMode.index,
