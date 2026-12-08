@@ -17,11 +17,32 @@ void main() {
       await tester.pumpWidget(_viewer(document, controller));
       await _pump(tester);
       expect((document.pages.single as _Page).calls, [true]);
+      expect(find.bySemanticsLabel('Page 1'), findsOneWidget);
       expect(find.byKey(const Key('#__pageLinkSemantics__:1:0')), findsOneWidget);
       await _unmount(tester);
     } finally {
       semantics.dispose();
     }
+  });
+
+  testWidgets('page semantics follow the app locale when it changes', (tester) async {
+    final document = _Document(1);
+    addTearDown(document.dispose);
+    final controller = PdfViewerController();
+    final delegates = [
+      PdfrxLocalizations.delegate(
+        (locale) => locale.languageCode == 'de' ? const _GermanPdfStrings() : const PdfrxLocalizations(),
+      ),
+      ...GlobalMaterialLocalizations.delegates,
+    ];
+
+    for (final language in ['de', 'en']) {
+      await tester.pumpWidget(_viewer(document, controller, locale: Locale(language), delegates: delegates));
+      await _pump(tester);
+      expect(find.bySemanticsLabel(language == 'de' ? 'Seite 1' : 'Page 1'), findsOneWidget);
+      expect(find.byKey(const Key('#__pageLinkSemantics__:1:0')), findsOneWidget);
+    }
+    await _unmount(tester);
   });
 
   testWidgets('scrolling releases link lists outside the page extent', (tester) async {
@@ -133,13 +154,25 @@ void main() {
   });
 }
 
+class _GermanPdfStrings extends PdfrxLocalizations {
+  const _GermanPdfStrings();
+
+  @override
+  String pageLabel(int pageNumber) => 'Seite $pageNumber';
+}
+
 Widget _viewer(
   _Document document,
   PdfViewerController controller, {
   bool visible = true,
   bool autoDetect = true,
+  Locale? locale,
+  Iterable<LocalizationsDelegate<dynamic>>? delegates,
   void Function(List<PdfLink>)? onPaint,
 }) => MaterialApp(
+  locale: locale,
+  supportedLocales: const [Locale('en'), Locale('de')],
+  localizationsDelegates: delegates,
   home: PdfViewer(
     PdfDocumentRefDirect(document, autoDispose: false),
     controller: controller,

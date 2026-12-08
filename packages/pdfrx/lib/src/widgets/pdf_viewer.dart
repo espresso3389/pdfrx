@@ -17,6 +17,7 @@ import 'package:vector_math/vector_math_64.dart' as vec;
 
 import '../pdf_document_ref.dart';
 import '../pdfrx_flutter.dart';
+import '../pdfrx_localizations.dart';
 import '../utils/edge_insets_extensions.dart';
 import '../utils/platform.dart';
 import 'interactive_viewer.dart' as iv;
@@ -2310,6 +2311,7 @@ class _PdfViewerState extends State<PdfViewer>
     final renderBox = context.findRenderObject();
     if (renderBox is! RenderBox) return [];
 
+    final localizations = PdfrxLocalizations.of(context);
     final widgets = <Widget>[];
     final targetRect = _visibleRect;
 
@@ -2389,7 +2391,7 @@ class _PdfViewerState extends State<PdfViewer>
           child: Semantics(
             container: true,
             explicitChildNodes: true,
-            label: 'Page ${page.pageNumber}',
+            label: localizations.pageLabel(page.pageNumber),
             sortKey: OrdinalSortKey(page.pageNumber.toDouble()),
             child: Stack(fit: StackFit.expand, children: children),
           ),
