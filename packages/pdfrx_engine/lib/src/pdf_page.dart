@@ -48,7 +48,8 @@ abstract class PdfPage {
   /// - If [x], [y] are not specified, (0,0) is used.
   /// - If [width], [height] are not specified, [fullWidth], [fullHeight] are used.
   /// - If [fullWidth], [fullHeight] are not specified, [PdfPage.width] and [PdfPage.height] are used (it means rendered at 72-dpi).
-  /// [backgroundColor] is `AARRGGBB` integer color notation used to fill the background of the page. Dark mode uses the tone curve's paper color, inversion uses black, and normal rendering uses white.
+  /// - [backgroundColor] sets the page backdrop as an `AARRGGBB` integer. The default is white for normal rendering,
+  ///   the curve's paper color for PDFium dark mode, and black for full-page inversion (including CoreGraphics dark mode).
   /// - [annotationRenderingMode] controls to render annotations or not. The default is [PdfAnnotationRenderingMode.annotationAndForms].
   /// - [flags] is used to specify additional rendering flags. The default is [PdfPageRenderFlags.none].
   /// - [cancellationToken] can be used to cancel the rendering process. It must be created by [createCancellationToken].
@@ -528,7 +529,8 @@ abstract class PdfPageRenderFlags {
   /// `FPDF_RENDER_NO_SMOOTHPATH` flag.
   static const noSmoothPath = 0x4000;
 
-  /// Map text and path lightness with the current PDFium dark-mode curve, preserving raster images.
+  /// Map text and path lightness with the current curve on native and Web PDFium, preserving raster images.
+  /// On CoreGraphics this flag has the same effect as [invertColors]: the entire page is inverted, including images.
   static const darkMode = 0x10000;
 
   /// Invert all RGB channels, including raster images. Takes precedence over [darkMode].

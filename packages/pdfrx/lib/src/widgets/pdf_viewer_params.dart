@@ -167,7 +167,8 @@ class PdfViewerParams {
   /// Annotation rendering mode.
   final PdfAnnotationRenderingMode annotationRenderingMode;
 
-  /// Recolor text and vector objects during PDFium rendering and use a dark page backdrop.
+  /// Enable dark rendering. Native and Web PDFium preserve raster images by default (see [excludeImages]).
+  /// The experimental CoreGraphics backend on iOS and macOS inverts the entire page, including images.
   final bool darkMode;
 
   /// Preserve embedded raster images in PDFium dark mode. When false, invert the entire page.
@@ -175,7 +176,8 @@ class PdfViewerParams {
   final bool excludeImages;
 
   /// Lightness mapping for PDFium text and vector colors in image-preserving dark mode.
-  /// Defaults to [PdfDarkModeToneCurve.invertedLightness].
+  /// Defaults to [PdfDarkModeToneCurve.invertedLightness]. CoreGraphics uses full-page inversion.
+  /// The viewer still uses the curve's paper color for the backdrop when [darkMode] and [excludeImages] are true.
   final PdfDarkModeToneCurve? darkModeToneCurve;
 
   /// If true, the viewer limits the rendering cache to reduce memory consumption.

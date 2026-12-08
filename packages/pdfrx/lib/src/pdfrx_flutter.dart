@@ -59,6 +59,9 @@ extension PdfPageExt on PdfPage {
 
   /// Render this page for display as a Flutter image.
   ///
+  /// With [darkMode] and [excludeImages] enabled, native and Web PDFium apply [darkModeToneCurve]
+  /// to text and paths. CoreGraphics inverts the entire page, including images, for either value of [excludeImages].
+  ///
   /// Rendering arguments have the same meaning as in [PdfPage.render].
   /// The returned image must be disposed by the caller. Returns null when the
   /// page cannot be rendered. Web may use a display-optimized representation.
