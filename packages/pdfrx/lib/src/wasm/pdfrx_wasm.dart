@@ -1209,7 +1209,8 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
     height ??= fullHeight.toInt();
     final invert = (flags & PdfPageRenderFlags.invertColors) != 0;
     final dark = (flags & PdfPageRenderFlags.darkMode) != 0 && !invert;
-    final backdrop = backgroundColor ?? (dark || invert ? 0xff000000 : 0xffffffff);
+    final curve = dark ? PdfDarkModeToneCurve.current : null;
+    final backdrop = backgroundColor ?? curve?.paperColor ?? (invert ? 0xff000000 : 0xffffffff);
 
     // This built-in backend shares the engine scheduling zone.
     // ignore: invalid_use_of_internal_member
@@ -1234,7 +1235,7 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
             'fullWidth': fullWidth,
             'fullHeight': fullHeight,
             'backgroundColor': invert ? backdrop ^ 0x00ffffff : backdrop,
-            'dark': dark,
+            if (curve != null) 'toneCurve': curve.samples,
             'invert': invert,
             'rotation': rotationOverride != null ? (rotationOverride.index - rotation.index + 4) & 3 : 0,
             'annotationRenderingMode': annotationRenderingMode.index,

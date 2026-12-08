@@ -4,6 +4,7 @@ import 'package:pdfrx_engine/pdfrx_engine.dart';
 import 'package:pdfrx_engine/src/pdf_page_proxies.dart';
 import 'package:test/test.dart';
 
+import '../../pdfrx/test/fixtures/dark_mode_chart.dart';
 import 'utils.dart';
 
 /// Builds a one-page PDF (200 x 300, with the media box starting at [boxOrigin]) with three images:
@@ -68,6 +69,8 @@ void main() {
     addTearDown(document.dispose);
     return document;
   }
+
+  test('preserves chart hues and applies a custom curve inside forms', () => verifyDarkModeChart(expect));
 
   test('dark rendering preserves or inverts embedded image pixels', () async {
     final pdf = await open(buildPdfWithImages());

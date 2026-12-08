@@ -48,7 +48,7 @@ abstract class PdfPage {
   /// - If [x], [y] are not specified, (0,0) is used.
   /// - If [width], [height] are not specified, [fullWidth], [fullHeight] are used.
   /// - If [fullWidth], [fullHeight] are not specified, [PdfPage.width] and [PdfPage.height] are used (it means rendered at 72-dpi).
-  /// [backgroundColor] is `AARRGGBB` integer color notation used to fill the background of the page. The default is black for dark or inverted rendering and white otherwise.
+  /// [backgroundColor] is `AARRGGBB` integer color notation used to fill the background of the page. Dark mode uses the tone curve's paper color, inversion uses black, and normal rendering uses white.
   /// - [annotationRenderingMode] controls to render annotations or not. The default is [PdfAnnotationRenderingMode.annotationAndForms].
   /// - [flags] is used to specify additional rendering flags. The default is [PdfPageRenderFlags.none].
   /// - [cancellationToken] can be used to cancel the rendering process. It must be created by [createCancellationToken].
@@ -528,7 +528,7 @@ abstract class PdfPageRenderFlags {
   /// `FPDF_RENDER_NO_SMOOTHPATH` flag.
   static const noSmoothPath = 0x4000;
 
-  /// Render text and paths with PDFium's dark palette, preserving raster images.
+  /// Map text and path lightness with the current PDFium dark-mode curve, preserving raster images.
   static const darkMode = 0x10000;
 
   /// Invert all RGB channels, including raster images. Takes precedence over [darkMode].

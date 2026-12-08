@@ -75,6 +75,7 @@ extension PdfPageExt on PdfPage {
     int? backgroundColor,
     bool darkMode = false,
     bool excludeImages = true,
+    PdfDarkModeToneCurve? darkModeToneCurve,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -92,7 +93,7 @@ extension PdfPageExt on PdfPage {
       pixelSizeThreshold: pixelSizeThreshold,
     );
     if (darkMode) flags |= excludeImages ? PdfPageRenderFlags.darkMode : PdfPageRenderFlags.invertColors;
-    final rendered = await render(
+    Future<PdfImage?> renderPage() => render(
       x: x,
       y: y,
       width: width,
@@ -106,6 +107,9 @@ extension PdfPageExt on PdfPage {
       cancellationToken: cancellationToken,
       priority: priority,
     );
+    final rendered = await (darkModeToneCurve != null && (flags & PdfPageRenderFlags.darkMode) != 0
+        ? darkModeToneCurve.run(renderPage)
+        : renderPage());
     if (rendered == null) return null;
     try {
       if (cancellationToken?.isCanceled ?? false) return null;

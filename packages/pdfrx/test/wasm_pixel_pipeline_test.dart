@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:web/web.dart' as web;
 
+import 'fixtures/dark_mode_chart.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -47,6 +49,8 @@ void main() {
     expect(await images.first.loadImage(), isNull);
     expect(await page.loadImages(), isEmpty);
   });
+
+  test('preserves chart hues and applies a custom curve inside forms', () => verifyDarkModeChart(expect));
 
   test('dark rendering preserves or inverts embedded image pixels', () async {
     final pdf = await PdfDocument.openUri(Uri.parse(Pdfrx.pdfiumWasmModulesUrl!).resolve('embedded-images.pdf'));
@@ -109,7 +113,10 @@ void main() {
   }
 
   test('dark palette and full inversion reach the worker bitmap display path', () async {
-    for (final (excludeImages, rgba) in [(true, [36, 36, 36, 255]), (false, [0, 255, 255, 255])]) {
+    for (final (excludeImages, rgba) in [
+      (true, [255, 0, 0, 255]),
+      (false, [0, 255, 255, 255]),
+    ]) {
       final image = (await document.pages.single.renderForDisplay(darkMode: true, excludeImages: excludeImages))!;
       addTearDown(image.dispose);
       expect((await _pixels(image)).take(4), rgba);

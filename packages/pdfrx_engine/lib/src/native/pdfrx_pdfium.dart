@@ -17,6 +17,7 @@ import 'package:synchronized/extension.dart';
 
 import '../font_environment.dart';
 import '../pdf_annotation.dart';
+import '../pdf_dark_mode_tone_curve.dart';
 import '../pdf_datetime.dart';
 import '../pdf_dest.dart';
 import '../pdf_document.dart';
@@ -2104,7 +2105,8 @@ class _PdfPagePdfium extends PdfPage
     height ??= fullHeight.toInt();
     final invert = (flags & PdfPageRenderFlags.invertColors) != 0;
     final dark = (flags & PdfPageRenderFlags.darkMode) != 0 && !invert;
-    final backdrop = backgroundColor ?? (dark || invert ? 0xff000000 : 0xffffffff);
+    final curve = dark ? PdfDarkModeToneCurve.current : null;
+    final backdrop = backgroundColor ?? curve?.paperColor ?? (invert ? 0xff000000 : 0xffffffff);
     Pointer<Uint8> buffer = nullptr;
     try {
       final bufferAddress = await using((arena) async {
@@ -2125,7 +2127,7 @@ class _PdfPagePdfium extends PdfPage
                 fullWidth: fullWidth!.toInt(),
                 fullHeight: fullHeight!.toInt(),
                 backgroundColor: invert ? backdrop ^ 0x00ffffff : backdrop,
-                dark: dark,
+                curve: curve,
                 invert: invert,
                 rotation: rotationOverride != null ? ((rotationOverride.index - rotation.index + 4) & 3) : 0,
                 annotationRenderingMode: annotationRenderingMode,
@@ -2685,7 +2687,7 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
 }
 
 typedef _PdfiumRenderParams = ({
-  bool dark,
+  PdfDarkModeToneCurve? curve,
   bool invert,
   int document,
   int pageNumber,
@@ -2780,7 +2782,6 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
   Pointer<pdfium_bindings.IFSDK_PAUSE> _pause = nullptr;
   NativeCallable<Int Function(Pointer<pdfium_bindings.IFSDK_PAUSE>)>? _pauseCallback;
   var _admitted = false;
-  Pointer<pdfium_bindings.FPDF_COLORSCHEME> _scheme = nullptr;
   var _renderStarted = false;
   var _renderComplete = false;
   var _convertedBytes = 0;
@@ -2819,6 +2820,9 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       _page = _loadPageForFontReport(pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document), params.pageNumber - 1);
       if (_page == nullptr) throw PdfException('FPDF_LoadPage(${params.pageNumber}) failed.');
       if (isCanceled) return true;
+      final curve = params.curve;
+      if (curve != null) _applyToneCurve(curve);
+      if (isCanceled) return true;
       pdfium.FPDFBitmap_FillRect(_bitmap, 0, 0, params.width, params.height, params.backgroundColor);
       _pause = calloc<pdfium_bindings.IFSDK_PAUSE>();
       _pauseCallback = NativeCallable<Int Function(Pointer<pdfium_bindings.IFSDK_PAUSE>)>.isolateLocal(
@@ -2840,38 +2844,17 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       final flags =
           params.flags |
           (params.annotationRenderingMode != PdfAnnotationRenderingMode.none ? pdfium_bindings.FPDF_ANNOT : 0);
-      if (params.dark) {
-        _scheme = calloc<pdfium_bindings.FPDF_COLORSCHEME>();
-        _scheme.ref
-          ..path_fill_color = 0xff242424
-          ..path_stroke_color = 0xffcccccc
-          ..text_fill_color = 0xffeeeeee
-          ..text_stroke_color = 0xffeeeeee;
-        status = pdfium.FPDF_RenderPageBitmapWithColorScheme_Start(
-          _bitmap,
-          _page,
-          -params.x,
-          -params.y,
-          params.fullWidth,
-          params.fullHeight,
-          params.rotation,
-          flags,
-          _scheme,
-          _pause,
-        );
-      } else {
-        status = pdfium.FPDF_RenderPageBitmap_Start(
-          _bitmap,
-          _page,
-          -params.x,
-          -params.y,
-          params.fullWidth,
-          params.fullHeight,
-          params.rotation,
-          flags,
-          _pause,
-        );
-      }
+      status = pdfium.FPDF_RenderPageBitmap_Start(
+        _bitmap,
+        _page,
+        -params.x,
+        -params.y,
+        params.fullWidth,
+        params.fullHeight,
+        params.rotation,
+        flags,
+        _pause,
+      );
     } else {
       status = pdfium.FPDF_RenderPage_Continue(_page, _pause);
     }
@@ -2901,6 +2884,33 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
     _renderComplete = true;
     return _finishRendering();
   }
+
+  // Each render loads its own page handle and closes it without generating or saving content.
+  void _applyToneCurve(PdfDarkModeToneCurve curve) => using((arena) {
+    final rgba = arena<UnsignedInt>(4);
+    final objects = [
+      for (var i = 0, n = pdfium.FPDFPage_CountObjects(_page); i < n; i++) pdfium.FPDFPage_GetObject(_page, i),
+    ];
+    final visited = <int>{};
+    while (objects.isNotEmpty && !isCanceled) {
+      final object = objects.removeLast();
+      if (object == nullptr || !visited.add(object.address)) continue;
+      final type = pdfium.FPDFPageObj_GetType(object);
+      if (type == pdfium_bindings.FPDF_PAGEOBJ_FORM) {
+        for (var i = 0, n = pdfium.FPDFFormObj_CountObjects(object); i < n; i++) {
+          objects.add(pdfium.FPDFFormObj_GetObject(object, i));
+        }
+      } else if (type == pdfium_bindings.FPDF_PAGEOBJ_PATH || type == pdfium_bindings.FPDF_PAGEOBJ_TEXT) {
+        for (final stroke in [false, true]) {
+          final read = stroke ? pdfium.FPDFPageObj_GetStrokeColor : pdfium.FPDFPageObj_GetFillColor;
+          if (read(object, rgba, rgba + 1, rgba + 2, rgba + 3) == 0) continue;
+          final color = curve.transformRgb(rgba[0], rgba[1], rgba[2]);
+          final write = stroke ? pdfium.FPDFPageObj_SetStrokeColor : pdfium.FPDFPageObj_SetFillColor;
+          write(object, color >> 16, (color >> 8) & 255, color & 255, rgba[3]);
+        }
+      }
+    }
+  });
 
   bool _finishRendering() {
     if (isCanceled) return true;
@@ -2945,7 +2955,6 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
 
   void _dispose() {
     if (_renderStarted) pdfium.FPDF_RenderPage_Close(_page);
-    if (_scheme != nullptr) calloc.free(_scheme);
     if (_page != nullptr) pdfium.FPDF_ClosePage(_page);
     if (_bitmap != nullptr) pdfium.FPDFBitmap_Destroy(_bitmap);
     _pauseCallback?.close();

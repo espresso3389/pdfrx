@@ -2393,20 +2393,40 @@ function _renderPage(params) {
   return _captureMissingFonts(fonts, () => _renderPageWithFonts(params, fonts));
 }
 
-function renderWithDarkPalette(bitmap, page, x, y, width, height, rotation, flags) {
+// Match PdfDarkModeToneCurve.transformRgb. The 511 samples come from the Dart caller.
+function applyToneCurve(page, samples) {
   const api = Pdfium.wasmExports;
-  // Four wasm32 FPDF_COLORSCHEME words followed by IFSDK_PAUSE (version, callback, user).
-  const scheme = api.malloc(7 * 4);
-  if (!scheme) throw new Error('Failed to allocate the dark palette');
-  const pause = scheme + 4 * 4;
+  const scratch = api.malloc(16);
+  if (!scratch) throw new Error('Failed to allocate color components');
   try {
-    new Uint32Array(Pdfium.memory.buffer, scheme, 7).set([0xff242424, 0xffcccccc, 0xffeeeeee, 0xffeeeeee, 1, 0, 0]);
-    let status = api.FPDF_RenderPageBitmapWithColorScheme_Start(bitmap, page, x, y, width, height, rotation, flags, scheme, pause);
-    while (status === 1) status = api.FPDF_RenderPage_Continue(page, pause);
-    if (status !== 2) throw new Error(`PDFium dark rendering failed (${status})`);
+    const objects = [];
+    for (let i = 0, n = api.FPDFPage_CountObjects(page); i < n; i++) objects.push(api.FPDFPage_GetObject(page, i));
+    const visited = new Set();
+    while (objects.length) {
+      const obj = objects.pop();
+      if (!obj || visited.has(obj)) continue;
+      visited.add(obj);
+      const type = api.FPDFPageObj_GetType(obj);
+      if (type === 5) { // FPDF_PAGEOBJ_FORM
+        for (let i = 0, n = api.FPDFFormObj_CountObjects(obj); i < n; i++) objects.push(api.FPDFFormObj_GetObject(obj, i));
+      } else if (type === 1 || type === 2) { // FPDF_PAGEOBJ_TEXT or FPDF_PAGEOBJ_PATH
+        recolor(obj, api.FPDFPageObj_GetFillColor, api.FPDFPageObj_SetFillColor);
+        recolor(obj, api.FPDFPageObj_GetStrokeColor, api.FPDFPageObj_SetStrokeColor);
+      }
+    }
   } finally {
-    api.FPDF_RenderPage_Close(page);
-    api.free(scheme);
+    api.free(scratch);
+  }
+
+  function recolor(obj, read, write) {
+    if (!read(obj, scratch, scratch + 4, scratch + 8, scratch + 12)) return;
+    const [r, g, b, a] = new Uint32Array(Pdfium.memory.buffer, scratch, 4);
+    const sum = Math.min(r, g, b) + Math.max(r, g, b);
+    const target = samples[sum];
+    const span = Math.min(sum, 510 - sum);
+    const scale = span ? Math.min(target, 510 - target) / span : 0;
+    const channel = c => Math.min(255, Math.max(0, Math.round((target + (2 * c - sum) * scale) / 2)));
+    write(obj, channel(r), channel(g), channel(b), a);
   }
 }
 
@@ -2457,11 +2477,8 @@ function _renderPageWithFonts(params, fonts) {
 
     const pdfiumFlags =
       (flags & 0xffff) | (annotationRenderingMode !== PdfAnnotationRenderingMode_none ? FPDF_ANNOT : 0);
-    if (params.dark) {
-      renderWithDarkPalette(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
-    } else {
-      Pdfium.wasmExports.FPDF_RenderPageBitmap(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
-    }
+    if (params.toneCurve) applyToneCurve(pageHandle, params.toneCurve);
+    Pdfium.wasmExports.FPDF_RenderPageBitmap(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
 
     if (formHandle && annotationRenderingMode == PdfAnnotationRenderingMode_annotationAndForms) {
       Pdfium.wasmExports.FPDF_FFLDraw(
