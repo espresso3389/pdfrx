@@ -2718,7 +2718,7 @@ class _PdfViewerState extends State<PdfViewer>
       }
 
       if ((!enableLowResolutionPagePreview || pageScale > shownPreviewScale) && partial != null) {
-        partial.draw(canvas, filterQuality, pageImageColorFilter);
+        partial.draw(canvas, rect, filterQuality, pageImageColorFilter);
       }
 
       if (paintedVisiblePages != null && cache.visiblePageNumbers.contains(page.pageNumber)) {
@@ -5796,14 +5796,15 @@ class _PdfPageImageCache {
     cancellationTokens.clear();
   }
 
-  /// Marks the cached bitmaps for [pageNumber] as needing a re-render.
-  ///
-  /// [page] must only be supplied for a metadata-only update. Bitmaps rendered
-  /// from that same geometry can then be retained after progressive measurement.
-  /// Content reloads and page moves invalidate images regardless of geometry.
+  /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
   void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page}) {
-    final geometry = page == null ? null : _pageGeometryOf(page);
-    bool stillValid(_PdfImageWithScale image) => geometry != null && image.pageGeometry == geometry;
+    if (page == null) {
+      // A changed slot can now contain a different page.
+      removeCacheImagesForPage(pageNumber);
+      return;
+    }
+    final geometry = _pageGeometryOf(page);
+    bool stillValid(_PdfImageWithScale image) => image.pageGeometry == geometry;
 
     final image = pageImages[pageNumber];
     if (image != null && !stillValid(image)) {
@@ -5983,13 +5984,24 @@ class _PdfImageWithScaleAndRect extends _PdfImageWithScale {
   int get bottom => top + height;
   int get right => left + width;
 
-  void draw(Canvas canvas, [FilterQuality filterQuality = FilterQuality.low, ColorFilter? colorFilter]) {
+  /// Draws the image on the page at [pageRect], its current place in the layout. The image was rendered for
+  /// [PartialRenderingRegion.pageRect]; when measuring other pages has moved the page since then, the image moves
+  /// with it until its replacement is rendered.
+  void draw(Canvas canvas, Rect pageRect, [FilterQuality filterQuality = FilterQuality.low, ColorFilter? colorFilter]) {
+    final renderedPageRect = region.pageRect;
     canvas.save();
-    canvas.clipRect(region.pageRect);
+    canvas.clipRect(pageRect);
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-      rect,
+      pageRect == renderedPageRect
+          ? rect
+          : Rect.fromLTRB(
+              pageRect.left + (rect.left - renderedPageRect.left) * pageRect.width / renderedPageRect.width,
+              pageRect.top + (rect.top - renderedPageRect.top) * pageRect.height / renderedPageRect.height,
+              pageRect.left + (rect.right - renderedPageRect.left) * pageRect.width / renderedPageRect.width,
+              pageRect.top + (rect.bottom - renderedPageRect.top) * pageRect.height / renderedPageRect.height,
+            ),
       Paint()
         ..filterQuality = filterQuality
         ..colorFilter = colorFilter,

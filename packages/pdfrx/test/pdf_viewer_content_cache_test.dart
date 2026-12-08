@@ -12,6 +12,28 @@ final binding = TestWidgetsFlutterBinding.ensureInitialized();
 void main() {
   setUp(() => pdfrxInitialize());
 
+  _testWidgets('a native page reorder drops the previous slot image before rendering its replacement', (tester) async {
+    final fixture = await _Fixture.open(
+      tester,
+      partial: true,
+      documentBytes: _colorPdf(heights: const [800, 1000, 1200]),
+      previewEnabled: false,
+      partialDelay: const Duration(milliseconds: 500),
+    );
+    await fixture.show(tester, 2);
+    await fixture.expectColor(tester, const Color(0xff0000ff));
+
+    final pages = fixture.document.pages;
+    fixture.document.pages = [pages[2], pages[0], pages[1]];
+    await _paint(tester);
+
+    expect(fixture.controller.visibleRenderState.value, isNot(PdfVisibleRenderState.ready));
+    await fixture.expectColor(tester, const Color(0xffffffff));
+
+    await fixture.ready(tester);
+    await fixture.expectColor(tester, const Color(0xffff0000));
+  });
+
   for (final partial in [false, true]) {
     final mode = partial ? 'partial' : 'preview';
 
@@ -84,9 +106,19 @@ class _Fixture {
   final GlobalKey boundary;
   final bool partial;
 
-  static Future<_Fixture> open(WidgetTester tester, {required bool partial}) async {
+  static Future<_Fixture> open(
+    WidgetTester tester, {
+    required bool partial,
+    Uint8List? documentBytes,
+    bool previewEnabled = true,
+    Duration partialDelay = Duration.zero,
+  }) async {
     final document = (await tester.runAsync(
-      () => PdfDocument.openData(_colorPdf(), sourceName: 'content-cache.pdf', useProgressiveLoading: false),
+      () => PdfDocument.openData(
+        documentBytes ?? _colorPdf(),
+        sourceName: 'content-cache.pdf',
+        useProgressiveLoading: false,
+      ),
     ))!;
     final controller = PdfViewerController();
     final boundary = GlobalKey();
@@ -102,9 +134,10 @@ class _Fixture {
             params: PdfViewerParams(
               getPageRenderingScale: _previewScale,
               verticalCacheExtent: 4,
-              behaviorControlParams: const PdfViewerBehaviorControlParams(
+              behaviorControlParams: PdfViewerBehaviorControlParams(
+                enableLowResolutionPagePreview: previewEnabled,
                 pageImageCachingDelay: Duration.zero,
-                partialImageLoadingDelay: Duration.zero,
+                partialImageLoadingDelay: partialDelay,
                 trailingPageLoadingDelay: Duration.zero,
               ),
             ),
@@ -178,14 +211,14 @@ Future<void> _paint(WidgetTester tester) async {
   }
 }
 
-Uint8List _colorPdf() {
+Uint8List _colorPdf({List<int> heights = const [800, 800, 800]}) {
   const colors = ['1 0 0', '0 0 1', '0 1 0'];
   final objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>',
     for (var i = 0; i < colors.length; i++) ...[
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${4 + i * 2} 0 R >>',
-      _stream('${colors[i]} rg 0 0 600 800 re f'),
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 ${heights[i]}] /Contents ${4 + i * 2} 0 R >>',
+      _stream('${colors[i]} rg 0 0 600 ${heights[i]} re f'),
     ],
   ];
   final buffer = StringBuffer('%PDF-1.4\n');
