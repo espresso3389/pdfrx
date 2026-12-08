@@ -59,6 +59,9 @@ extension PdfPageExt on PdfPage {
 
   /// Render this page for display as a Flutter image.
   ///
+  /// With [darkMode] and [excludeImages] enabled, native and Web PDFium apply [darkModeToneCurve]
+  /// to text and paths. CoreGraphics inverts the entire page, including images, for either value of [excludeImages].
+  ///
   /// Rendering arguments have the same meaning as in [PdfPage.render].
   /// The returned image must be disposed by the caller. Returns null when the
   /// page cannot be rendered. Web may use a display-optimized representation.
@@ -73,6 +76,9 @@ extension PdfPageExt on PdfPage {
     double? fullWidth,
     double? fullHeight,
     int? backgroundColor,
+    bool darkMode = false,
+    bool excludeImages = true,
+    PdfDarkModeToneCurve? darkModeToneCurve,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -89,7 +95,8 @@ extension PdfPageExt on PdfPage {
       fullHeight: fullHeight,
       pixelSizeThreshold: pixelSizeThreshold,
     );
-    final rendered = await render(
+    if (darkMode) flags |= excludeImages ? PdfPageRenderFlags.darkMode : PdfPageRenderFlags.invertColors;
+    Future<PdfImage?> renderPage() => render(
       x: x,
       y: y,
       width: width,
@@ -103,6 +110,9 @@ extension PdfPageExt on PdfPage {
       cancellationToken: cancellationToken,
       priority: priority,
     );
+    final rendered = await (darkModeToneCurve != null && (flags & PdfPageRenderFlags.darkMode) != 0
+        ? darkModeToneCurve.run(renderPage)
+        : renderPage());
     if (rendered == null) return null;
     try {
       if (cancellationToken?.isCanceled ?? false) return null;

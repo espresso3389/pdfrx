@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:web/web.dart' as web;
 
+import 'fixtures/dark_mode_chart.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -46,6 +48,24 @@ void main() {
     await pdf.dispose();
     expect(await images.first.loadImage(), isNull);
     expect(await page.loadImages(), isEmpty);
+  });
+
+  test('preserves chart hues and applies a custom curve inside forms', () => verifyDarkModeChart(expect));
+
+  test('dark rendering preserves or inverts embedded image pixels', () async {
+    final pdf = await PdfDocument.openUri(Uri.parse(Pdfrx.pdfiumWasmModulesUrl!).resolve('embedded-images.pdf'));
+    addTearDown(pdf.dispose);
+    for (final (flags, bgra, background) in [
+      (PdfPageRenderFlags.darkMode, [0, 0, 255, 255], 0),
+      (PdfPageRenderFlags.invertColors, [255, 255, 0, 255], 0),
+      (PdfPageRenderFlags.none, [0, 0, 255, 255], 255),
+    ]) {
+      final image = (await pdf.pages.single.render(flags: flags))!;
+      addTearDown(image.dispose);
+      final offset = (90 * image.width + 165) * 4;
+      expect(image.pixels.sublist(offset, offset + 4), bgra);
+      expect(image.pixels.take(4), [background, background, background, 255]);
+    }
   });
 
   test('replacing a page invalidates an image from its previous native slot', () async {
@@ -91,6 +111,18 @@ void main() {
       expect(log.replies.map((reply) => reply.bitmap != null), [false, true]);
     });
   }
+
+  test('dark palette and full inversion reach the worker bitmap display path', () async {
+    for (final (excludeImages, rgba) in [
+      (true, [255, 0, 0, 255]),
+      (false, [0, 255, 255, 255]),
+    ]) {
+      final image = (await document.pages.single.renderForDisplay(darkMode: true, excludeImages: excludeImages))!;
+      addTearDown(image.dispose);
+      expect((await _pixels(image)).take(4), rgba);
+      expect(log.replies.last.bitmap, isNotNull);
+    }
+  });
 
   test('raw pixels remain writable and createImage observes edits', () async {
     final raw = await document.pages.single.render(width: 50, height: 50);

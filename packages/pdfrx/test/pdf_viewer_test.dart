@@ -282,6 +282,47 @@ void main() {
   }
 
   for (final preview in [true, false]) {
+    testWidgets('dark mode invalidates cached ${preview ? 'preview' : 'partial'} renders', (tester) async {
+      final document = _TestDocument(1);
+      addTearDown(document.dispose);
+      final page = document.pages.single as _TestPage;
+      for (final (dark, preserve, curve, expected) in [
+        (false, true, null, PdfPageRenderFlags.none),
+        (true, true, null, PdfPageRenderFlags.darkMode),
+        (true, true, PdfDarkModeToneCurve((l) => 0.25 + 0.5 * (1 - l)), PdfPageRenderFlags.darkMode),
+        (true, false, null, PdfPageRenderFlags.invertColors),
+        (false, false, null, PdfPageRenderFlags.none),
+      ]) {
+        page.renderControl.flags.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PdfViewer(
+              PdfDocumentRefDirect(document, autoDispose: false),
+              params: PdfViewerParams(
+                darkMode: dark,
+                excludeImages: preserve,
+                darkModeToneCurve: curve,
+                behaviorControlParams: PdfViewerBehaviorControlParams(
+                  enableLowResolutionPagePreview: preview,
+                  pageImageCachingDelay: Duration.zero,
+                  partialImageLoadingDelay: Duration.zero,
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpPaintWork(tester);
+        expect(page.renderControl.flags, isNotEmpty);
+        if (curve != null) expect(page.renderControl.lastCurve, curve);
+        expect(
+          page.renderControl.flags.map((f) => f & (PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors)),
+          everyElement(expected),
+        );
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
     testWidgets('page color filter updates ${preview ? 'preview' : 'partial'} pixels without filtering overlays', (
       tester,
     ) async {
@@ -3916,6 +3957,8 @@ class _TestPage implements PdfPage {
   }) async {
     if (!isLoaded && !renderControl.renderUnloaded) return null;
     (document as _TestDocument).renderOrder.add(pageNumber);
+    renderControl.flags.add(flags);
+    renderControl.lastCurve = PdfDarkModeToneCurve.current;
     renderControl.priorities.add(priority);
     renderControl.tokens.add(cancellationToken!);
     final imageWidth = width ?? fullWidth?.toInt() ?? this.width.toInt();
@@ -3944,6 +3987,8 @@ class _TestPage implements PdfPage {
 }
 
 class _TestPageRenderControl {
+  PdfDarkModeToneCurve? lastCurve;
+  final flags = <int>[];
   bool renderUnloaded = false;
   final priorities = <PdfPageRenderPriority?>[];
   final tokens = <PdfPageRenderCancellationToken>[];
