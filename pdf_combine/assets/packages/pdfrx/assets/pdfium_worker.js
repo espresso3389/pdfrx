@@ -2393,6 +2393,43 @@ function _renderPage(params) {
   return _captureMissingFonts(fonts, () => _renderPageWithFonts(params, fonts));
 }
 
+// Match PdfDarkModeToneCurve.transformRgb. The 511 samples come from the Dart caller.
+function applyToneCurve(page, samples) {
+  const api = Pdfium.wasmExports;
+  const scratch = api.malloc(16);
+  if (!scratch) throw new Error('Failed to allocate color components');
+  try {
+    const objects = [];
+    for (let i = 0, n = api.FPDFPage_CountObjects(page); i < n; i++) objects.push(api.FPDFPage_GetObject(page, i));
+    const visited = new Set();
+    while (objects.length) {
+      const obj = objects.pop();
+      if (!obj || visited.has(obj)) continue;
+      visited.add(obj);
+      const type = api.FPDFPageObj_GetType(obj);
+      if (type === 5) { // FPDF_PAGEOBJ_FORM
+        for (let i = 0, n = api.FPDFFormObj_CountObjects(obj); i < n; i++) objects.push(api.FPDFFormObj_GetObject(obj, i));
+      } else if (type === 1 || type === 2) { // FPDF_PAGEOBJ_TEXT or FPDF_PAGEOBJ_PATH
+        recolor(obj, api.FPDFPageObj_GetFillColor, api.FPDFPageObj_SetFillColor);
+        recolor(obj, api.FPDFPageObj_GetStrokeColor, api.FPDFPageObj_SetStrokeColor);
+      }
+    }
+  } finally {
+    api.free(scratch);
+  }
+
+  function recolor(obj, read, write) {
+    if (!read(obj, scratch, scratch + 4, scratch + 8, scratch + 12)) return;
+    const [r, g, b, a] = new Uint32Array(Pdfium.memory.buffer, scratch, 4);
+    const sum = Math.min(r, g, b) + Math.max(r, g, b);
+    const target = samples[sum];
+    const span = Math.min(sum, 510 - sum);
+    const scale = span ? Math.min(target, 510 - target) / span : 0;
+    const channel = c => Math.min(255, Math.max(0, Math.round((target + (2 * c - sum) * scale) / 2)));
+    write(obj, channel(r), channel(g), channel(b), a);
+  }
+}
+
 function _renderPageWithFonts(params, fonts) {
   const {
     docHandle,
@@ -2440,6 +2477,7 @@ function _renderPageWithFonts(params, fonts) {
 
     const pdfiumFlags =
       (flags & 0xffff) | (annotationRenderingMode !== PdfAnnotationRenderingMode_none ? FPDF_ANNOT : 0);
+    if (params.toneCurve) applyToneCurve(pageHandle, params.toneCurve);
     Pdfium.wasmExports.FPDF_RenderPageBitmap(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
 
     if (formHandle && annotationRenderingMode == PdfAnnotationRenderingMode_annotationAndForms) {
@@ -2456,6 +2494,13 @@ function _renderPageWithFonts(params, fonts) {
       );
     }
     const src = new Uint8Array(Pdfium.memory.buffer, bufferPtr, bufferSize);
+    if (params.invert) {
+      for (let i = 0; i < src.length; i += 4) {
+        src[i] ^= 255;
+        src[i + 1] ^= 255;
+        src[i + 2] ^= 255;
+      }
+    }
     // The internal display hint is used only when Flutter does not need the raw pixels for resizing.
     // Keep transparent/premultiplied images on the established raw path to preserve their alpha semantics.
     const useBitmap = (flags & 0x40000000) && !(flags & premultipliedAlpha) && (backgroundColor >>> 24) === 255;
