@@ -39,6 +39,8 @@ class PdfViewerParams {
     this.panAxis = PanAxis.free,
     this.boundaryMargin,
     this.annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
+    this.darkMode = false,
+    this.excludeImages = true,
     this.limitRenderingCache = true,
     this.pageAnchor = PdfPageAnchor.top,
     this.underflowAnchor,
@@ -163,6 +165,12 @@ class PdfViewerParams {
 
   /// Annotation rendering mode.
   final PdfAnnotationRenderingMode annotationRenderingMode;
+
+  /// Recolor text and vector objects during PDFium rendering and use a dark page backdrop.
+  final bool darkMode;
+
+  /// Preserve embedded raster images when [darkMode] is enabled; vector paths and text are still recolored.
+  final bool excludeImages;
 
   /// If true, the viewer limits the rendering cache to reduce memory consumption.
   ///
@@ -695,6 +703,8 @@ class PdfViewerParams {
         other.panAxis != panAxis ||
         other.boundaryMargin != boundaryMargin ||
         other.annotationRenderingMode != annotationRenderingMode ||
+        other.darkMode != darkMode ||
+        other.excludeImages != excludeImages ||
         other.limitRenderingCache != limitRenderingCache ||
         other.pageAnchor != pageAnchor ||
         other.underflowAnchor != underflowAnchor ||
@@ -738,6 +748,8 @@ class PdfViewerParams {
         other.panAxis == panAxis &&
         other.boundaryMargin == boundaryMargin &&
         other.annotationRenderingMode == annotationRenderingMode &&
+        other.darkMode == darkMode &&
+        other.excludeImages == excludeImages &&
         other.limitRenderingCache == limitRenderingCache &&
         other.pageAnchor == pageAnchor &&
         other.underflowAnchor == underflowAnchor &&
@@ -808,6 +820,8 @@ class PdfViewerParams {
         panAxis.hashCode ^
         boundaryMargin.hashCode ^
         annotationRenderingMode.hashCode ^
+        darkMode.hashCode ^
+        excludeImages.hashCode ^
         limitRenderingCache.hashCode ^
         pageAnchor.hashCode ^
         underflowAnchor.hashCode ^

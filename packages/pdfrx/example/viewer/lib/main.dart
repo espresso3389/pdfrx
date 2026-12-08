@@ -302,6 +302,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                       controller: controller,
                       fontManager: _fontManager,
                       params: PdfViewerParams(
+                        darkMode: _pdfDarkMode,
+                        excludeImages: true,
+                        backgroundColor: _pdfDarkMode ? Colors.black : Colors.white,
                         layoutStrategy: _layoutStrategy,
                         paging: _paged ? const PdfPaging() : null,
                         scrollHorizontallyByMouseWheel: isHorizontalLayout,
@@ -590,6 +593,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
   /// Current page mode; see [_layoutStrategy].
   var _pageMode = _PageMode.continuous;
 
+  /// Recolor PDF text and vector objects while preserving embedded images.
+  var _pdfDarkMode = false;
+
   /// Show one page (spread) at a time and turn pages; see [PdfViewerParams.paging].
   var _paged = false;
 
@@ -650,6 +656,12 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
           onChanged: (value) => setState(() => _paged = value!),
           closeOnActivate: false,
           child: const Text('One page at a time'),
+        ),
+        CheckboxMenuButton(
+          value: _pdfDarkMode,
+          onChanged: (value) => setState(() => _pdfDarkMode = value!),
+          closeOnActivate: false,
+          child: const Text('PDF dark mode (native PDFium)'),
         ),
       ],
       builder: (context, menuController, child) => IconButton(

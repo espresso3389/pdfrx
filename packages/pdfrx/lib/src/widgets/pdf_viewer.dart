@@ -426,6 +426,13 @@ class _PdfViewerState extends State<PdfViewer>
       _imageCache.releaseAllImages();
       _magnifierImageCache.releaseAllImages();
     }
+    // Dark-mode rendering changes the native page bitmap. Discard previews and
+    // partial tiles rendered with the previous mode so the new mode is visible.
+    if (widget.params.darkMode != oldWidget.params.darkMode ||
+        widget.params.excludeImages != oldWidget.params.excludeImages) {
+      _imageCache.releaseAllImages();
+      _magnifierImageCache.releaseAllImages();
+    }
     if (widget.params.isVisible != oldWidget.params.isVisible) {
       _visibilityGeneration++;
       if (!widget.params.isVisible) {
@@ -2671,7 +2678,7 @@ class _PdfViewerState extends State<PdfViewer>
         canvas.drawRect(
           rect,
           Paint()
-            ..color = Colors.white
+            ..color = widget.params.backgroundColor
             ..style = PaintingStyle.fill
             ..colorFilter = pageImageColorFilter,
         );
@@ -3313,7 +3320,9 @@ class _PdfViewerState extends State<PdfViewer>
           rendered = await page.renderForDisplay(
             fullWidth: width,
             fullHeight: height,
-            backgroundColor: 0xffffffff,
+            backgroundColor: widget.params.darkMode ? 0xff000000 : 0xffffffff,
+            darkMode: widget.params.darkMode,
+            excludeImages: widget.params.excludeImages,
             annotationRenderingMode: widget.params.annotationRenderingMode,
             flags: widget.params.limitRenderingCache ? PdfPageRenderFlags.limitedImageCache : PdfPageRenderFlags.none,
             cancellationToken: cancellationToken,
@@ -3514,7 +3523,9 @@ class _PdfViewerState extends State<PdfViewer>
         height: height,
         fullWidth: fullWidth,
         fullHeight: fullHeight,
-        backgroundColor: 0xffffffff,
+        backgroundColor: widget.params.darkMode ? 0xff000000 : 0xffffffff,
+        darkMode: widget.params.darkMode,
+        excludeImages: widget.params.excludeImages,
         annotationRenderingMode: widget.params.annotationRenderingMode,
         flags: flags,
         cancellationToken: cancellationToken,
@@ -4238,7 +4249,11 @@ class _PdfViewerState extends State<PdfViewer>
   }
 
   void _onTextPanStart(DragStartDetails details) {
-    if (_isInteractionGoingOn) return;
+    // Mouse text selection shares the pointer with InteractiveViewer's scale
+    // recognizer. Allow that desktop gesture to start even if the viewer has
+    // already marked its interaction as active. Touch selection uses handles
+    // and does not install this pan recognizer.
+    if (_isInteractionGoingOn && _pointerDeviceKind != PointerDeviceKind.mouse) return;
     _selPartMoving = _TextSelectionPart.free;
     _isSelectingAllText = false;
     _contextMenuDocumentPosition = null;

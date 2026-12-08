@@ -2084,6 +2084,8 @@ class _PdfPagePdfium extends PdfPage
     double? fullWidth,
     double? fullHeight,
     int? backgroundColor,
+    bool darkMode = false,
+    bool excludeImages = true,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -2102,7 +2104,7 @@ class _PdfPagePdfium extends PdfPage
     fullHeight ??= this.height;
     width ??= fullWidth.toInt();
     height ??= fullHeight.toInt();
-    backgroundColor ??= 0xffffffff; // white background
+    backgroundColor ??= darkMode ? 0xff000000 : 0xffffffff;
     Pointer<Uint8> buffer = nullptr;
     try {
       final bufferAddress = await using((arena) async {
@@ -2123,6 +2125,8 @@ class _PdfPagePdfium extends PdfPage
                 fullWidth: fullWidth!.toInt(),
                 fullHeight: fullHeight!.toInt(),
                 backgroundColor: backgroundColor!,
+                darkMode: darkMode,
+                excludeImages: excludeImages,
                 rotation: rotationOverride != null ? ((rotationOverride.index - rotation.index + 4) & 3) : 0,
                 annotationRenderingMode: annotationRenderingMode,
                 flags: flags & 0xffff, // Ensure flags are within 16-bit range
@@ -2690,6 +2694,8 @@ typedef _PdfiumRenderParams = ({
   int fullWidth,
   int fullHeight,
   int backgroundColor,
+  bool darkMode,
+  bool excludeImages,
   int rotation,
   PdfAnnotationRenderingMode annotationRenderingMode,
   int flags,
@@ -2778,6 +2784,7 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
   var _renderComplete = false;
   var _convertedBytes = 0;
   var _result = 0;
+  final _originalColors = <(pdfium_bindings.FPDF_PAGEOBJECT, bool, int, int, int, int, bool, int, int, int, int)>[];
 
   @override
   bool get isCanceled => Pointer<Bool>.fromAddress(params.cancelFlag).value;
@@ -2811,6 +2818,7 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       if (_bitmap == nullptr) throw PdfException('FPDFBitmap_CreateEx(${params.width}, ${params.height}) failed.');
       _page = _loadPageForFontReport(pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document), params.pageNumber - 1);
       if (_page == nullptr) throw PdfException('FPDF_LoadPage(${params.pageNumber}) failed.');
+      if (params.darkMode) _applyDarkColors();
       if (isCanceled) return true;
       pdfium.FPDFBitmap_FillRect(_bitmap, 0, 0, params.width, params.height, params.backgroundColor);
       _pause = calloc<pdfium_bindings.IFSDK_PAUSE>();
@@ -2909,6 +2917,7 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
 
   void _dispose() {
     if (_renderStarted) pdfium.FPDF_RenderPage_Close(_page);
+    _restoreColors();
     if (_page != nullptr) pdfium.FPDF_ClosePage(_page);
     if (_bitmap != nullptr) pdfium.FPDFBitmap_Destroy(_bitmap);
     _pauseCallback?.close();
@@ -2919,6 +2928,148 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       _activeBytes -= _bytes;
     }
   }
+
+  void _applyDarkColors() {
+    final count = pdfium.FPDFPage_CountObjects(_page);
+    final visited = <int>{};
+    for (var i = 0; i < count; i++) {
+      _darkenObject(pdfium.FPDFPage_GetObject(_page, i), visited);
+    }
+  }
+
+  void _darkenObject(
+    pdfium_bindings.FPDF_PAGEOBJECT object,
+    Set<int> visited, {
+    bool preserveArtwork = false,
+  }) {
+    if (object == nullptr || !visited.add(object.address)) return;
+    final type = pdfium.FPDFPageObj_GetType(object);
+    // Preserve embedded raster images. Table-like forms are detected below so
+    // their text and cell fills are recolored, while illustration forms remain intact.
+    if (params.excludeImages && type == pdfium_bindings.FPDF_PAGEOBJ_IMAGE) return;
+    if (type == pdfium_bindings.FPDF_PAGEOBJ_FORM) {
+      final preserveForm = preserveArtwork ||
+          (params.excludeImages && !_looksLikeTableForm(object));
+      final count = pdfium.FPDFFormObj_CountObjects(object);
+      for (var i = 0; i < count; i++) {
+        _darkenObject(
+          pdfium.FPDFFormObj_GetObject(object, i),
+          visited,
+          preserveArtwork: preserveForm,
+        );
+      }
+      return;
+    }
+    if (preserveArtwork &&
+        (type == pdfium_bindings.FPDF_PAGEOBJ_TEXT ||
+            type == pdfium_bindings.FPDF_PAGEOBJ_PATH ||
+            type == pdfium_bindings.FPDF_PAGEOBJ_SHADING)) {
+      return;
+    }
+    if (type != pdfium_bindings.FPDF_PAGEOBJ_TEXT &&
+        type != pdfium_bindings.FPDF_PAGEOBJ_PATH &&
+        type != pdfium_bindings.FPDF_PAGEOBJ_SHADING &&
+        !(type == pdfium_bindings.FPDF_PAGEOBJ_IMAGE && !params.excludeImages)) {
+      return;
+    }
+    final arena = Arena();
+    try {
+      final r = arena<UnsignedInt>();
+      final g = arena<UnsignedInt>();
+      final b = arena<UnsignedInt>();
+      final a = arena<UnsignedInt>();
+      final hasFill = pdfium.FPDFPageObj_GetFillColor(object, r, g, b, a) != 0;
+      final fr = r.value, fg = g.value, fb = b.value, fa = a.value;
+      if (hasFill) {
+        _originalColors.add((object, true, fr, fg, fb, fa, false, 0, 0, 0, 0));
+        final (nr, ng, nb) = _darkRgb(fr, fg, fb);
+        pdfium.FPDFPageObj_SetFillColor(object, nr, ng, nb, fa);
+      }
+      final hasStroke = pdfium.FPDFPageObj_GetStrokeColor(object, r, g, b, a) != 0;
+      final sr = r.value, sg = g.value, sb = b.value, sa = a.value;
+      if (hasStroke) {
+        _originalColors.add((object, false, 0, 0, 0, 0, true, sr, sg, sb, sa));
+        final (nr, ng, nb) = _darkRgb(sr, sg, sb);
+        pdfium.FPDFPageObj_SetStrokeColor(object, nr, ng, nb, sa);
+      }
+    } finally {
+      arena.releaseAll();
+    }
+  }
+
+  void _restoreColors() {
+    for (final c in _originalColors.reversed) {
+      if (c.$2) pdfium.FPDFPageObj_SetFillColor(c.$1, c.$3, c.$4, c.$5, c.$6);
+      if (c.$7) pdfium.FPDFPageObj_SetStrokeColor(c.$1, c.$8, c.$9, c.$10, c.$11);
+    }
+    _originalColors.clear();
+  }
+
+  bool _looksLikeTableForm(pdfium_bindings.FPDF_PAGEOBJECT form) {
+    final content = _countFormContent(form, <int>{}, 0);
+    // Tables generally have many text runs supported by repeated vector cell
+    // fills/borders. Charts and illustrations tend to have far more paths per
+    // label and stay in the preserved-artwork branch.
+    return content.textCount >= 3 &&
+        content.vectorCount > 0 &&
+        content.textCount * 2 >= content.vectorCount;
+  }
+
+  ({int textCount, int vectorCount}) _countFormContent(
+    pdfium_bindings.FPDF_PAGEOBJECT form,
+    Set<int> visited,
+    int depth,
+  ) {
+    if (form == nullptr || depth > 24 || !visited.add(form.address)) {
+      return (textCount: 0, vectorCount: 0);
+    }
+    var textCount = 0;
+    var vectorCount = 0;
+    final count = pdfium.FPDFFormObj_CountObjects(form);
+    for (var i = 0; i < count; i++) {
+      final object = pdfium.FPDFFormObj_GetObject(form, i);
+      if (object == nullptr) continue;
+      switch (pdfium.FPDFPageObj_GetType(object)) {
+        case pdfium_bindings.FPDF_PAGEOBJ_TEXT:
+          textCount++;
+          break;
+        case pdfium_bindings.FPDF_PAGEOBJ_PATH:
+        case pdfium_bindings.FPDF_PAGEOBJ_SHADING:
+          vectorCount++;
+          break;
+        case pdfium_bindings.FPDF_PAGEOBJ_FORM:
+          final nested = _countFormContent(object, visited, depth + 1);
+          textCount += nested.textCount;
+          vectorCount += nested.vectorCount;
+          break;
+      }
+    }
+    return (textCount: textCount, vectorCount: vectorCount);
+  }
+}
+
+(int, int, int) _darkRgb(int r8, int g8, int b8) {
+  final r = r8.toDouble(), g = g8.toDouble(), b = b8.toDouble();
+  final y = .299 * r + .587 * g + .114 * b;
+  final sat = (max(r, max(g, b)) - min(r, min(g, b))) / 255;
+  if (sat < .08) {
+    final v = (18 + 237 * (1 - y / 255)).round().clamp(0, 255).toInt();
+    return (v, v, v);
+  }
+  final mx = max(r, max(g, b)) / 255, mn = min(r, min(g, b)) / 255;
+  final l = (mx + mn) / 2, d = mx - mn;
+  final s = d == 0 ? 0.0 : d / (1 - (2 * l - 1).abs());
+  final h = d == 0 ? 0.0 : mx == r / 255 ? (((g - b) / 255 / d) % 6) / 6 : mx == g / 255 ? ((b - r) / 255 / d + 2) / 6 : ((r - g) / 255 / d + 4) / 6;
+  final l2 = .92 - .42 * l;
+  final q = l2 < .5 ? l2 * (1 + s) : l2 + s - l2 * s;
+  final p = 2 * l2 - q;
+  int hue(double t) {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    final value = t < 1 / 6 ? p + (q - p) * 6 * t : t < .5 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p;
+    return (value * 255).round().clamp(0, 255).toInt();
+  }
+  return (hue(h + 1 / 3), hue(h), hue(h - 1 / 3));
 }
 
 class PdfPageRenderCancellationTokenPdfium extends PdfPageRenderCancellationToken {
@@ -2948,6 +3099,7 @@ class PdfPageRenderCancellationTokenPdfium extends PdfPageRenderCancellationToke
       flag.value = true;
     }
   }
+
 }
 
 class _PdfImagePdfium extends PdfImage {
