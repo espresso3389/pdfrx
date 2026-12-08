@@ -426,13 +426,6 @@ class _PdfViewerState extends State<PdfViewer>
       _imageCache.releaseAllImages();
       _magnifierImageCache.releaseAllImages();
     }
-    // Dark-mode rendering changes the native page bitmap. Discard previews and
-    // partial tiles rendered with the previous mode so the new mode is visible.
-    if (widget.params.darkMode != oldWidget.params.darkMode ||
-        widget.params.excludeImages != oldWidget.params.excludeImages) {
-      _imageCache.releaseAllImages();
-      _magnifierImageCache.releaseAllImages();
-    }
     if (widget.params.isVisible != oldWidget.params.isVisible) {
       _visibilityGeneration++;
       if (!widget.params.isVisible) {
@@ -496,7 +489,9 @@ class _PdfViewerState extends State<PdfViewer>
 
     if (oldWidget?.documentRef.key == widget.documentRef.key) {
       if (widget.params.doChangesRequireReload(oldWidget?.params)) {
-        if (widget.params.annotationRenderingMode != oldWidget?.params.annotationRenderingMode) {
+        if (widget.params.annotationRenderingMode != oldWidget?.params.annotationRenderingMode ||
+            widget.params.darkMode != oldWidget?.params.darkMode ||
+            (widget.params.darkMode && widget.params.excludeImages != oldWidget?.params.excludeImages)) {
           _imageCache.releaseAllImages();
           _magnifierImageCache.releaseAllImages();
         }
@@ -2678,7 +2673,7 @@ class _PdfViewerState extends State<PdfViewer>
         canvas.drawRect(
           rect,
           Paint()
-            ..color = widget.params.backgroundColor
+            ..color = widget.params.darkMode ? Colors.black : Colors.white
             ..style = PaintingStyle.fill
             ..colorFilter = pageImageColorFilter,
         );

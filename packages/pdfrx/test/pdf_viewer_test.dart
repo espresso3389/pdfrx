@@ -282,6 +282,44 @@ void main() {
   }
 
   for (final preview in [true, false]) {
+    testWidgets('dark mode invalidates cached ${preview ? 'preview' : 'partial'} renders', (tester) async {
+      final document = _TestDocument(1);
+      addTearDown(document.dispose);
+      final page = document.pages.single as _TestPage;
+      for (final (dark, preserve, expected) in [
+        (false, true, PdfPageRenderFlags.none),
+        (true, true, PdfPageRenderFlags.darkMode),
+        (true, false, PdfPageRenderFlags.invertColors),
+        (false, false, PdfPageRenderFlags.none),
+      ]) {
+        page.renderControl.flags.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PdfViewer(
+              PdfDocumentRefDirect(document, autoDispose: false),
+              params: PdfViewerParams(
+                darkMode: dark,
+                excludeImages: preserve,
+                behaviorControlParams: PdfViewerBehaviorControlParams(
+                  enableLowResolutionPagePreview: preview,
+                  pageImageCachingDelay: Duration.zero,
+                  partialImageLoadingDelay: Duration.zero,
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpPaintWork(tester);
+        expect(page.renderControl.flags, isNotEmpty);
+        expect(
+          page.renderControl.flags.map((f) => f & (PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors)),
+          everyElement(expected),
+        );
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
     testWidgets('page color filter updates ${preview ? 'preview' : 'partial'} pixels without filtering overlays', (
       tester,
     ) async {
@@ -3916,6 +3954,7 @@ class _TestPage implements PdfPage {
   }) async {
     if (!isLoaded && !renderControl.renderUnloaded) return null;
     (document as _TestDocument).renderOrder.add(pageNumber);
+    renderControl.flags.add(flags);
     renderControl.priorities.add(priority);
     renderControl.tokens.add(cancellationToken!);
     final imageWidth = width ?? fullWidth?.toInt() ?? this.width.toInt();
@@ -3944,6 +3983,7 @@ class _TestPage implements PdfPage {
 }
 
 class _TestPageRenderControl {
+  final flags = <int>[];
   bool renderUnloaded = false;
   final priorities = <PdfPageRenderPriority?>[];
   final tokens = <PdfPageRenderCancellationToken>[];

@@ -169,7 +169,8 @@ class PdfViewerParams {
   /// Recolor text and vector objects during PDFium rendering and use a dark page backdrop.
   final bool darkMode;
 
-  /// Preserve embedded raster images when [darkMode] is enabled; vector paths and text are still recolored.
+  /// Preserve embedded raster images in PDFium dark mode. When false, invert the entire page.
+  /// The CoreGraphics backend always inverts the entire page in dark mode.
   final bool excludeImages;
 
   /// If true, the viewer limits the rendering cache to reduce memory consumption.

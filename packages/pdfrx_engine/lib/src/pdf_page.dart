@@ -48,9 +48,7 @@ abstract class PdfPage {
   /// - If [x], [y] are not specified, (0,0) is used.
   /// - If [width], [height] are not specified, [fullWidth], [fullHeight] are used.
   /// - If [fullWidth], [fullHeight] are not specified, [PdfPage.width] and [PdfPage.height] are used (it means rendered at 72-dpi).
-  /// [backgroundColor] is `AARRGGBB` integer color notation used to fill the background of the page. If no color is specified, 0xffffffff (white) is used.
-  /// [darkMode] recolors PDF text/vector objects at render time and defaults the page backdrop to black.
-  /// [excludeImages] leaves embedded raster images unchanged while vector paths and text are recolored.
+  /// [backgroundColor] is `AARRGGBB` integer color notation used to fill the background of the page. The default is black for dark or inverted rendering and white otherwise.
   /// - [annotationRenderingMode] controls to render annotations or not. The default is [PdfAnnotationRenderingMode.annotationAndForms].
   /// - [flags] is used to specify additional rendering flags. The default is [PdfPageRenderFlags.none].
   /// - [cancellationToken] can be used to cancel the rendering process. It must be created by [createCancellationToken].
@@ -81,8 +79,6 @@ abstract class PdfPage {
     double? fullWidth,
     double? fullHeight,
     int? backgroundColor,
-    bool darkMode = false,
-    bool excludeImages = true,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -531,6 +527,12 @@ abstract class PdfPageRenderFlags {
 
   /// `FPDF_RENDER_NO_SMOOTHPATH` flag.
   static const noSmoothPath = 0x4000;
+
+  /// Render text and paths with PDFium's dark palette, preserving raster images.
+  static const darkMode = 0x10000;
+
+  /// Invert all RGB channels, including raster images. Takes precedence over [darkMode].
+  static const invertColors = 0x20000;
 
   /// Output image is in premultiplied alpha format.
   static const premultipliedAlpha = 0x80000000;

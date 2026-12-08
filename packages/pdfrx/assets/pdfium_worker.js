@@ -2393,6 +2393,23 @@ function _renderPage(params) {
   return _captureMissingFonts(fonts, () => _renderPageWithFonts(params, fonts));
 }
 
+function renderWithDarkPalette(bitmap, page, x, y, width, height, rotation, flags) {
+  const api = Pdfium.wasmExports;
+  // Four wasm32 FPDF_COLORSCHEME words followed by IFSDK_PAUSE (version, callback, user).
+  const scheme = api.malloc(7 * 4);
+  if (!scheme) throw new Error('Failed to allocate the dark palette');
+  const pause = scheme + 4 * 4;
+  try {
+    new Uint32Array(Pdfium.memory.buffer, scheme, 7).set([0xff242424, 0xffcccccc, 0xffeeeeee, 0xffeeeeee, 1, 0, 0]);
+    let status = api.FPDF_RenderPageBitmapWithColorScheme_Start(bitmap, page, x, y, width, height, rotation, flags, scheme, pause);
+    while (status === 1) status = api.FPDF_RenderPage_Continue(page, pause);
+    if (status !== 2) throw new Error(`PDFium dark rendering failed (${status})`);
+  } finally {
+    api.FPDF_RenderPage_Close(page);
+    api.free(scheme);
+  }
+}
+
 function _renderPageWithFonts(params, fonts) {
   const {
     docHandle,
@@ -2440,7 +2457,11 @@ function _renderPageWithFonts(params, fonts) {
 
     const pdfiumFlags =
       (flags & 0xffff) | (annotationRenderingMode !== PdfAnnotationRenderingMode_none ? FPDF_ANNOT : 0);
-    Pdfium.wasmExports.FPDF_RenderPageBitmap(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
+    if (params.dark) {
+      renderWithDarkPalette(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
+    } else {
+      Pdfium.wasmExports.FPDF_RenderPageBitmap(bitmap, pageHandle, -x, -y, fullWidth, fullHeight, rotation, pdfiumFlags);
+    }
 
     if (formHandle && annotationRenderingMode == PdfAnnotationRenderingMode_annotationAndForms) {
       Pdfium.wasmExports.FPDF_FFLDraw(
@@ -2456,6 +2477,13 @@ function _renderPageWithFonts(params, fonts) {
       );
     }
     const src = new Uint8Array(Pdfium.memory.buffer, bufferPtr, bufferSize);
+    if (params.invert) {
+      for (let i = 0; i < src.length; i += 4) {
+        src[i] ^= 255;
+        src[i + 1] ^= 255;
+        src[i + 2] ^= 255;
+      }
+    }
     // The internal display hint is used only when Flutter does not need the raw pixels for resizing.
     // Keep transparent/premultiplied images on the established raw path to preserve their alpha semantics.
     const useBitmap = (flags & 0x40000000) && !(flags & premultipliedAlpha) && (backgroundColor >>> 24) === 255;

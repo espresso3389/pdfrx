@@ -23,10 +23,10 @@ The filter also affects photographs and other page artwork. Choose a different c
 
 ## Recolor PDF content while rendering
 
-On native PDFium platforms, `PdfViewerParams.darkMode` recolors PDF text and
-vector objects as PDFium renders them. This keeps raster images (such as
+On native and Web (WASM) PDFium backends, `PdfViewerParams.darkMode` recolors PDF text and
+paths using a fixed palette of light text, light outlines, and dark fills. This keeps raster images (such as
 photographs) in their original colors by default, while the page background is
-black. Set `excludeImages: false` to recolor embedded images too; this can make
+black. Set `excludeImages: false` to invert the entire page, including images; this can make
 some illustrations or scans hard to read.
 
 ```dart
@@ -41,10 +41,8 @@ PdfViewer.file(
 ```
 
 The viewer clears its rendered page images when these settings change, so they
-can be toggled while the document is open. This object-level rendering mode is
-available on the native PDFium backend; the WASM backend throws
-`UnsupportedError` when `darkMode` is enabled. Use `pageImageColorFilter` or
-`ColorFiltered` for the WASM backend and for other color-filtering behavior.
+can be toggled while the document is open. The experimental CoreGraphics backend
+inverts the entire page, including images, for either setting.
 
 ## Filtering the Whole Viewer
 

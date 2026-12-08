@@ -69,6 +69,21 @@ void main() {
     return document;
   }
 
+  test('dark rendering preserves or inverts embedded image pixels', () async {
+    final pdf = await open(buildPdfWithImages());
+    for (final (flags, bgra, background) in [
+      (PdfPageRenderFlags.darkMode, [0, 0, 255, 255], 0),
+      (PdfPageRenderFlags.invertColors, [255, 255, 0, 255], 0),
+      (PdfPageRenderFlags.none, [0, 0, 255, 255], 255),
+    ]) {
+      final image = (await pdf.pages.single.render(flags: flags))!;
+      addTearDown(image.dispose);
+      final offset = (90 * image.width + 165) * 4;
+      expect(image.pixels.sublist(offset, offset + 4), bgra);
+      expect(image.pixels.take(4), [background, background, background, 255]);
+    }
+  });
+
   test('loadImages lists the images with their page-space bounds and pixel sizes', () async {
     final document = await open(buildPdfWithImages());
     final images = await document.pages.single.loadImages();

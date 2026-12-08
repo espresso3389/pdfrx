@@ -91,6 +91,7 @@ extension PdfPageExt on PdfPage {
       fullHeight: fullHeight,
       pixelSizeThreshold: pixelSizeThreshold,
     );
+    if (darkMode) flags |= excludeImages ? PdfPageRenderFlags.darkMode : PdfPageRenderFlags.invertColors;
     final rendered = await render(
       x: x,
       y: y,
@@ -99,8 +100,6 @@ extension PdfPageExt on PdfPage {
       fullWidth: fullWidth,
       fullHeight: fullHeight,
       backgroundColor: backgroundColor,
-      darkMode: darkMode,
-      excludeImages: excludeImages,
       rotationOverride: rotationOverride,
       annotationRenderingMode: annotationRenderingMode,
       flags: (flags & ~_renderForDisplayFlag) | (useWorkerBitmap ? _renderForDisplayFlag : 0),

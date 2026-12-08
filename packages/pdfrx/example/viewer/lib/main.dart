@@ -303,8 +303,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                       fontManager: _fontManager,
                       params: PdfViewerParams(
                         darkMode: _pdfDarkMode,
-                        excludeImages: true,
-                        backgroundColor: _pdfDarkMode ? Colors.black : Colors.white,
+                        backgroundColor: _pdfDarkMode ? Colors.black : const PdfViewerParams().backgroundColor,
                         layoutStrategy: _layoutStrategy,
                         paging: _paged ? const PdfPaging() : null,
                         scrollHorizontallyByMouseWheel: isHorizontalLayout,
@@ -661,7 +660,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
           value: _pdfDarkMode,
           onChanged: (value) => setState(() => _pdfDarkMode = value!),
           closeOnActivate: false,
-          child: const Text('PDF dark mode (native PDFium)'),
+          child: const Text('PDF dark mode'),
         ),
       ],
       builder: (context, menuController, child) => IconButton(

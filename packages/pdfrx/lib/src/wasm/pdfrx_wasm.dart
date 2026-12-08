@@ -997,9 +997,9 @@ class _WasmPageImage implements PdfPageImageObject {
     if (pixels == null) return null;
     return PdfRawImage.create(
       pixels.toDart,
-      width: meta['width'] as int,
-      height: meta['height'] as int,
-      format: PdfPixelFormat.values[(meta['format'] as int) - 1],
+      width: (meta['width'] as num).toInt(),
+      height: (meta['height'] as num).toInt(),
+      format: PdfPixelFormat.values[(meta['format'] as num).toInt() - 1],
     );
   }
 }
@@ -1097,9 +1097,9 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
         final rect = (item['bounds'] as List).cast<num>();
         return _WasmPageImage(
           this,
-          (item['path'] as List).cast<int>(),
-          item['width'] as int,
-          item['height'] as int,
+          (item['path'] as List).cast<num>().map((index) => index.toInt()).toList(),
+          (item['width'] as num).toInt(),
+          (item['height'] as num).toInt(),
           PdfRect(
             rect[0].toDouble() - bbLeft,
             rect[1].toDouble() - bbBottom,
@@ -1189,8 +1189,6 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
     double? fullWidth,
     double? fullHeight,
     int? backgroundColor,
-    bool darkMode = false,
-    bool excludeImages = true,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -1209,10 +1207,9 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
     fullHeight ??= this.height;
     width ??= fullWidth.toInt();
     height ??= fullHeight.toInt();
-    backgroundColor ??= 0xffffffff; // white background
-    if (darkMode) {
-      throw UnsupportedError('Object-preserving dark mode is currently available on the native PDFium backend only.');
-    }
+    final invert = (flags & PdfPageRenderFlags.invertColors) != 0;
+    final dark = (flags & PdfPageRenderFlags.darkMode) != 0 && !invert;
+    final backdrop = backgroundColor ?? (dark || invert ? 0xff000000 : 0xffffffff);
 
     // This built-in backend shares the engine scheduling zone.
     // ignore: invalid_use_of_internal_member
@@ -1236,7 +1233,9 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
             'height': height,
             'fullWidth': fullWidth,
             'fullHeight': fullHeight,
-            'backgroundColor': backgroundColor,
+            'backgroundColor': invert ? backdrop ^ 0x00ffffff : backdrop,
+            'dark': dark,
+            'invert': invert,
             'rotation': rotationOverride != null ? (rotationOverride.index - rotation.index + 4) & 3 : 0,
             'annotationRenderingMode': annotationRenderingMode.index,
             'flags': flags,

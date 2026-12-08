@@ -465,6 +465,15 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
       return
     }
 
+    if args["invert"] as? Bool == true {
+      let pixels = contextData.assumingMemoryBound(to: UInt8.self)
+      for i in stride(from: 0, to: dataSize, by: 4) {
+        let alpha = pixels[i + 3]
+        for channel in i..<(i + 3) {
+          pixels[channel] = alpha - min(alpha, pixels[channel])
+        }
+      }
+    }
     let buffer = Data(bytes: contextData, count: dataSize)
     result([
       "width": width,
