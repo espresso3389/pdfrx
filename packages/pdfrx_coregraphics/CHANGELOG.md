@@ -1,3 +1,7 @@
+# 0.6.1
+
+- Support dark rendering on iOS and macOS. Both `darkMode` and `invertColors` invert the entire page, including embedded images. [#916](https://github.com/espresso3389/pdfrx/pull/916)
+
 # 0.6.0
 
 - Implement `PdfPage.loadImages()` for named image XObjects on macOS and iOS, including repeated placements and transformed forms. `loadImage()` decodes the selected image at its intrinsic resolution. Inline images are omitted. [#887](https://github.com/espresso3389/pdfrx/pull/887)

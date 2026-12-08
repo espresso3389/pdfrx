@@ -1,3 +1,9 @@
+# 3.6.0
+
+- Enable dark mode with `PdfViewerParams.darkMode`. Native and Web PDFium preserve embedded images by default and support a custom lightness curve for text and graphics. [#916](https://github.com/espresso3389/pdfrx/pull/916)
+- Translate screen reader page labels with `PdfrxLocalizations`. [#918](https://github.com/espresso3389/pdfrx/pull/918)
+- Keep the visible page steady during progressive layout and discard stale images when pages move or their contents change. [#914](https://github.com/espresso3389/pdfrx/pull/914)
+
 # 3.5.0
 
 - Explore tagged PDF pages on native and Web with `PdfPage.loadStructTree()`. The [usage guide](https://github.com/espresso3389/pdfrx/blob/master/doc/Tagged-PDF-Structure.md) and standalone structure explorer show how to read headings and highlight their text. [#911](https://github.com/espresso3389/pdfrx/pull/911)

@@ -20,8 +20,8 @@ Add the package to your Flutter app:
 
 ```yaml
 dependencies:
-  pdfrx: ^3.4.0
-  pdfrx_coregraphics: ^0.6.0
+  pdfrx: ^3.6.0
+  pdfrx_coregraphics: ^0.6.1
 ```
 
 Set the CoreGraphics entry functions before initializing pdfrx:
