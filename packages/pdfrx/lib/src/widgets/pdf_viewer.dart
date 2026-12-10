@@ -1921,7 +1921,9 @@ class _PdfViewerState extends State<PdfViewer>
       _interactionStartZoom = _currentZoom;
       _updateConfinedSpread();
     }
-    _requestFocus();
+    // Keep the focus where it is when the viewer or a widget inside it, such as a text field in a
+    // page overlay, already has it; requesting it here would take it from that widget.
+    if (_getFocusNode()?.hasFocus != true) _requestFocus();
     widget.params.onInteractionStart?.call(details);
   }
 
