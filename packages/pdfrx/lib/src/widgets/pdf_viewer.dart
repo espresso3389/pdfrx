@@ -40,8 +40,6 @@ import 'pdf_viewer_layout_metrics.dart';
 import 'pdf_viewer_params.dart';
 import 'scroll_interaction/pdf_viewer_scroll_interaction_delegate.dart';
 import 'sizing/pdf_viewer_size_delegate.dart';
-import 'sizing/pdf_viewer_size_delegate_legacy.dart';
-import 'sizing/pdf_viewer_size_delegate_smart.dart';
 import 'zoom_steps/pdf_viewer_zoom_steps_delegate.dart';
 
 // A shared listenable notifies every viewer synchronously when this particular reload publishes.
@@ -56,6 +54,20 @@ void invalidateSearchHighlights(PdfViewerController? controller) {
   } else {
     controller.invalidate();
   }
+}
+
+/// Moves the page-targeted navigation running in [controller] from [oldLayout] to the current layout, so that it
+/// still lands on its target; returns false if no such navigation runs.
+///
+/// The built-in size delegates call this from [PdfViewerSizeDelegate.onLayoutUpdate] when the layout changed without
+/// a view size change, instead of re-anchoring the view, which would cancel the navigation.
+@internal
+bool followNavigationOnLayoutUpdate(PdfViewerController controller, PdfPageLayout oldLayout) {
+  final state = controller.__state;
+  final retarget = state?._retargetNavigation;
+  if (retarget == null || state!._layout?.pageLayouts.length != oldLayout.pageLayouts.length) return false;
+  retarget(oldLayout);
+  return true;
 }
 
 /// A widget to display PDF document.
@@ -1210,14 +1222,6 @@ class _PdfViewerState extends State<PdfViewer>
 
         callOnViewerSizeChanged();
       });
-    } else if (isLayoutChanged &&
-        !isViewSizeChanged &&
-        _retargetNavigation != null &&
-        (_sizeDelegate.runtimeType == PdfViewerSizeDelegateLegacy ||
-            _sizeDelegate.runtimeType == PdfViewerSizeDelegateSmart) &&
-        _layout!.pageLayouts.length == oldSnapshot.layout?.pageLayouts.length) {
-      // Re-anchoring would cancel the running jump; move it with its pages instead.
-      _txController.runWithDeferredNotifications(() => _retargetNavigation!(oldSnapshot.layout!));
     } else if (isLayoutChanged && !isViewSizeChanged) {
       // Page sizes changed under the viewer (e.g. progressive loading measured pages above the current one). Re-anchor
       // within this frame: deferring it to a microtask paints one frame of the old matrix over the new layout, and the
@@ -1232,7 +1236,8 @@ class _PdfViewerState extends State<PdfViewer>
           isLayoutChanged: true,
           isViewSizeChanged: false,
         );
-        _centerPagedSpread(currentPageNumber);
+        // A jump that is still running lands on its own spread.
+        if (_retargetNavigation == null) _centerPagedSpread(currentPageNumber);
       });
     } else if (isLayoutChanged || isViewSizeChanged) {
       Future.microtask(() {
