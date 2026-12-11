@@ -1,3 +1,30 @@
+# 3.7.0
+
+## Breaking change: migrate dark-mode settings
+
+- In both `PdfViewerParams` and `PdfPage.renderForDisplay`, `darkMode` now takes a nullable `PdfDarkModeSettings`. Existing explicit boolean arguments and the top-level `excludeImages` and `darkModeToneCurve` named arguments must be updated. Calls that omit all three arguments keep their current behavior. [#925](https://github.com/espresso3389/pdfrx/pull/925)
+- Replace `darkMode: true` with `darkMode: const PdfDarkModeSettings()` for the same appearance. For `darkMode: false`, omit the argument or pass `null`. Move `excludeImages` into the settings object and rename `darkModeToneCurve` to `toneCurve`. When reading the setting, use `params.darkMode != null` to check whether dark rendering is enabled.
+
+```dart
+// Before (3.6.x)
+PdfViewerParams(darkMode: isDark, excludeImages: true, darkModeToneCurve: curve);
+await page.renderForDisplay(darkMode: isDark, excludeImages: true, darkModeToneCurve: curve);
+
+// After (3.7.0)
+final settings = isDark ? PdfDarkModeSettings(excludeImages: true, toneCurve: curve) : null;
+PdfViewerParams(darkMode: settings);
+await page.renderForDisplay(darkMode: settings);
+```
+
+## Added
+
+- Set `PdfDarkModeSettings(preserveVectorArtwork: true)` to preserve vector fill and stroke colors while recoloring text on native and Web PDFium. CoreGraphics continues to invert the whole page. [#923](https://github.com/espresso3389/pdfrx/pull/923)
+
+## Fixed
+
+- Keep focus in a page overlay when a pan or zoom starts. [#920](https://github.com/espresso3389/pdfrx/pull/920)
+- Keep animated jumps on target as pages are measured, including matrix-based navigation and subclasses that call a built-in size delegate's `super.onLayoutUpdate`. [#921](https://github.com/espresso3389/pdfrx/pull/921), [#922](https://github.com/espresso3389/pdfrx/pull/922)
+
 # 3.6.0
 
 - Enable dark mode with `PdfViewerParams.darkMode`. Native and Web PDFium preserve embedded images by default and support a custom lightness curve for text and graphics. [#916](https://github.com/espresso3389/pdfrx/pull/916)
