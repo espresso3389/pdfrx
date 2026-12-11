@@ -40,8 +40,6 @@ import 'pdf_viewer_layout_metrics.dart';
 import 'pdf_viewer_params.dart';
 import 'scroll_interaction/pdf_viewer_scroll_interaction_delegate.dart';
 import 'sizing/pdf_viewer_size_delegate.dart';
-import 'sizing/pdf_viewer_size_delegate_legacy.dart';
-import 'sizing/pdf_viewer_size_delegate_smart.dart';
 import 'zoom_steps/pdf_viewer_zoom_steps_delegate.dart';
 
 // A shared listenable notifies every viewer synchronously when this particular reload publishes.
@@ -56,6 +54,20 @@ void invalidateSearchHighlights(PdfViewerController? controller) {
   } else {
     controller.invalidate();
   }
+}
+
+/// Moves the navigation animation running in [controller] from [oldLayout] to the current layout, so that it
+/// still lands on its target; returns false if no such navigation runs.
+///
+/// The built-in size delegates call this from [PdfViewerSizeDelegate.onLayoutUpdate] when the layout changed without
+/// a view size change, instead of re-anchoring the view, which would cancel the navigation.
+@internal
+bool followNavigationOnLayoutUpdate(PdfViewerController controller, PdfPageLayout oldLayout) {
+  final state = controller.__state;
+  final retarget = state?._retargetNavigation;
+  if (retarget == null || state!._layout?.pageLayouts.length != oldLayout.pageLayouts.length) return false;
+  retarget(oldLayout);
+  return true;
 }
 
 /// A widget to display PDF document.
@@ -1210,14 +1222,6 @@ class _PdfViewerState extends State<PdfViewer>
 
         callOnViewerSizeChanged();
       });
-    } else if (isLayoutChanged &&
-        !isViewSizeChanged &&
-        _retargetNavigation != null &&
-        (_sizeDelegate.runtimeType == PdfViewerSizeDelegateLegacy ||
-            _sizeDelegate.runtimeType == PdfViewerSizeDelegateSmart) &&
-        _layout!.pageLayouts.length == oldSnapshot.layout?.pageLayouts.length) {
-      // Re-anchoring would cancel the running jump; move it with its pages instead.
-      _txController.runWithDeferredNotifications(() => _retargetNavigation!(oldSnapshot.layout!));
     } else if (isLayoutChanged && !isViewSizeChanged) {
       // Page sizes changed under the viewer (e.g. progressive loading measured pages above the current one). Re-anchor
       // within this frame: deferring it to a microtask paints one frame of the old matrix over the new layout, and the
@@ -1232,7 +1236,8 @@ class _PdfViewerState extends State<PdfViewer>
           isLayoutChanged: true,
           isViewSizeChanged: false,
         );
-        _centerPagedSpread(currentPageNumber);
+        // A jump that is still running lands on its own spread.
+        if (_retargetNavigation == null) _centerPagedSpread(currentPageNumber);
       });
     } else if (isLayoutChanged || isViewSizeChanged) {
       Future.microtask(() {
@@ -1921,14 +1926,16 @@ class _PdfViewerState extends State<PdfViewer>
       _interactionStartZoom = _currentZoom;
       _updateConfinedSpread();
     }
-    _requestFocus();
+    // Keep the focus where it is when the viewer or a widget inside it, such as a text field in a
+    // page overlay, already has it; requesting it here would take it from that widget.
+    if (_getFocusNode()?.hasFocus != true) _requestFocus();
     widget.params.onInteractionStart?.call(details);
   }
 
   /// Last page number that is explicitly requested to go to.
   int? _gotoTargetPageNumber;
 
-  /// Moves the running page-targeted animation from the given previous layout to the current one, or null if no
+  /// Moves the running navigation animation from the given previous layout to the current one, or null if no
   /// such animation runs.
   void Function(PdfPageLayout oldLayout)? _retargetNavigation;
 
@@ -3874,7 +3881,8 @@ class _PdfViewerState extends State<PdfViewer>
   /// navigation canceled the animation.
   ///
   /// If pages move during the animation (without the page count changing), the destination follows
-  /// the requested page via [resolveDestination], using the zoom at the start of navigation.
+  /// the requested page via [resolveDestination], using the zoom at the start of navigation. Without
+  /// [resolveDestination], it moves with the page at the center of the destination view.
   Future<bool> _animateTo(
     Matrix4? destination, {
     Duration duration = const Duration(milliseconds: 200),
@@ -3904,26 +3912,29 @@ class _PdfViewerState extends State<PdfViewer>
       final tween = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange);
       animation = tween.animate(_animController);
       animation.addListener(update);
-      if (resolveDestination != null) {
-        final startPageNumber = _pageNumber;
-        _retargetNavigation = retarget = (oldLayout) {
-          // Move the starting frame with its page and resolve the target from the new geometry.
-          Matrix4 follow(Matrix4 m, int? pageNumber) {
-            if (pageNumber == null || pageNumber < 1 || pageNumber > oldLayout.pageLayouts.length) return m;
-            final d = _layout!.pageLayouts[pageNumber - 1].topLeft - oldLayout.pageLayouts[pageNumber - 1].topLeft;
-            return m.clone()..translateByDouble(-d.dx, -d.dy, 0, 1);
-          }
+      final startPageNumber = _pageNumber;
+      final endPageIndex = resolveDestination == null
+          ? _pageLayoutIndex?.nearest(destinationInSafeRange.calcVisibleRect(_viewSize!).center)
+          : null;
+      _retargetNavigation = retarget = (oldLayout) {
+        // Move the starting frame with its page and resolve the target from the new geometry.
+        Matrix4 follow(Matrix4 m, int? pageNumber) {
+          if (pageNumber == null || pageNumber < 1 || pageNumber > oldLayout.pageLayouts.length) return m;
+          final d = _layout!.pageLayouts[pageNumber - 1].topLeft - oldLayout.pageLayouts[pageNumber - 1].topLeft;
+          return m.clone()..translateByDouble(-d.dx, -d.dy, 0, 1);
+        }
 
-          tween.begin = follow(tween.begin!, startPageNumber);
-          final destination = resolveDestination();
-          if (destination == null) {
-            _animController.stop();
-            return;
-          }
-          tween.end = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
-          _txController.setValueWithoutNormalization(animation!.value);
-        };
-      }
+        tween.begin = follow(tween.begin!, startPageNumber);
+        final destination = resolveDestination != null
+            ? resolveDestination()
+            : follow(tween.end!, endPageIndex == null ? null : endPageIndex + 1);
+        if (destination == null) {
+          _animController.stop();
+          return;
+        }
+        tween.end = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
+        _txController.setValueWithoutNormalization(animation!.value);
+      };
       await _animController.animateTo(1.0, duration: duration, curve: Curves.easeInOut).orCancel;
       return true;
     } on TickerCanceled {
