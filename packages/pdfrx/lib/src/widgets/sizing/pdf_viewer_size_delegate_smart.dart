@@ -311,6 +311,9 @@ class PdfViewerSizeDelegateSmart implements PdfViewerSizeDelegate {
 
       final oldLayout = oldState.layout;
 
+      // Re-anchoring would cancel a running jump; move it with its pages instead.
+      if (!isViewSizeChanged && oldLayout != null && followNavigationOnLayoutUpdate(controller, oldLayout)) return;
+
       if (oldLayout != null && anchorPageNumber != null) {
         // Use the controller's helper to find where the user was looking
         final hit = controller.getClosestPageHit(anchorPageNumber, oldLayout, oldVisibleRect);

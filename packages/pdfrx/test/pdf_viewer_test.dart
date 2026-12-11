@@ -2733,7 +2733,7 @@ void main() {
       String kind, {
       int? measureAtMs,
       double? startZoom,
-      bool smart = false,
+      PdfViewerSizeDelegateProvider sizeDelegateProvider = const PdfViewerSizeDelegateProviderLegacy(),
       bool paged = false,
     }) async {
       final document = _TestDocument(10, loadAllOnProgressive: false, unloadedPageHeight: 400);
@@ -2749,9 +2749,7 @@ void main() {
             params: PdfViewerParams(
               paging: paged ? const PdfPaging() : null,
               onPageChanged: pageChanges.add,
-              sizeDelegateProvider: smart
-                  ? const PdfViewerSizeDelegateProviderSmart()
-                  : const PdfViewerSizeDelegateProviderLegacy(),
+              sizeDelegateProvider: sizeDelegateProvider,
               behaviorControlParams: const PdfViewerBehaviorControlParams(trailingPageLoadingDelay: Duration(hours: 1)),
             ),
           ),
@@ -2793,17 +2791,23 @@ void main() {
       return (landing, pageChanges);
     }
 
+    const legacy = PdfViewerSizeDelegateProviderLegacy();
     final cases = [
-      for (final kind in ['page', 'rect', 'dest']) (kind: kind, startZoom: null, smart: false, paged: false),
-      (kind: 'page', startZoom: null, smart: true, paged: false),
-      (kind: 'rect', startZoom: 3.0, smart: false, paged: false),
-      (kind: 'page', startZoom: null, smart: false, paged: true),
+      for (final kind in ['page', 'rect', 'dest']) (kind: kind, startZoom: null, delegate: legacy, paged: false),
+      (kind: 'page', startZoom: null, delegate: const PdfViewerSizeDelegateProviderSmart(), paged: false),
+      // Delegates that extend a built-in one and call super keep the built-in behavior.
+      for (final kind in ['page', 'dest'])
+        (kind: kind, startZoom: null, delegate: _ExtendedDelegateProvider(smart: true), paged: false),
+      (kind: 'page', startZoom: null, delegate: _ExtendedDelegateProvider(smart: false), paged: false),
+      (kind: 'rect', startZoom: 3.0, delegate: legacy, paged: false),
+      (kind: 'page', startZoom: null, delegate: legacy, paged: true),
     ];
     for (final c in cases) {
       final name = [
         c.kind,
         if (c.startZoom != null) 'from zoom ${c.startZoom}',
-        if (c.smart) 'smart',
+        if (c.delegate is PdfViewerSizeDelegateProviderSmart) 'smart',
+        if (c.delegate case _ExtendedDelegateProvider(:final smart)) 'extended ${smart ? 'smart' : 'legacy'}',
         if (c.paged) 'paged',
       ].join(' ');
       testWidgets('land a $name jump where it lands without the measurement', (tester) async {
@@ -2820,22 +2824,28 @@ void main() {
           tester,
           c.kind,
           startZoom: c.startZoom,
-          smart: c.smart,
+          sizeDelegateProvider: c.delegate,
           paged: c.paged,
         );
         expectForwardChanges(expectedChanges, 'measured before the jump');
         for (final measureAtMs in [50, 250, 450]) {
+          final delegate = c.delegate;
+          final layoutChanges = delegate is _ExtendedDelegateProvider ? delegate.layoutChanges : 0;
           final (landing, changes) = await jump(
             tester,
             c.kind,
             measureAtMs: measureAtMs,
             startZoom: c.startZoom,
-            smart: c.smart,
+            sizeDelegateProvider: c.delegate,
             paged: c.paged,
           );
           expect(landing.dx, closeTo(expected.dx, 0.5), reason: 'measured at $measureAtMs ms');
           expect(landing.dy, closeTo(expected.dy, 0.5), reason: 'measured at $measureAtMs ms');
           expectForwardChanges(changes, 'measured at $measureAtMs ms');
+          if (delegate is _ExtendedDelegateProvider) {
+            // The extended delegate still receives the measurement.
+            expect(delegate.layoutChanges, greaterThan(layoutChanges), reason: 'measured at $measureAtMs ms');
+          }
         }
       });
     }
@@ -4197,4 +4207,92 @@ class _LandscapeLayout extends PdfPageLayoutStrategy {
 
   @override
   int get hashCode => (_LandscapeLayout).hashCode;
+}
+
+/// Creates a delegate that extends a built-in one, as applications do to customize it; it counts the layout changes
+/// it receives and leaves them to the built-in behavior.
+class _ExtendedDelegateProvider extends PdfViewerSizeDelegateProvider {
+  _ExtendedDelegateProvider({required this.smart});
+
+  final bool smart;
+  int layoutChanges = 0;
+
+  @override
+  PdfViewerSizeDelegate create() => smart ? _ExtendedSmartDelegate(this) : _ExtendedLegacyDelegate(this);
+
+  @override
+  bool operator ==(Object other) => identical(this, other);
+
+  @override
+  int get hashCode => identityHashCode(this);
+}
+
+class _ExtendedSmartDelegate extends PdfViewerSizeDelegateSmart {
+  _ExtendedSmartDelegate(this.provider)
+    : super(
+        smartMaxScale: 1.3,
+        maxScale: 8,
+        minScale: 0.1,
+        maxPagesVisible: 3,
+        onePassRenderingScaleThreshold: 200 / 72,
+      );
+
+  final _ExtendedDelegateProvider provider;
+
+  @override
+  void onLayoutUpdate({
+    required PdfViewerLayoutSnapshot oldState,
+    required PdfViewerLayoutSnapshot newState,
+    required double currentZoom,
+    required Rect oldVisibleRect,
+    required int? anchorPageNumber,
+    required bool isLayoutChanged,
+    required bool isViewSizeChanged,
+  }) {
+    if (isLayoutChanged) provider.layoutChanges++;
+    super.onLayoutUpdate(
+      oldState: oldState,
+      newState: newState,
+      currentZoom: currentZoom,
+      oldVisibleRect: oldVisibleRect,
+      anchorPageNumber: anchorPageNumber,
+      isLayoutChanged: isLayoutChanged,
+      isViewSizeChanged: isViewSizeChanged,
+    );
+  }
+}
+
+class _ExtendedLegacyDelegate extends PdfViewerSizeDelegateLegacy {
+  _ExtendedLegacyDelegate(this.provider)
+    : super(
+        maxScale: 8,
+        minScale: 0.1,
+        useAlternativeFitScaleAsMinScale: true,
+        onePassRenderingScaleThreshold: 200 / 72,
+        calculateInitialZoom: null,
+      );
+
+  final _ExtendedDelegateProvider provider;
+
+  @override
+  void onLayoutUpdate({
+    required PdfViewerLayoutSnapshot oldState,
+    required PdfViewerLayoutSnapshot newState,
+    required double currentZoom,
+    required Rect oldVisibleRect,
+    required int? anchorPageNumber,
+    required bool isLayoutChanged,
+    required bool isViewSizeChanged,
+  }) {
+    if (isLayoutChanged) provider.layoutChanges++;
+    super.onLayoutUpdate(
+      oldState: oldState,
+      newState: newState,
+      currentZoom: currentZoom,
+      oldVisibleRect: oldVisibleRect,
+      anchorPageNumber: anchorPageNumber,
+      isLayoutChanged: isLayoutChanged,
+      isViewSizeChanged: isViewSizeChanged,
+    );
+  }
 }
