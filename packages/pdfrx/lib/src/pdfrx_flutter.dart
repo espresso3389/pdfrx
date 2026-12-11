@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -61,6 +62,9 @@ extension PdfPageExt on PdfPage {
   ///
   /// With [darkMode] and [excludeImages] enabled, native and Web PDFium apply [darkModeToneCurve]
   /// to text and paths. CoreGraphics inverts the entire page, including images, for either value of [excludeImages].
+  /// [preserveVectorArtwork] makes native PDFium keep vector paths in their source colors
+  /// while still tone-mapping text.
+  /// Web PDFium and CoreGraphics ignore this option.
   ///
   /// Rendering arguments have the same meaning as in [PdfPage.render].
   /// The returned image must be disposed by the caller. Returns null when the
@@ -79,6 +83,7 @@ extension PdfPageExt on PdfPage {
     bool darkMode = false,
     bool excludeImages = true,
     PdfDarkModeToneCurve? darkModeToneCurve,
+    bool preserveVectorArtwork = false,
     PdfPageRotation? rotationOverride,
     PdfAnnotationRenderingMode annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
     int flags = PdfPageRenderFlags.none,
@@ -110,9 +115,11 @@ extension PdfPageExt on PdfPage {
       cancellationToken: cancellationToken,
       priority: priority,
     );
+    final renderWithArtworkPreference = () =>
+        runZoned(renderPage, zoneValues: {#pdfrxPreserveVectorArtwork: preserveVectorArtwork});
     final rendered = await (darkModeToneCurve != null && (flags & PdfPageRenderFlags.darkMode) != 0
-        ? darkModeToneCurve.run(renderPage)
-        : renderPage());
+        ? darkModeToneCurve.run(renderWithArtworkPreference)
+        : renderWithArtworkPreference());
     if (rendered == null) return null;
     try {
       if (cancellationToken?.isCanceled ?? false) return null;

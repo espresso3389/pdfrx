@@ -50,6 +50,33 @@ inside (0, 1) avoids pure black and white. HSL lightness does not guarantee a
 minimum contrast ratio; check the intended documents, especially colored text
 on colored fills. The viewer refreshes its rendered images when the curve changes.
 
+### Keep vector artwork colors
+
+By default, the tone curve recolors text and vector paths while leaving raster
+images unchanged. Set `preserveVectorArtwork: true` to keep vector path fills and
+strokes in their original colors while the text still follows the tone curve:
+
+```dart
+PdfViewer.file(
+  filePath,
+  params: PdfViewerParams(
+    darkMode: true,
+    excludeImages: true,
+    preserveVectorArtwork: true,
+    darkModeToneCurve: readingCurve,
+  ),
+)
+```
+
+These options control different content. With `excludeImages: true`, PDFium
+preserves raster images and applies the tone curve to text and, by default,
+vector paths. With `excludeImages: false`, it inverts the whole page, including
+images. `preserveVectorArtwork` changes only vector paths in image-preserving
+dark mode: it keeps their colors instead of applying the tone curve, while text
+remains recolored. This option currently affects native PDFium only; Web PDFium
+and CoreGraphics ignore it. CoreGraphics uses full-page inversion regardless
+of these PDFium-specific options.
+
 For engine use, call `readingCurve.run(() => page.render(flags: PdfPageRenderFlags.darkMode))`.
 An explicit render background overrides the inferred paper color. With
 `excludeImages: false`, the viewer uses full RGB inversion, including images.

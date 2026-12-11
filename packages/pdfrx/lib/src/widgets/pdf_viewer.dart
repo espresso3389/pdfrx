@@ -500,6 +500,7 @@ class _PdfViewerState extends State<PdfViewer>
             widget.params.darkMode != oldWidget?.params.darkMode ||
             (widget.params.darkMode &&
                 (widget.params.excludeImages != oldWidget?.params.excludeImages ||
+                    widget.params.preserveVectorArtwork != oldWidget?.params.preserveVectorArtwork ||
                     widget.params.darkModeToneCurve != oldWidget?.params.darkModeToneCurve))) {
           _imageCache.releaseAllImages();
           _magnifierImageCache.releaseAllImages();
@@ -3329,6 +3330,7 @@ class _PdfViewerState extends State<PdfViewer>
             darkMode: widget.params.darkMode,
             excludeImages: widget.params.excludeImages,
             darkModeToneCurve: widget.params.darkModeToneCurve,
+            preserveVectorArtwork: widget.params.preserveVectorArtwork,
             annotationRenderingMode: widget.params.annotationRenderingMode,
             flags: widget.params.limitRenderingCache ? PdfPageRenderFlags.limitedImageCache : PdfPageRenderFlags.none,
             cancellationToken: cancellationToken,
@@ -3533,6 +3535,7 @@ class _PdfViewerState extends State<PdfViewer>
         darkMode: widget.params.darkMode,
         excludeImages: widget.params.excludeImages,
         darkModeToneCurve: widget.params.darkModeToneCurve,
+        preserveVectorArtwork: widget.params.preserveVectorArtwork,
         annotationRenderingMode: widget.params.annotationRenderingMode,
         flags: flags,
         cancellationToken: cancellationToken,
