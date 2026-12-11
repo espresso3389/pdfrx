@@ -39,7 +39,7 @@ final readingCurve = PdfDarkModeToneCurve((lightness) => 0.08 + 0.84 * (1 - ligh
 
 PdfViewer.file(
   filePath,
-  params: PdfViewerParams(darkMode: true, darkModeToneCurve: readingCurve),
+  params: PdfViewerParams(darkMode: PdfDarkModeSettings(toneCurve: readingCurve)),
 )
 ```
 
@@ -60,10 +60,7 @@ strokes in their original colors while the text still follows the tone curve:
 PdfViewer.file(
   filePath,
   params: PdfViewerParams(
-    darkMode: true,
-    excludeImages: true,
-    preserveVectorArtwork: true,
-    darkModeToneCurve: readingCurve,
+    darkMode: PdfDarkModeSettings(toneCurve: readingCurve, preserveVectorArtwork: true),
   ),
 )
 ```
@@ -73,9 +70,21 @@ preserves raster images and applies the tone curve to text and, by default,
 vector paths. With `excludeImages: false`, it inverts the whole page, including
 images. `preserveVectorArtwork` changes only vector paths in image-preserving
 dark mode: it keeps their colors instead of applying the tone curve, while text
-remains recolored. This option currently affects native PDFium only; Web PDFium
-and CoreGraphics ignore it. CoreGraphics uses full-page inversion regardless
+remains recolored. Native and Web PDFium support this option. CoreGraphics uses full-page inversion regardless
 of these PDFium-specific options.
+
+### Migrating existing calls
+
+In both `PdfViewerParams` and `PdfPage.renderForDisplay`, replace `darkMode: true`
+with `darkMode: const PdfDarkModeSettings()`. Omit the argument or pass `null`
+for light mode. Move `excludeImages` into the settings object and rename
+`darkModeToneCurve` to `toneCurve` inside it. For example:
+
+```dart
+final settings = isDark ? PdfDarkModeSettings(toneCurve: readingCurve) : null;
+final params = PdfViewerParams(darkMode: settings);
+final image = await page.renderForDisplay(darkMode: settings);
+```
 
 For engine use, call `readingCurve.run(() => page.render(flags: PdfPageRenderFlags.darkMode))`.
 An explicit render background overrides the inferred paper color. With

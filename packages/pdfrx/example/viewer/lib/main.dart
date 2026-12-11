@@ -302,7 +302,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                       controller: controller,
                       fontManager: _fontManager,
                       params: PdfViewerParams(
-                        darkMode: _pdfDarkMode,
+                        darkMode: _pdfDarkMode ? const PdfDarkModeSettings() : null,
                         backgroundColor: _pdfDarkMode ? Colors.black : const PdfViewerParams().backgroundColor,
                         layoutStrategy: _layoutStrategy,
                         paging: _paged ? const PdfPaging() : null,

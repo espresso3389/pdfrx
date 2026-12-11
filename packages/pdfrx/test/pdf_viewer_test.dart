@@ -286,12 +286,18 @@ void main() {
       final document = _TestDocument(1);
       addTearDown(document.dispose);
       final page = document.pages.single as _TestPage;
-      for (final (dark, preserve, curve, expected) in [
-        (false, true, null, PdfPageRenderFlags.none),
-        (true, true, null, PdfPageRenderFlags.darkMode),
-        (true, true, PdfDarkModeToneCurve((l) => 0.25 + 0.5 * (1 - l)), PdfPageRenderFlags.darkMode),
-        (true, false, null, PdfPageRenderFlags.invertColors),
-        (false, false, null, PdfPageRenderFlags.none),
+      final curve = PdfDarkModeToneCurve((l) => 0.25 + 0.5 * (1 - l));
+      for (final (settings, expected) in [
+        (null, PdfPageRenderFlags.none),
+        (const PdfDarkModeSettings(), PdfPageRenderFlags.darkMode),
+        (
+          const PdfDarkModeSettings(preserveVectorArtwork: true),
+          PdfPageRenderFlags.darkMode | PdfPageRenderFlags.preserveVectorArtwork,
+        ),
+        (PdfDarkModeSettings(toneCurve: curve), PdfPageRenderFlags.darkMode),
+        (PdfDarkModeSettings(toneCurve: PdfDarkModeToneCurve((l) => 0.25 + 0.5 * (1 - l))), null),
+        (const PdfDarkModeSettings(excludeImages: false), PdfPageRenderFlags.invertColors),
+        (null, PdfPageRenderFlags.none),
       ]) {
         page.renderControl.flags.clear();
         await tester.pumpWidget(
@@ -299,9 +305,7 @@ void main() {
             home: PdfViewer(
               PdfDocumentRefDirect(document, autoDispose: false),
               params: PdfViewerParams(
-                darkMode: dark,
-                excludeImages: preserve,
-                darkModeToneCurve: curve,
+                darkMode: settings,
                 behaviorControlParams: PdfViewerBehaviorControlParams(
                   enableLowResolutionPagePreview: preview,
                   pageImageCachingDelay: Duration.zero,
@@ -312,10 +316,20 @@ void main() {
           ),
         );
         await _pumpPaintWork(tester);
+        if (expected == null) {
+          expect(page.renderControl.flags, isEmpty);
+          continue;
+        }
         expect(page.renderControl.flags, isNotEmpty);
-        if (curve != null) expect(page.renderControl.lastCurve, curve);
+        if (settings?.toneCurve != null) expect(page.renderControl.lastCurve, settings!.toneCurve);
         expect(
-          page.renderControl.flags.map((f) => f & (PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors)),
+          page.renderControl.flags.map(
+            (f) =>
+                f &
+                (PdfPageRenderFlags.darkMode |
+                    PdfPageRenderFlags.invertColors |
+                    PdfPageRenderFlags.preserveVectorArtwork),
+          ),
           everyElement(expected),
         );
       }

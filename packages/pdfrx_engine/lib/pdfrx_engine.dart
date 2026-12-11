@@ -3,6 +3,7 @@ library;
 export 'src/mock/pdf_disk_cache.dart' if (dart.library.io) 'src/native/pdf_disk_cache.dart' show pdfrxTrimDiskCache;
 export 'src/mock/pdfrx_initialize_mock.dart' if (dart.library.io) 'src/pdfrx_initialize_dart.dart';
 export 'src/pdf_annotation.dart';
+export 'src/pdf_dark_mode_settings.dart';
 export 'src/pdf_dark_mode_tone_curve.dart';
 export 'src/pdf_datetime.dart';
 export 'src/pdf_disk_cache_policy.dart';

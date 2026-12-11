@@ -39,10 +39,7 @@ class PdfViewerParams {
     this.panAxis = PanAxis.free,
     this.boundaryMargin,
     this.annotationRenderingMode = PdfAnnotationRenderingMode.annotationAndForms,
-    this.darkMode = false,
-    this.excludeImages = true,
-    this.preserveVectorArtwork = false,
-    this.darkModeToneCurve,
+    this.darkMode,
     this.limitRenderingCache = true,
     this.pageAnchor = PdfPageAnchor.top,
     this.underflowAnchor,
@@ -168,23 +165,8 @@ class PdfViewerParams {
   /// Annotation rendering mode.
   final PdfAnnotationRenderingMode annotationRenderingMode;
 
-  /// Enable dark rendering. Native and Web PDFium preserve raster images by default (see [excludeImages]).
-  /// The experimental CoreGraphics backend on iOS and macOS inverts the entire page, including images.
-  final bool darkMode;
-
-  /// Preserve embedded raster images in PDFium dark mode. When false, invert the entire page.
-  /// The CoreGraphics backend always inverts the entire page in dark mode.
-  final bool excludeImages;
-
-  /// On native PDFium, keep vector path colors unchanged in dark mode while still tone-mapping
-  /// text.
-  /// Web PDFium and CoreGraphics ignore this option. Defaults to false.
-  final bool preserveVectorArtwork;
-
-  /// Lightness mapping for PDFium text and vector colors in image-preserving dark mode.
-  /// Defaults to [PdfDarkModeToneCurve.invertedLightness]. CoreGraphics uses full-page inversion.
-  /// The viewer still uses the curve's paper color for the backdrop when [darkMode] and [excludeImages] are true.
-  final PdfDarkModeToneCurve? darkModeToneCurve;
+  /// Dark rendering preferences. Leave null for normal page colors.
+  final PdfDarkModeSettings? darkMode;
 
   /// If true, the viewer limits the rendering cache to reduce memory consumption.
   ///
@@ -718,9 +700,6 @@ class PdfViewerParams {
         other.boundaryMargin != boundaryMargin ||
         other.annotationRenderingMode != annotationRenderingMode ||
         other.darkMode != darkMode ||
-        other.excludeImages != excludeImages ||
-        other.preserveVectorArtwork != preserveVectorArtwork ||
-        other.darkModeToneCurve != darkModeToneCurve ||
         other.limitRenderingCache != limitRenderingCache ||
         other.pageAnchor != pageAnchor ||
         other.underflowAnchor != underflowAnchor ||
@@ -765,9 +744,6 @@ class PdfViewerParams {
         other.boundaryMargin == boundaryMargin &&
         other.annotationRenderingMode == annotationRenderingMode &&
         other.darkMode == darkMode &&
-        other.excludeImages == excludeImages &&
-        other.preserveVectorArtwork == preserveVectorArtwork &&
-        other.darkModeToneCurve == darkModeToneCurve &&
         other.limitRenderingCache == limitRenderingCache &&
         other.pageAnchor == pageAnchor &&
         other.underflowAnchor == underflowAnchor &&
@@ -839,9 +815,6 @@ class PdfViewerParams {
         boundaryMargin.hashCode ^
         annotationRenderingMode.hashCode ^
         darkMode.hashCode ^
-        excludeImages.hashCode ^
-        preserveVectorArtwork.hashCode ^
-        darkModeToneCurve.hashCode ^
         limitRenderingCache.hashCode ^
         pageAnchor.hashCode ^
         underflowAnchor.hashCode ^

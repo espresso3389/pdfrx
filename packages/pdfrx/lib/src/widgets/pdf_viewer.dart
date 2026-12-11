@@ -408,9 +408,10 @@ class _PdfViewerState extends State<PdfViewer>
   static int _viewerInstanceCounter = 0;
 
   int get _pageBackgroundColor {
-    if (!widget.params.darkMode) return 0xffffffff;
-    if (!widget.params.excludeImages) return 0xff000000;
-    return widget.params.darkModeToneCurve?.paperColor ?? 0xff000000;
+    final darkMode = widget.params.darkMode;
+    if (darkMode == null) return 0xffffffff;
+    if (!darkMode.excludeImages) return 0xff000000;
+    return darkMode.toneCurve?.paperColor ?? 0xff000000;
   }
 
   @override
@@ -497,11 +498,7 @@ class _PdfViewerState extends State<PdfViewer>
     if (oldWidget?.documentRef.key == widget.documentRef.key) {
       if (widget.params.doChangesRequireReload(oldWidget?.params)) {
         if (widget.params.annotationRenderingMode != oldWidget?.params.annotationRenderingMode ||
-            widget.params.darkMode != oldWidget?.params.darkMode ||
-            (widget.params.darkMode &&
-                (widget.params.excludeImages != oldWidget?.params.excludeImages ||
-                    widget.params.preserveVectorArtwork != oldWidget?.params.preserveVectorArtwork ||
-                    widget.params.darkModeToneCurve != oldWidget?.params.darkModeToneCurve))) {
+            widget.params.darkMode != oldWidget?.params.darkMode) {
           _imageCache.releaseAllImages();
           _magnifierImageCache.releaseAllImages();
         }
@@ -3328,9 +3325,6 @@ class _PdfViewerState extends State<PdfViewer>
             fullHeight: height,
             backgroundColor: _pageBackgroundColor,
             darkMode: widget.params.darkMode,
-            excludeImages: widget.params.excludeImages,
-            darkModeToneCurve: widget.params.darkModeToneCurve,
-            preserveVectorArtwork: widget.params.preserveVectorArtwork,
             annotationRenderingMode: widget.params.annotationRenderingMode,
             flags: widget.params.limitRenderingCache ? PdfPageRenderFlags.limitedImageCache : PdfPageRenderFlags.none,
             cancellationToken: cancellationToken,
@@ -3533,9 +3527,6 @@ class _PdfViewerState extends State<PdfViewer>
         fullHeight: fullHeight,
         backgroundColor: _pageBackgroundColor,
         darkMode: widget.params.darkMode,
-        excludeImages: widget.params.excludeImages,
-        darkModeToneCurve: widget.params.darkModeToneCurve,
-        preserveVectorArtwork: widget.params.preserveVectorArtwork,
         annotationRenderingMode: widget.params.annotationRenderingMode,
         flags: flags,
         cancellationToken: cancellationToken,

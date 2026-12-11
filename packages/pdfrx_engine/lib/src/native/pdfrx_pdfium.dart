@@ -2128,7 +2128,7 @@ class _PdfPagePdfium extends PdfPage
                 fullHeight: fullHeight!.toInt(),
                 backgroundColor: invert ? backdrop ^ 0x00ffffff : backdrop,
                 curve: curve,
-                preserveVectorArtwork: Zone.current[#pdfrxPreserveVectorArtwork] as bool? ?? false,
+                preserveVectorArtwork: (flags & PdfPageRenderFlags.preserveVectorArtwork) != 0,
                 invert: invert,
                 rotation: rotationOverride != null ? ((rotationOverride.index - rotation.index + 4) & 3) : 0,
                 annotationRenderingMode: annotationRenderingMode,
