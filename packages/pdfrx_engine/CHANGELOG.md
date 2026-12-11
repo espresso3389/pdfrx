@@ -1,3 +1,7 @@
+# 0.10.7
+
+- Add `PdfDarkModeSettings` and `PdfPageRenderFlags.preserveVectorArtwork`. Combine the new flag with `PdfPageRenderFlags.darkMode` to keep vector fill and stroke colors while applying the tone curve to text on PDFium. Existing `PdfPage.render` calls keep their current behavior. [#925](https://github.com/espresso3389/pdfrx/pull/925)
+
 # 0.10.6
 
 - Render PDFs in dark mode with `PdfPageRenderFlags.darkMode`, preserving raster images and adjusting text and vector colors with `PdfDarkModeToneCurve`. Use `invertColors` for full-page inversion. [#916](https://github.com/espresso3389/pdfrx/pull/916)
