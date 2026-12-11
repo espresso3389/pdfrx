@@ -272,6 +272,9 @@ class PdfViewerSizeDelegateLegacy implements PdfViewerSizeDelegate {
         ? newState.minScale
         : currentZoom;
     if (isLayoutChanged) {
+      // Re-anchoring would cancel a running jump; move it with its pages instead.
+      if (!isViewSizeChanged && oldLayout != null && followNavigationOnLayoutUpdate(controller, oldLayout)) return;
+
       // if the layout changed, calculate the top-left position in the document
       // before the layout change and go to that position in the new layout
 
