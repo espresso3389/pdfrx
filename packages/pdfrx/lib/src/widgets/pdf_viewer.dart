@@ -1933,7 +1933,7 @@ class _PdfViewerState extends State<PdfViewer>
   /// Last page number that is explicitly requested to go to.
   int? _gotoTargetPageNumber;
 
-  /// Moves the running page-targeted animation from the given previous layout to the current one, or null if no
+  /// Moves the running navigation animation from the given previous layout to the current one, or null if no
   /// such animation runs.
   void Function(PdfPageLayout oldLayout)? _retargetNavigation;
 
@@ -3879,7 +3879,8 @@ class _PdfViewerState extends State<PdfViewer>
   /// navigation canceled the animation.
   ///
   /// If pages move during the animation (without the page count changing), the destination follows
-  /// the requested page via [resolveDestination], using the zoom at the start of navigation.
+  /// the requested page via [resolveDestination], using the zoom at the start of navigation. Without
+  /// [resolveDestination], it moves with the page at the center of the destination view.
   Future<bool> _animateTo(
     Matrix4? destination, {
     Duration duration = const Duration(milliseconds: 200),
@@ -3909,26 +3910,29 @@ class _PdfViewerState extends State<PdfViewer>
       final tween = Matrix4Tween(begin: _txController.value, end: destinationInSafeRange);
       animation = tween.animate(_animController);
       animation.addListener(update);
-      if (resolveDestination != null) {
-        final startPageNumber = _pageNumber;
-        _retargetNavigation = retarget = (oldLayout) {
-          // Move the starting frame with its page and resolve the target from the new geometry.
-          Matrix4 follow(Matrix4 m, int? pageNumber) {
-            if (pageNumber == null || pageNumber < 1 || pageNumber > oldLayout.pageLayouts.length) return m;
-            final d = _layout!.pageLayouts[pageNumber - 1].topLeft - oldLayout.pageLayouts[pageNumber - 1].topLeft;
-            return m.clone()..translateByDouble(-d.dx, -d.dy, 0, 1);
-          }
+      final startPageNumber = _pageNumber;
+      final endPageIndex = resolveDestination == null
+          ? _pageLayoutIndex?.nearest(destinationInSafeRange.calcVisibleRect(_viewSize!).center)
+          : null;
+      _retargetNavigation = retarget = (oldLayout) {
+        // Move the starting frame with its page and resolve the target from the new geometry.
+        Matrix4 follow(Matrix4 m, int? pageNumber) {
+          if (pageNumber == null || pageNumber < 1 || pageNumber > oldLayout.pageLayouts.length) return m;
+          final d = _layout!.pageLayouts[pageNumber - 1].topLeft - oldLayout.pageLayouts[pageNumber - 1].topLeft;
+          return m.clone()..translateByDouble(-d.dx, -d.dy, 0, 1);
+        }
 
-          tween.begin = follow(tween.begin!, startPageNumber);
-          final destination = resolveDestination();
-          if (destination == null) {
-            _animController.stop();
-            return;
-          }
-          tween.end = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
-          _txController.setValueWithoutNormalization(animation!.value);
-        };
-      }
+        tween.begin = follow(tween.begin!, startPageNumber);
+        final destination = resolveDestination != null
+            ? resolveDestination()
+            : follow(tween.end!, endPageIndex == null ? null : endPageIndex + 1);
+        if (destination == null) {
+          _animController.stop();
+          return;
+        }
+        tween.end = _makeMatrixInSafeRange(destination, forceClamp: true, anchor: anchor);
+        _txController.setValueWithoutNormalization(animation!.value);
+      };
       await _animController.animateTo(1.0, duration: duration, curve: Curves.easeInOut).orCancel;
       return true;
     } on TickerCanceled {
