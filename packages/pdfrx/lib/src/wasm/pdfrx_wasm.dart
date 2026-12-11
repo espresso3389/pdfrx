@@ -1237,6 +1237,7 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
             'backgroundColor': invert ? backdrop ^ 0x00ffffff : backdrop,
             // A read-only typed-data view can lose indexed access when cloned into a JS worker.
             if (curve != null) 'toneCurve': Uint16List.fromList(curve.samples),
+            'preserveVectorArtwork': (flags & PdfPageRenderFlags.preserveVectorArtwork) != 0,
             'invert': invert,
             'rotation': rotationOverride != null ? (rotationOverride.index - rotation.index + 4) & 3 : 0,
             'annotationRenderingMode': annotationRenderingMode.index,

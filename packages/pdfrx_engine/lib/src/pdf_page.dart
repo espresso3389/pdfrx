@@ -536,6 +536,9 @@ abstract class PdfPageRenderFlags {
   /// Invert all RGB channels, including raster images. Takes precedence over [darkMode].
   static const invertColors = 0x20000;
 
+  /// Preserve vector path colors when rendering with [darkMode] on native and Web PDFium.
+  static const preserveVectorArtwork = 0x40000;
+
   /// Output image is in premultiplied alpha format.
   static const premultipliedAlpha = 0x80000000;
 }

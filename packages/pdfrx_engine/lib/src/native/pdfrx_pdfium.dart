@@ -2128,6 +2128,7 @@ class _PdfPagePdfium extends PdfPage
                 fullHeight: fullHeight!.toInt(),
                 backgroundColor: invert ? backdrop ^ 0x00ffffff : backdrop,
                 curve: curve,
+                preserveVectorArtwork: (flags & PdfPageRenderFlags.preserveVectorArtwork) != 0,
                 invert: invert,
                 rotation: rotationOverride != null ? ((rotationOverride.index - rotation.index + 4) & 3) : 0,
                 annotationRenderingMode: annotationRenderingMode,
@@ -2688,6 +2689,7 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
 
 typedef _PdfiumRenderParams = ({
   PdfDarkModeToneCurve? curve,
+  bool preserveVectorArtwork,
   bool invert,
   int document,
   int pageNumber,
@@ -2901,6 +2903,7 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
           objects.add(pdfium.FPDFFormObj_GetObject(object, i));
         }
       } else if (type == pdfium_bindings.FPDF_PAGEOBJ_PATH || type == pdfium_bindings.FPDF_PAGEOBJ_TEXT) {
+        if (params.preserveVectorArtwork && type == pdfium_bindings.FPDF_PAGEOBJ_PATH) continue;
         for (final stroke in [false, true]) {
           final read = stroke ? pdfium.FPDFPageObj_GetStrokeColor : pdfium.FPDFPageObj_GetFillColor;
           if (read(object, rgba, rgba + 1, rgba + 2, rgba + 3) == 0) continue;

@@ -117,7 +117,9 @@ void main() {
       (true, [255, 0, 0, 255]),
       (false, [0, 255, 255, 255]),
     ]) {
-      final image = (await document.pages.single.renderForDisplay(darkMode: true, excludeImages: excludeImages))!;
+      final image = (await document.pages.single.renderForDisplay(
+        darkMode: PdfDarkModeSettings(excludeImages: excludeImages),
+      ))!;
       addTearDown(image.dispose);
       expect((await _pixels(image)).take(4), rgba);
       expect(log.replies.last.bitmap, isNotNull);
