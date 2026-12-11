@@ -2802,8 +2802,10 @@ void main() {
 
     const legacy = PdfViewerSizeDelegateProviderLegacy();
     final cases = [
-      for (final kind in ['page', 'rect', 'dest', 'matrix', 'position']) (kind: kind, startZoom: null, delegate: legacy, paged: false),
-      for (final kind in ['page', 'matrix']) (kind: kind, startZoom: null, delegate: const PdfViewerSizeDelegateProviderSmart(), paged: false),
+      for (final kind in ['page', 'rect', 'dest', 'matrix', 'position'])
+        (kind: kind, startZoom: null, delegate: legacy, paged: false),
+      for (final kind in ['page', 'matrix'])
+        (kind: kind, startZoom: null, delegate: const PdfViewerSizeDelegateProviderSmart(), paged: false),
       // Delegates that extend a built-in one and call super keep the built-in behavior.
       for (final kind in ['page', 'dest', 'matrix'])
         (kind: kind, startZoom: null, delegate: _ExtendedDelegateProvider(smart: true), paged: false),

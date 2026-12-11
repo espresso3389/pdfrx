@@ -56,7 +56,7 @@ void invalidateSearchHighlights(PdfViewerController? controller) {
   }
 }
 
-/// Moves the page-targeted navigation running in [controller] from [oldLayout] to the current layout, so that it
+/// Moves the navigation animation running in [controller] from [oldLayout] to the current layout, so that it
 /// still lands on its target; returns false if no such navigation runs.
 ///
 /// The built-in size delegates call this from [PdfViewerSizeDelegate.onLayoutUpdate] when the layout changed without
