@@ -2770,9 +2770,18 @@ void main() {
       expect(controller.pageNumber, 2);
       pageChanges.clear();
       const duration = Duration(milliseconds: 500);
+      final page8 = controller.layout.pageLayouts[7];
       unawaited(switch (kind) {
         'page' => controller.goToPage(pageNumber: 8, duration: duration),
         'rect' => controller.goToRectInsidePage(pageNumber: 8, rect: const PdfRect(0, 800, 600, 0), duration: duration),
+        // The top of page 8 at the top of the view.
+        'matrix' => controller.goTo(
+          controller.calcMatrixFor(
+            Offset(page8.center.dx, page8.top + controller.viewSize.height / 2 / controller.currentZoom),
+          ),
+          duration: duration,
+        ),
+        'position' => controller.goToPosition(documentOffset: page8.topLeft, duration: duration),
         _ => controller.goToDest(const PdfDest(8, PdfDestCommand.xyz, [0, 800, null]), duration: duration),
       });
       await tester.pump();
@@ -2798,6 +2807,8 @@ void main() {
       (kind: 'page', startZoom: null, smart: true, paged: false),
       (kind: 'rect', startZoom: 3.0, smart: false, paged: false),
       (kind: 'page', startZoom: null, smart: false, paged: true),
+      for (final kind in ['matrix', 'position']) (kind: kind, startZoom: null, smart: false, paged: false),
+      (kind: 'matrix', startZoom: null, smart: true, paged: false),
     ];
     for (final c in cases) {
       final name = [
