@@ -2899,11 +2899,13 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       if (object == nullptr || !visited.add(object.address)) continue;
       final type = pdfium.FPDFPageObj_GetType(object);
       if (type == pdfium_bindings.FPDF_PAGEOBJ_FORM) {
+        // A Form XObject is a grouped drawing. With vector artwork preservation
+        // enabled, keep the group intact, including its vector labels.
+        if (params.preserveVectorArtwork) continue;
         for (var i = 0, n = pdfium.FPDFFormObj_CountObjects(object); i < n; i++) {
           objects.add(pdfium.FPDFFormObj_GetObject(object, i));
         }
       } else if (type == pdfium_bindings.FPDF_PAGEOBJ_PATH || type == pdfium_bindings.FPDF_PAGEOBJ_TEXT) {
-        if (params.preserveVectorArtwork && type == pdfium_bindings.FPDF_PAGEOBJ_PATH) continue;
         for (final stroke in [false, true]) {
           final read = stroke ? pdfium.FPDFPageObj_GetStrokeColor : pdfium.FPDFPageObj_GetFillColor;
           if (read(object, rgba, rgba + 1, rgba + 2, rgba + 3) == 0) continue;

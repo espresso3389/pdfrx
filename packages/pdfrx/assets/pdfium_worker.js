@@ -2408,8 +2408,10 @@ function applyToneCurve(page, samples, preserveVectorArtwork) {
       visited.add(obj);
       const type = api.FPDFPageObj_GetType(obj);
       if (type === 5) { // FPDF_PAGEOBJ_FORM
+        // Keep grouped vector drawings, including labels, intact.
+        if (preserveVectorArtwork) continue;
         for (let i = 0, n = api.FPDFFormObj_CountObjects(obj); i < n; i++) objects.push(api.FPDFFormObj_GetObject(obj, i));
-      } else if (type === 1 || (type === 2 && !preserveVectorArtwork)) { // FPDF_PAGEOBJ_TEXT or FPDF_PAGEOBJ_PATH
+      } else if (type === 1 || type === 2) { // FPDF_PAGEOBJ_TEXT or FPDF_PAGEOBJ_PATH
         recolor(obj, api.FPDFPageObj_GetFillColor, api.FPDFPageObj_SetFillColor);
         recolor(obj, api.FPDFPageObj_GetStrokeColor, api.FPDFPageObj_SetStrokeColor);
       }
