@@ -18,7 +18,7 @@ await page.renderForDisplay(darkMode: settings);
 
 ## Added
 
-- Set `PdfDarkModeSettings(preserveVectorArtwork: true)` to preserve vector fill and stroke colors while recoloring text on native and Web PDFium. CoreGraphics continues to invert the whole page. [#923](https://github.com/espresso3389/pdfrx/pull/923)
+- With `preserveVectorArtwork: true`, preserve Form XObjects (including vector text labels) as grouped drawings while continuing to recolor page-level content on native and Web PDFium. CoreGraphics continues to invert the whole page.
 
 ## Fixed
 

@@ -50,11 +50,12 @@ inside (0, 1) avoids pure black and white. HSL lightness does not guarantee a
 minimum contrast ratio; check the intended documents, especially colored text
 on colored fills. The viewer refreshes its rendered images when the curve changes.
 
-### Keep vector artwork colors
+### Preserve grouped vector artwork
 
 By default, the tone curve recolors text and vector paths while leaving raster
-images unchanged. Set `preserveVectorArtwork: true` to keep vector path fills and
-strokes in their original colors while the text still follows the tone curve:
+images unchanged. Set `preserveVectorArtwork: true` to preserve complete vector
+drawings stored as PDF Form XObjects, including text labels inside those
+drawings. Page-level text and paths continue to follow the tone curve:
 
 ```dart
 PdfViewer.file(
@@ -66,11 +67,12 @@ PdfViewer.file(
 ```
 
 These options control different content. With `excludeImages: true`, PDFium
-preserves raster images and applies the tone curve to text and, by default,
-vector paths. With `excludeImages: false`, it inverts the whole page, including
-images. `preserveVectorArtwork` changes only vector paths in image-preserving
-dark mode: it keeps their colors instead of applying the tone curve, while text
-remains recolored. Native and Web PDFium support this option. CoreGraphics uses full-page inversion regardless
+preserves raster images. With `excludeImages: false`, it inverts the whole page,
+including images. `preserveVectorArtwork` preserves grouped Form XObjects, such
+as a vector graph included as a separate PDF, while recoloring ordinary page
+content. It follows PDF object grouping instead of guessing from path colors or
+shapes: content drawn directly on the page is still recolored. Native and Web
+PDFium support this option. CoreGraphics uses full-page inversion regardless
 of these PDFium-specific options.
 
 ### Migrating existing calls
