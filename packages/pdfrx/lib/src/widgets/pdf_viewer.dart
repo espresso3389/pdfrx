@@ -851,7 +851,8 @@ class _PdfViewerState extends State<PdfViewer>
     if (_documentLoadFinishedNotified) return;
     _documentLoadFinishedNotified = true;
     final document = _document;
-    final documentRef = widget.documentRef;
+    final generation = _documentGeneration;
+    final documentRefKey = widget.documentRef.key;
     if (succeeded && document != null && document.pages.isNotEmpty) {
       // Hold the callback until the initial page's image is in the cache, so that the document is
       // visibly rendered when onDocumentLoadFinished fires. The initial page is re-resolved every time an
@@ -869,8 +870,9 @@ class _PdfViewerState extends State<PdfViewer>
       if (!mounted) return;
       if (succeeded && document == _document) {
         widget.params.onDocumentLoadFinished?.call(widget.documentRef, true);
-      } else if (!succeeded && identical(widget.documentRef, documentRef)) {
-        widget.params.onDocumentLoadFinished?.call(documentRef, false);
+      } else if (!succeeded && generation == _documentGeneration && widget.documentRef.key == documentRefKey) {
+        // A rebuilt reference with the same key keeps this document and the notified flag, so it gets the report.
+        widget.params.onDocumentLoadFinished?.call(widget.documentRef, false);
       }
     });
   }

@@ -158,6 +158,29 @@ void _measurementCases() {
     await _unmount(tester);
   });
 
+  _testWidgets('measurement: rebuilt reference for the same file still reports failed startup once', (tester) async {
+    final document = _SizeDocument()..broken = true;
+    addTearDown(document.dispose);
+    final controller = PdfViewerController();
+    final first = PdfDocumentRefDirect(document, autoDispose: false);
+    final rebuilt = PdfDocumentRefDirect(document, autoDispose: false);
+    expect(rebuilt.key, first.key);
+    await tester.pumpWidget(document.viewer(controller, restore: true, documentRef: first));
+    await _pumpUntil(tester, () => document.requests > 0);
+    await _pumpPaintWork(tester);
+    document.gate.complete();
+    // The startup batch has failed once and onDocumentLoadFinished is waiting for the initial page.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(document.finished, isEmpty);
+    await tester.pumpWidget(document.viewer(controller, restore: true, documentRef: rebuilt));
+    for (var i = 0; i < 50; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(controller.visibleRenderState.value, PdfVisibleRenderState.failed);
+    expect(document.finished, [false]);
+    expect(document.finishedRefs.single, same(rebuilt));
+    await _unmount(tester);
+  });
   for (final restore in [false, true]) {
     _testWidgets('measurement: persistent failure restore=$restore stops and explicit retry restores ink', (
       tester,
@@ -203,21 +226,25 @@ class _SizeDocument extends _FakeDocument implements PdfPageMetadataLoader {
   final boundary = GlobalKey();
   final gate = Completer<void>();
   final finished = <bool>[];
+  final finishedRefs = <PdfDocumentRef>[];
   int requests = 0;
   bool broken = false;
   Iterable<_RenderCall> get targetRenders => renderer.calls.where((call) => call.pageNumber == 3);
 
-  Widget viewer(PdfViewerController controller, {bool restore = false}) => MaterialApp(
+  Widget viewer(PdfViewerController controller, {bool restore = false, PdfDocumentRef? documentRef}) => MaterialApp(
     home: RepaintBoundary(
       key: boundary,
       child: PdfViewer(
-        PdfDocumentRefDirect(this, autoDispose: false),
+        documentRef ?? PdfDocumentRefDirect(this, autoDispose: false),
         controller: controller,
         params: PdfViewerParams(
           calculateInitialPageNumber: (_, _) => restore ? 3 : 1,
           verticalCacheExtent: 0,
           getPageRenderingScale: _fixedPreviewScale,
-          onDocumentLoadFinished: (_, succeeded) => finished.add(succeeded),
+          onDocumentLoadFinished: (ref, succeeded) {
+            finished.add(succeeded);
+            finishedRefs.add(ref);
+          },
           behaviorControlParams: const PdfViewerBehaviorControlParams(
             loadPageDimensionsOnDemand: true,
             waitForPageDimensions: true,
