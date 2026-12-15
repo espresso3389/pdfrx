@@ -626,6 +626,7 @@ class InteractiveViewerState extends State<InteractiveViewer> with TickerProvide
   late AnimationController _scaleController;
   Axis? _currentAxis; // Used with panAxis.
   Offset? _referenceFocalPoint; // Point where the current gesture began.
+  Matrix4? _referenceMatrix; // _transformer.value when the gesture last applied an update.
   double? _scaleStart; // Scale value at start of scaling gesture.
   double? _rotationStart = 0.0; // Rotation at start of rotation gesture.
   double _currentRotation = 0.0; // Rotation of _transformationController.value.
@@ -1074,6 +1075,7 @@ class InteractiveViewerState extends State<InteractiveViewer> with TickerProvide
     _scaleStart = (startScale > 0.0 && startScale.isFinite) ? startScale : 1.0;
     _lastScale = 1.0; // ScrollPhysics
     _referenceFocalPoint = _toScene(details.localFocalPoint);
+    _referenceMatrix = _transformer.value.clone();
     _snapFocalPoint = details.localFocalPoint;
     _rotationStart = _currentRotation;
   }
@@ -1082,6 +1084,7 @@ class InteractiveViewerState extends State<InteractiveViewer> with TickerProvide
   // handled with GestureDetector's scale gesture.
   void _onScaleUpdate(ScaleUpdateDetails details) {
     if (!details.scale.isFinite || details.scale <= 0) return;
+    _rebaseReferenceFocalPoint();
     final scale = _transformer.value.getMaxScaleOnAxis();
     _scaleAnimationFocalPoint = details.localFocalPoint;
     final focalPointScene = _toScene(details.localFocalPoint);
@@ -1176,7 +1179,21 @@ class InteractiveViewerState extends State<InteractiveViewer> with TickerProvide
         _transformer.value = _matrixTranslate(_transformer.value, translationChange);
         _referenceFocalPoint = _toScene(details.localFocalPoint);
     }
+    _referenceMatrix = _transformer.value.clone();
     widget.onInteractionUpdate?.call(details);
+  }
+
+  // The view can change between updates without this gesture, as when the
+  // viewer lays out its pages again and re-anchors the view in the new layout.
+  // Moving the reference with it keeps it under the same viewport point, so the
+  // next update moves the view by the gesture's own movement instead of undoing
+  // the re-anchor.
+  void _rebaseReferenceFocalPoint() {
+    final reference = _referenceFocalPoint;
+    final matrix = _referenceMatrix;
+    if (reference == null || matrix == null || matrix == _transformer.value) return;
+    _referenceFocalPoint = _toScene(MatrixUtils.transformPoint(matrix, reference));
+    _referenceMatrix = _transformer.value.clone();
   }
 
   // Handle the end of a gesture of _GestureType. All of pan, scale, and rotate
@@ -1185,6 +1202,7 @@ class InteractiveViewerState extends State<InteractiveViewer> with TickerProvide
     widget.onInteractionEnd?.call(details);
     _rotationStart = null;
     _referenceFocalPoint = null;
+    _referenceMatrix = null;
 
     _animation?.removeListener(_handleInertiaAnimation);
     _scaleAnimation?.removeListener(_handleScaleAnimation);
