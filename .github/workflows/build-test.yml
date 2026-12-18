@@ -122,6 +122,18 @@ jobs:
         working-directory: packages/pdfrx/example/viewer
         run: flutter build ios --debug --no-codesign --verbose
 
+      - name: Verify iOS PDFium binary uses ARMv8.0-A compatible instructions - ${{ matrix.package_manager }}
+        working-directory: packages/pdfium_flutter
+        run: >-
+          dart run tool/verify_ios_arm64_isa.dart
+          ../pdfrx/example/viewer/build/ios/iphoneos/Runner.app/Frameworks/PDFium.framework/PDFium
+
+      - name: Test pdfium_flutter - ${{ matrix.package_manager }}
+        working-directory: packages/pdfium_flutter
+        env:
+          PDFIUM_IOS_ARM64_BINARY: ../pdfrx/example/viewer/build/ios/iphoneos/Runner.app/Frameworks/PDFium.framework/PDFium
+        run: flutter test
+
   # macOS build
   macos:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
@@ -217,6 +229,11 @@ jobs:
         timeout-minutes: 10
         working-directory: packages/pdfium_dart
         run: dart test
+
+      - name: Test pdfium_flutter packaging and iOS ARM64 ISA verifier
+        timeout-minutes: 5
+        working-directory: packages/pdfium_flutter
+        run: flutter test
 
       - name: Test all engine regressions
         timeout-minutes: 10
