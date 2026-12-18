@@ -7,7 +7,8 @@ class Marker {
   final PdfPageTextRange range;
 }
 
-class MarkersView extends StatefulWidget {
+/// Color-coded text highlight markers sidebar panel.
+class MarkersView extends StatelessWidget {
   const MarkersView({required this.markers, super.key, this.onTap, this.onDeleteTap});
 
   final List<Marker> markers;
@@ -15,39 +16,98 @@ class MarkersView extends StatefulWidget {
   final void Function(Marker marker)? onDeleteTap;
 
   @override
-  State<MarkersView> createState() => _MarkersViewState();
-}
-
-class _MarkersViewState extends State<MarkersView> {
-  @override
   Widget build(BuildContext context) {
-    return ListView.builder(
-      itemBuilder: (context, index) {
-        final marker = widget.markers[index];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 1),
-          child: Stack(
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    if (markers.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Material(
-                color: marker.color.withAlpha(100),
-                child: InkWell(
-                  onTap: () => widget.onTap?.call(marker),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 40,
-                    child: Text('Page #${marker.range.pageNumber} - ${marker.range.text}'),
-                  ),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: IconButton(icon: const Icon(Icons.delete), onPressed: () => widget.onDeleteTap?.call(marker)),
+              Icon(Icons.border_color_outlined, size: 36, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.45)),
+              const SizedBox(height: 8),
+              Text('No highlights yet', style: theme.textTheme.titleSmall?.copyWith(color: colorScheme.onSurface)),
+              const SizedBox(height: 4),
+              Text(
+                'Select text on a page, then pick a highlight color in the bottom bar.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
               ),
             ],
           ),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(10),
+      itemCount: markers.length,
+      itemBuilder: (context, index) {
+        final marker = markers[index];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Material(
+            color: colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => onTap?.call(marker),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                ),
+                child: IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 5,
+                        decoration: BoxDecoration(
+                          color: marker.color,
+                          borderRadius: const BorderRadius.horizontal(left: Radius.circular(9)),
+                        ),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Page ${marker.range.pageNumber}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colorScheme.primary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                marker.range.text.trim(),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove highlight',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.delete_outline, size: 18, color: colorScheme.onSurfaceVariant),
+                        onPressed: () => onDeleteTap?.call(marker),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         );
       },
-      itemCount: widget.markers.length,
     );
   }
 }

@@ -294,6 +294,7 @@ class PdfPageView extends StatefulWidget {
     this.backgroundColor,
     this.pageSizeCallback,
     this.decorationBuilder,
+    this.darkMode,
     super.key,
   });
 
@@ -331,6 +332,9 @@ class PdfPageView extends StatefulWidget {
   /// and drop-shadow.
   final PdfPageViewDecorationBuilder? decorationBuilder;
 
+  /// Optional dark-mode rendering settings applied when rendering the page.
+  final PdfDarkModeSettings? darkMode;
+
   @override
   State<PdfPageView> createState() => _PdfPageViewState();
 }
@@ -338,8 +342,8 @@ class PdfPageView extends StatefulWidget {
 class _PdfPageViewState extends State<PdfPageView> {
   ui.Image? _image;
   Size? _pageSize;
-  ({PdfPage page, Size size, PdfPageRotation? rotation})? _imageKey;
-  ({PdfPage page, Size size, PdfPageRotation? rotation})? _requestKey;
+  ({PdfPage page, Size size, PdfPageRotation? rotation, PdfDarkModeSettings? darkMode})? _imageKey;
+  ({PdfPage page, Size size, PdfPageRotation? rotation, PdfDarkModeSettings? darkMode})? _requestKey;
   int _renderGeneration = 0;
   PdfPageRenderCancellationToken? _cancellationToken;
   StreamSubscription<PdfDocumentEvent>? _eventSubscription;
@@ -362,7 +366,8 @@ class _PdfPageViewState extends State<PdfPageView> {
     super.didUpdateWidget(oldWidget);
     if (widget.document != oldWidget.document ||
         widget.pageNumber != oldWidget.pageNumber ||
-        widget.rotationOverride != oldWidget.rotationOverride) {
+        widget.rotationOverride != oldWidget.rotationOverride ||
+        widget.darkMode != oldWidget.darkMode) {
       _clearCache();
       _subscribeToDocumentEvents();
     }
@@ -404,7 +409,14 @@ class _PdfPageViewState extends State<PdfPageView> {
               decoration:
                   widget.decoration ??
                   BoxDecoration(
-                    color: pageImage == null ? widget.backgroundColor ?? Colors.white : Colors.transparent,
+                    color: pageImage == null
+                        ? widget.backgroundColor ??
+                              (widget.darkMode != null
+                                  ? Color(
+                                      (widget.darkMode!.toneCurve ?? PdfDarkModeToneCurve.invertedLightness).paperColor,
+                                    )
+                                  : Colors.white)
+                        : Colors.transparent,
                     boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 4, offset: Offset(2, 2))],
                   ),
             ),
@@ -469,7 +481,7 @@ class _PdfPageViewState extends State<PdfPageView> {
       return;
     }
     _pageSize = pageSize;
-    final key = (page: page, size: pageSize, rotation: widget.rotationOverride);
+    final key = (page: page, size: pageSize, rotation: widget.rotationOverride, darkMode: widget.darkMode);
     if (key == _requestKey || (key == _imageKey && _requestKey == null)) return;
 
     final generation = ++_renderGeneration;
@@ -487,6 +499,7 @@ class _PdfPageViewState extends State<PdfPageView> {
         fullWidth: pageSize.width,
         fullHeight: pageSize.height,
         rotationOverride: key.rotation,
+        darkMode: key.darkMode,
         cancellationToken: cancellationToken,
       );
       if (newImage == null) return;
