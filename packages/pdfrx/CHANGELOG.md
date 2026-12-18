@@ -1,3 +1,7 @@
+# 3.7.1
+
+- Fall back to a plain `GET` request on Web when `preferRangeAccess` is enabled and the CORS `HEAD` size probe fails, so PDFs served from origins without `HEAD` or `Content-Range` CORS support still load. [#931](https://github.com/espresso3389/pdfrx/issues/931)
+
 # 3.7.0
 
 ## Breaking change: migrate dark-mode settings
