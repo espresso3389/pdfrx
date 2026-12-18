@@ -118,6 +118,8 @@ This is a monorepo managed with pub workspaces. Just do `dart pub get` on some d
 
 The example viewer application is located in [packages/pdfrx/example/viewer/](packages/pdfrx/example/viewer/). It demonstrates the full capabilities of the [pdfrx](https://pub.dev/packages/pdfrx) Flutter plugin.
 
+![pdfrx viewer demo](doc/images/viewer-demo.gif)
+
 ```bash
 cd packages/pdfrx/example/viewer
 flutter run
