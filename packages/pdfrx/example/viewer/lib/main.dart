@@ -588,15 +588,15 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               ),
             ),
             viewerOverlayBuilder: (context, size, handleLinkTap) => [
-              GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onDoubleTap: () {
-                  if (controller.isReady) controller.zoomUp(loop: true);
+              PdfOverlayInteractionRegion(
+                onDoubleTap: (details) {
+                  if (controller.isReady) {
+                    controller.zoomUp(loop: true);
+                    return true;
+                  }
+                  return false;
                 },
-                onTapUp: (details) => handleLinkTap(details.localPosition),
-                child: IgnorePointer(
-                  child: SizedBox(width: size.width, height: size.height),
-                ),
+                child: SizedBox(width: size.width, height: size.height),
               ),
               PdfViewerScrollThumb(
                 controller: controller,
