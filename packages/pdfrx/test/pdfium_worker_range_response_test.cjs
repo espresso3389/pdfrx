@@ -318,3 +318,78 @@ for (const fullResponseAfterFirstRange of [false, true]) {
     }
   });
 }
+
+for (const headFailure of [
+  { name: 'HEAD 404', contentRange: null, handleHead: () => ({ ...mockResponse(null, 404), ok: false, statusText: 'Not Found' }) },
+  { name: 'HEAD 405', contentRange: null, handleHead: () => ({ ...mockResponse(null, 405), ok: false, statusText: 'Method Not Allowed' }) },
+  { name: 'HEAD missing Content-Length', contentRange: null, handleHead: () => mockResponse(null, 200, {}) },
+  { name: 'HEAD CORS rejection', contentRange: null, handleHead: () => { throw new TypeError('Failed to fetch'); } },
+  { name: 'wildcard Content-Range with HEAD 405', contentRange: 'bytes 0-65535/*', handleHead: () => ({ ...mockResponse(null, 405), ok: false, statusText: 'Method Not Allowed' }) },
+]) {
+  test(`CORS 206 falls back to plain GET when size probe fails (${headFailure.name})`, async () => {
+    const context = createContext();
+    const data = new ArrayBuffer(128 * 1024);
+    const requests = [];
+    let bodyCancelled = 0;
+    let delivered;
+    context.fetch = async (url, options) => {
+      requests.push({ url, method: options.method || 'GET', ...options });
+      if (options.method === 'HEAD') return headFailure.handleHead();
+      if (options.headers?.Range) {
+        const headers = headFailure.contentRange ? { 'content-range': headFailure.contentRange } : {};
+        return {
+          ...mockResponse(data.slice(0, 65536), 206, headers),
+          body: { cancel: async () => { bodyCancelled++; } },
+        };
+      }
+      return mockResponse(data, 200, { 'content-length': String(data.byteLength) });
+    };
+    context.loadDocumentFromData = (parameters) => { delivered = parameters; return { docHandle: 9 }; };
+
+    const result = await open(context, {
+      withCredentials: true,
+      headers: { Authorization: 'fixture-token' },
+      password: 'secret',
+      useProgressiveLoading: true,
+    });
+    assert.equal(result.docHandle, 9);
+    assert.deepEqual(requests.map((r) => [r.method, r.headers?.Range ?? null]), [
+      ['GET', 'bytes=0-65535'],
+      ['HEAD', null],
+      ['GET', null],
+    ]);
+    assert.equal(requests[2].headers.Authorization, 'fixture-token');
+    assert.equal(requests[2].credentials, 'include');
+    assert.equal(bodyCancelled, 1);
+    assert.equal(delivered.data, data);
+    assert.equal(delivered.password, 'secret');
+    assert.equal(delivered.useProgressiveLoading, true);
+  });
+}
+
+test('CORS 206 with aborted HEAD rejects without falling back to plain GET', async () => {
+  const context = createContext();
+  const failure = new Error('HEAD aborted');
+  failure.name = 'AbortError';
+  const requests = [];
+  context.fetch = async (_url, options) => {
+    requests.push(options.method || 'GET');
+    if (options.method === 'HEAD') throw failure;
+    return mockResponse(new ArrayBuffer(65536), 206);
+  };
+  context.loadDocumentFromData = () => { throw new Error('Aborted load must not open'); };
+  await assert.rejects(open(context), (error) => error === failure);
+  assert.deepEqual(requests, ['GET', 'HEAD']);
+});
+
+test('non-206 initial range error rejects without falling back to plain GET', async () => {
+  const context = createContext();
+  const requests = [];
+  context.fetch = async (_url, options) => {
+    requests.push(options.method || 'GET');
+    return { ...mockResponse(null, 404), ok: false, statusText: 'Not Found' };
+  };
+  context.loadDocumentFromData = () => { throw new Error('Failed load must not open'); };
+  await assert.rejects(open(context), /Failed to download PDF range: 404 Not Found/);
+  assert.deepEqual(requests, ['GET']);
+});
