@@ -1,3 +1,7 @@
+# 0.10.9
+
+- Wrap PDFium's `FPDF_SYSFONTINFO` callbacks with `PdfiumFontTrampoline` so system font lookups inside `suspendPdfiumWorkerDuringAction` and `PdfDocument.useNativeDocumentHandle` fall back to PDFium's default C++ system font mapper instead of aborting the Dart VM (`Cannot invoke native callback from a different isolate`). [#928](https://github.com/espresso3389/pdfrx/issues/928)
+
 # 0.10.8
 
 - With `PdfDarkModeSettings(preserveVectorArtwork: true)` / `PdfPageRenderFlags.preserveVectorArtwork`, preserve complete PDF Form XObjects (including vector text labels) while continuing to recolor page-level text and paths on PDFium. [#927](https://github.com/espresso3389/pdfrx/pull/927)
