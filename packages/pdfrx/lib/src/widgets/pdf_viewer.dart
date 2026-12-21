@@ -575,6 +575,8 @@ class _PdfViewerState extends State<PdfViewer>
     _documentSubscription = null;
     _clearFontManagerAssociation();
     _textSelectionChangedDebounceTimer?.cancel();
+    // Wheel/trackpad physics would otherwise keep ticking against the layout cleared above.
+    _interactionDelegate?.stop();
     _stopInteraction();
     _imageCache.releaseAllImages();
     _magnifierImageCache.releaseAllImages();
@@ -3695,7 +3697,8 @@ class _PdfViewerState extends State<PdfViewer>
 
   /// Restrict matrix to the safe range.
   Matrix4 _makeMatrixInSafeRange(Matrix4 newValue, {bool forceClamp = false, PdfPageAnchor? anchor}) {
-    if (!forceClamp && (_layout == null || _viewSize == null || widget.params.scrollPhysics != null)) return newValue;
+    // Without a layout there is nothing to clamp to, e.g. while a replaced document is laid out again.
+    if (_layout == null || _viewSize == null || (!forceClamp && widget.params.scrollPhysics != null)) return newValue;
     if (widget.params.normalizeMatrix != null) {
       return widget.params.normalizeMatrix!(newValue, _viewSize!, _layout!, _controller);
     }
