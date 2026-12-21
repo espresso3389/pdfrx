@@ -52,6 +52,82 @@ void main() {
     await secondFinger.up();
   });
 
+  group('a view moved between gesture updates', () {
+    Future<TransformationController> pumpViewer(WidgetTester tester) async {
+      final controller = TransformationController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 400,
+              height: 400,
+              child: pdfrx.InteractiveViewer(
+                constrained: false,
+                minScale: 0.5,
+                maxScale: 4,
+                transformationController: controller,
+                scrollPhysics: FixedOverscrollPhysics(),
+                child: const SizedBox(width: 2000, height: 200000),
+              ),
+            ),
+          ),
+        ),
+      );
+      return controller;
+    }
+
+    // As when the viewer lays out its pages again and re-anchors the view.
+    void moveView(TransformationController controller) {
+      controller.value = controller.value.clone()..translateByDouble(-300, -500, 0, 1);
+    }
+
+    testWidgets('a pan keeps the moved view under the finger', (tester) async {
+      final controller = await pumpViewer(tester);
+      var finger = const Offset(200, 300);
+      final gesture = await tester.startGesture(finger);
+      for (var i = 0; i < 3; i++) {
+        finger += const Offset(0, -40);
+        await gesture.moveTo(finger);
+        await tester.pump();
+      }
+
+      moveView(controller);
+      final sceneUnderFinger = controller.toScene(finger);
+      finger += const Offset(0, -20);
+      await gesture.moveTo(finger);
+      await tester.pump();
+
+      final after = controller.toScene(finger);
+      expect(after.dx, moreOrLessEquals(sceneUnderFinger.dx, epsilon: 0.01));
+      expect(after.dy, moreOrLessEquals(sceneUnderFinger.dy, epsilon: 0.01));
+      await gesture.up();
+    });
+
+    testWidgets('a pinch keeps the moved view under its focal point', (tester) async {
+      final controller = await pumpViewer(tester);
+      final firstFinger = await tester.startGesture(const Offset(180, 200), pointer: 1);
+      final secondFinger = await tester.startGesture(const Offset(220, 200), pointer: 2);
+      await tester.pump();
+      await firstFinger.moveTo(const Offset(170, 200));
+      await secondFinger.moveTo(const Offset(230, 200));
+      await tester.pump();
+
+      moveView(controller);
+      const focalPoint = Offset(200, 200);
+      final sceneAtFocalPoint = controller.toScene(focalPoint);
+      await firstFinger.moveTo(const Offset(160, 200));
+      await secondFinger.moveTo(const Offset(240, 200));
+      await tester.pump();
+
+      final after = controller.toScene(focalPoint);
+      expect(after.dx, moreOrLessEquals(sceneAtFocalPoint.dx, epsilon: 0.01));
+      expect(after.dy, moreOrLessEquals(sceneAtFocalPoint.dy, epsilon: 0.01));
+      await firstFinger.up();
+      await secondFinger.up();
+    });
+  });
   // Regression coverage for `scaleGestureSensitivity`.
   //
   // CONTRACT: the mapping is `release = start * ratio ^ sensitivity` for every
