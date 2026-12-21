@@ -750,7 +750,10 @@ class _CoreGraphicsPdfPage extends PdfPage with PdfPageLinkCache {
     }
 
     // PDFKit renders a flattened page, so both dark modes invert the full bitmap.
-    final invert = (flags & (PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors)) != 0;
+    final invert =
+        (flags &
+            (PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors)) !=
+        0;
     final backdrop = backgroundColor ?? (invert ? 0xff000000 : 0xffffffff);
     final targetFullWidth = max(1, (fullWidth ?? width ?? this.width).round());
     final targetFullHeight = max(
