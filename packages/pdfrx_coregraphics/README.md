@@ -20,7 +20,7 @@ Add the package to your Flutter app:
 
 ```yaml
 dependencies:
-  pdfrx: ^3.7.1
+  pdfrx: ^3.8.0
   pdfrx_coregraphics: ^0.6.1
 ```
 

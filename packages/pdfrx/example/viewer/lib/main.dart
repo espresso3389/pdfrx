@@ -992,7 +992,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               ? (value) => setState(() => _darkPreserveVectorArtwork = value ?? false)
               : null,
           closeOnActivate: false,
-          child: const Text('Preserve vector colors'),
+          child: const Text('Preserve vector artwork (Form XObjects)'),
         ),
         const Divider(),
         for (final preset in DarkModeTonePreset.values)

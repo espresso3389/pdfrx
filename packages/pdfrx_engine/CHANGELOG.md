@@ -1,3 +1,7 @@
+# 0.10.8
+
+- With `PdfDarkModeSettings(preserveVectorArtwork: true)` / `PdfPageRenderFlags.preserveVectorArtwork`, preserve complete PDF Form XObjects (including vector text labels) while continuing to recolor page-level text and paths on PDFium. [#927](https://github.com/espresso3389/pdfrx/pull/927)
+
 # 0.10.7
 
 - Add `PdfDarkModeSettings` and `PdfPageRenderFlags.preserveVectorArtwork`. Combine the new flag with `PdfPageRenderFlags.darkMode` to keep vector fill and stroke colors while applying the tone curve to text on PDFium. Existing `PdfPage.render` calls keep their current behavior. [#925](https://github.com/espresso3389/pdfrx/pull/925)
