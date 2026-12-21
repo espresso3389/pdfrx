@@ -108620,10 +108620,10 @@ if(r==null){r=a.q
 if(r==null)r=a.k3}return A.cj(s,s,B.q,r.ah(0.65),s,s,s,18,B.fC,s,s,s,1)},
 afP(a){var s=null
 return A.af4(new A.awS(a),A.b([A.of(B.a1B,B.q,!0,s,s,B.rf,s,s,new A.awT(this),s,s,s,s),A.of(B.a1v,B.q,!0,s,s,B.re,s,s,new A.awU(this),s,s,s,s),B.cG,A.of(B.a1z,B.q,!0,s,s,B.Ll,s,s,new A.awV(this),s,s,s,s)],t.p))},
-afE(a,b){var s=this,r=null,q=A.of(B.a1q,B.q,!0,r,r,B.L7,r,r,a?s.gau9():r,r,r,r,r),p=A.of(B.a1C,B.q,!0,r,r,B.L5,r,r,a?s.gXb():r,r,r,r,r),o=A.of(B.a1G,B.q,!0,r,r,B.L8,r,r,a?s.gXa():r,r,r,r,r),n=a?s.gZq():r
+afE(a,b){var s=this,r=null,q=A.of(B.a1p,B.q,!0,r,r,B.L7,r,r,a?s.gau9():r,r,r,r,r),p=A.of(B.a1C,B.q,!0,r,r,B.L5,r,r,a?s.gXb():r,r,r,r,r),o=A.of(B.a1G,B.q,!0,r,r,B.L8,r,r,a?s.gXa():r,r,r,r,r),n=a?s.gZq():r
 return A.af4(new A.awI(s,b,a),A.b([q,p,o,B.cG,A.of(A.bu(s.CW?"Save edited PDF\u2026":"Save copy as PDF\u2026",r,r,r,r,r,r,r),B.q,!0,r,r,B.rc,r,r,n,r,r,r,r)],t.p))},
-afB(a){var s,r,q=this,p=null,o=q.go,n=A.At(B.a1u,!1,new A.awB(q),o),m=q.id,l=A.At(B.a1o,!1,o?new A.awC(q):p,m),k=q.k1,j=t.p
-k=A.b([n,B.cG,l,A.At(B.a1m,!1,o&&m?new A.awD(q):p,k),B.cG],j)
+afB(a){var s,r,q=this,p=null,o=q.go,n=A.At(B.a1t,!1,new A.awB(q),o),m=q.id,l=A.At(B.a1n,!1,o?new A.awC(q):p,m),k=q.k1,j=t.p
+k=A.b([n,B.cG,l,A.At(B.a1u,!1,o&&m?new A.awD(q):p,k),B.cG],j)
 for(o=t.l_,s=0;s<4;++s){r=B.Ou[s]
 n=q.k2
 m=q.go&&q.id?new A.awE(q):p
@@ -109467,7 +109467,7 @@ $S:0}
 A.ay3.prototype={
 $1(a){var s=null,r=this.a.l(0)
 r=A.aSd(A.aoE(A.cH(A.b([B.Y6,A.cH(s,s,s,s,s,s,s,s,s,A.fB(s,s,A.M(a).ax.b,s,s,s,s,s,s,s,s,s,s,s,s,s,s,!0,s,s,s,s,s,s,s,s),r)],t.VO),s,s,s,s,s,s,s,s,s,s),s,s,s,s))
-return A.aKm(A.b([A.xz(!1,B.oh,s,s,!0,s,new A.ay1(a),s,s),A.aQ7(B.oi,new A.ay2(a))],t.p),r,B.a1n)},
+return A.aKm(A.b([A.xz(!1,B.oh,s,s,!0,s,new A.ay1(a),s,s),A.aQ7(B.oi,new A.ay2(a))],t.p),r,B.a1m)},
 $S:127}
 A.ay1.prototype={
 $0(){return A.iq(this.a,!1).oK(!1)},
@@ -109504,7 +109504,7 @@ p.push(new A.bn(B.qn,A.bu("Note: On Web, the target server must allow CORS.",r,r
 s=this.a
 p.push(A.aoM(!1,s,B.LP,r,r,r,!1,r,r,r,B.b1,r))
 p=A.dH(p,B.aY,B.E,B.as)
-return A.aKm(A.b([A.xz(!1,B.oh,r,r,!0,r,new A.axY(a),r,r),A.aQ7(B.oi,new A.axZ(a,s))],q),p,B.a1r)},
+return A.aKm(A.b([A.xz(!1,B.oh,r,r,!0,r,new A.axY(a),r,r),A.aQ7(B.oi,new A.axZ(a,s))],q),p,B.a1q)},
 $S:127}
 A.axY.prototype={
 $0(){return A.iq(this.a,!1).f3()},
@@ -109608,7 +109608,7 @@ $0(){return this.a.d.a.wd(this.b.b.b,B.G)},
 $S:0}
 A.aJy.prototype={
 $1(a){var s=null,r=this.a,q=A.aoM(!0,r,B.LQ,s,s,B.DG,!0,new A.aJv(a),s,s,B.b1,s)
-return A.aKm(A.b([A.xz(!1,B.oh,s,s,!0,s,new A.aJw(a),s,s),A.xz(!1,B.a1p,s,s,!0,s,new A.aJx(a,r),s,s)],t.p),q,B.a1s)},
+return A.aKm(A.b([A.xz(!1,B.oh,s,s,!0,s,new A.aJw(a),s,s),A.xz(!1,B.a1o,s,s,!0,s,new A.aJx(a,r),s,s)],t.p),q,B.a1r)},
 $S:127}
 A.aJv.prototype={
 $1(a){return A.iq(this.a,!1).oK(a)},
@@ -114081,8 +114081,8 @@ B.GL=new A.Ar(null,null,null,null,null,null)
 B.a5l=new A.aqM(0,"material")
 B.GQ=new A.q8(null,null,null,null,null,null,null,null)
 B.pp=new A.fK(B.X,null,null,B.GQ,null)
-B.a1t=new A.dd("Open a PDF to search",null,null,null,null,null,null,null,null,null)
-B.GN=new A.fK(B.X,null,null,B.a1t,null)
+B.a1s=new A.dd("Open a PDF to search",null,null,null,null,null,null,null,null,null)
+B.GN=new A.fK(B.X,null,null,B.a1s,null)
 B.GO=new A.v0(null,null,null,null,null,null,null,null,null,null)
 B.e_=new A.v1(0,"none")
 B.dn=new A.v1(1,"isTrue")
@@ -116979,15 +116979,15 @@ B.ZB=new A.x(!1,null,null,null,null,null,14,B.aq,null,0.1,null,B.y,1.43,B.J,null
 B.ZY=new A.x(!1,null,null,null,null,null,12,B.aq,null,0.5,null,B.y,1.33,B.J,null,null,null,null,null,null,null,"englishLike labelMedium 2021",null,null,null,null)
 B.a__=new A.x(!1,null,null,null,null,null,11,B.aq,null,0.5,null,B.y,1.45,B.J,null,null,null,null,null,null,null,"englishLike labelSmall 2021",null,null,null,null)
 B.a1l=new A.eo(B.a0d,B.Zr,B.a14,B.a_O,B.a01,B.Zq,B.Yw,B.YI,B.YJ,B.ZP,B.Yj,B.ZU,B.ZB,B.ZY,B.a__,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.a1m=new A.dd("Preserve vector colors",null,null,null,null,null,null,null,null,null)
-B.a1n=new A.dd("Navigate to URL?",null,null,null,null,null,null,null,null,null)
-B.a1o=new A.dd("Preserve raster images",null,null,null,null,null,null,null,null,null)
-B.a1p=new A.dd("OK",null,null,null,null,null,null,null,null,null)
-B.a1q=new A.dd("Rotate current page 90\xb0 CW",null,null,null,null,null,null,null,null,null)
-B.a1r=new A.dd("Open PDF from URL",null,null,null,null,null,null,null,null,null)
-B.a1s=new A.dd("Enter password",null,null,null,null,null,null,null,null,null)
+B.a1m=new A.dd("Navigate to URL?",null,null,null,null,null,null,null,null,null)
+B.a1n=new A.dd("Preserve raster images",null,null,null,null,null,null,null,null,null)
+B.a1o=new A.dd("OK",null,null,null,null,null,null,null,null,null)
+B.a1p=new A.dd("Rotate current page 90\xb0 CW",null,null,null,null,null,null,null,null,null)
+B.a1q=new A.dd("Open PDF from URL",null,null,null,null,null,null,null,null,null)
+B.a1r=new A.dd("Enter password",null,null,null,null,null,null,null,null,null)
 B.oh=new A.dd("Cancel",null,null,null,null,null,null,null,null,null)
-B.a1u=new A.dd("Enable PDF dark mode",null,null,null,null,null,null,null,null,null)
+B.a1t=new A.dd("Enable PDF dark mode",null,null,null,null,null,null,null,null,null)
+B.a1u=new A.dd("Preserve vector artwork (Form XObjects)",null,null,null,null,null,null,null,null,null)
 B.a1v=new A.dd("Open from URL\u2026",null,null,null,null,null,null,null,null,null)
 B.oi=new A.dd("Open",null,null,null,null,null,null,null,null,null)
 B.a1w=new A.dd("+ JPEG",null,null,null,null,null,null,null,null,null)
