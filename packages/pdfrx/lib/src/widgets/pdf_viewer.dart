@@ -870,8 +870,10 @@ class _PdfViewerState extends State<PdfViewer>
       if (!mounted) return;
       if (succeeded && document == _document) {
         widget.params.onDocumentLoadFinished?.call(widget.documentRef, true);
-      } else if (!succeeded && generation == _documentGeneration && widget.documentRef.key == documentRefKey) {
-        // A rebuilt reference with the same key keeps this document and the notified flag, so it gets the report.
+      } else if (!succeeded &&
+          generation == _documentGeneration &&
+          (document != null ? document == _document : widget.documentRef.key == documentRefKey)) {
+        // A rebuilt or alias reference for the same document keeps this generation and notified flag.
         widget.params.onDocumentLoadFinished?.call(widget.documentRef, false);
       }
     });
