@@ -578,8 +578,7 @@ class _PdfViewerState extends State<PdfViewer>
     // Wheel/trackpad physics would otherwise keep ticking against the layout cleared above.
     _interactionDelegate?.stop();
     _stopInteraction();
-    _imageCache.releaseAllImages();
-    _magnifierImageCache.releaseAllImages();
+    _releaseImagesOnDocumentChange(currentDocument);
     _paintedVisiblePages = null;
     _canvasLinkPainter.resetAll();
     _textCacheLease?.dispose();
@@ -641,6 +640,21 @@ class _PdfViewerState extends State<PdfViewer>
 
     _notifyOnDocumentChanged();
     unawaited(_loadPagesInBackground());
+  }
+
+  /// Releases the outgoing document's images, but keeps them as dirty placeholders, painted until re-rendered, when
+  /// the document is reloaded under the same key with the same page count (e.g. after a font load); avoids a flash.
+  void _releaseImagesOnDocumentChange(PdfDocument? newDocument) {
+    _magnifierImageCache.releaseAllImages();
+    final oldDocument = _document;
+    if (newDocument == null ||
+        oldDocument == null ||
+        _documentRefKey != widget.documentRef.key ||
+        newDocument.pages.length != oldDocument.pages.length) {
+      _imageCache.releaseAllImages();
+      return;
+    }
+    _imageCache.retainImagesAsStale(newDocument);
   }
 
   /// Prefetches the initial viewport, then progressively loads the remaining pages.
@@ -886,9 +900,10 @@ class _PdfViewerState extends State<PdfViewer>
     final document = _document;
     if (document == null) return false;
     final initialPageNumber = _clampInitialPageNumber(document, _initialPageNumber ?? widget.initialPageNumber);
-    return _imageCache.pageImages.containsKey(initialPageNumber) ||
+    // A dirty image is a placeholder, e.g. one kept from a replaced document; see _releaseImagesOnDocumentChange.
+    return _imageCache.pageImages[initialPageNumber]?.isDirty == false ||
         (!widget.params.behaviorControlParams.enableLowResolutionPagePreview &&
-            _imageCache.pageImagesPartial.containsKey(initialPageNumber));
+            _imageCache.pageImagesPartial[initialPageNumber]?.isDirty == false);
   }
 
   bool get _initialMeasurementFailed {
@@ -5832,6 +5847,23 @@ class _PdfPageImageCache {
       cancelPendingRenderings(pageNumber);
     }
     cancellationTokens.clear();
+  }
+
+  /// Cancels work for the replaced document and keeps the images as dirty placeholders until [document] renders
+  /// their replacements, except those of pages [document] has measured with another geometry.
+  void retainImagesAsStale(PdfDocument document) {
+    cancelAllPendingRenderings();
+    clearAllRenderFailures();
+    bool matches(_PdfImageWithScale? image, PdfPage page) =>
+        image == null || !page.isLoaded || image.pageGeometry == _pageGeometryOf(page);
+    _releaseImagesWhere((pageNumber) {
+      if (pageNumber > document.pages.length) return true;
+      final page = document.pages[pageNumber - 1];
+      return !matches(pageImages[pageNumber], page) || !matches(pageImagesPartial[pageNumber], page);
+    });
+    for (final image in [...pageImages.values, ...pageImagesPartial.values]) {
+      image.isDirty = true;
+    }
   }
 
   /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
