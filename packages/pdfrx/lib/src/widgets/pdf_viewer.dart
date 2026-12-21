@@ -33,6 +33,7 @@ import 'internals/widget_size_sniffer.dart';
 import 'layout/pdf_fit_mode.dart';
 import 'layout/pdf_page_layout_strategy.dart';
 import 'layout/pdf_page_range.dart';
+import 'page_curl/pdf_page_curl_overlay.dart';
 import 'pdf_page_links_overlay.dart';
 import 'pdf_image_cache_budget.dart';
 import 'pdf_paging.dart';
@@ -896,6 +897,23 @@ class _PdfViewerState extends State<PdfViewer>
     waiter?.complete();
   }
 
+  bool get _isPageCurlMode =>
+      widget.params.paging?.transition == PdfPagingTransition.pageCurl;
+
+  bool get _isPageCurlZoomedIn {
+    if (_document == null ||
+        _layout == null ||
+        _viewSize == null ||
+        _layout!.pageLayouts.isEmpty) {
+      return false;
+    }
+    final pageIndex = ((_controller?.pageNumber ?? 1) - 1)
+        .clamp(0, _layout!.pageLayouts.length - 1);
+    final pageRect = _layout!.pageLayouts[pageIndex];
+    return pageRect.width * _currentZoom > _viewSize!.width + 2.0 ||
+        pageRect.height * _currentZoom > _viewSize!.height + 2.0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final listenable = widget.documentRef.resolveListenable();
@@ -958,14 +976,17 @@ class _PdfViewerState extends State<PdfViewer>
                             boundaryMargin: widget.params.scrollPhysics == null
                                 ? const EdgeInsets.all(double.infinity) // NOTE: boundaryMargin is handled manually
                                 : (widget.params.boundaryMargin ?? EdgeInsets.zero),
-                            onTrackpadScroll: _onTrackpadScroll,
+                            onTrackpadScroll: (_isPageCurlMode && !_isPageCurlZoomedIn)
+                                ? null
+                                : _onTrackpadScroll,
                             boundaryRectProvider: widget.params.scrollPhysics == null
                                 ? null
                                 : _scrollPhysicsBoundaryRect,
                             maxScale: _layoutMetrics.maxScale,
                             minScale: _layoutMetrics.minScale,
                             panAxis: widget.params.panAxis,
-                            panEnabled: widget.params.panEnabled,
+                            panEnabled: widget.params.panEnabled &&
+                                (!_isPageCurlMode || _isPageCurlZoomedIn),
                             scaleEnabled: widget.params.scaleEnabled,
                             scaleGestureSensitivity: widget.params.scaleGestureSensitivity,
                             onInteractionEnd: _onInteractionEnd,
@@ -973,7 +994,9 @@ class _PdfViewerState extends State<PdfViewer>
                             onInteractionUpdate: _onInteractionUpdate,
                             interactionEndFrictionCoefficient: widget.params.interactionEndFrictionCoefficient,
                             scaleInertiaMaxExcursion: widget.params.scaleInertiaMaxExcursion,
-                            onWheelDelta: widget.params.scrollByMouseWheel != null ? _onWheelDelta : null,
+                            onWheelDelta: widget.params.scrollByMouseWheel != null
+                                ? _onWheelDelta
+                                : null,
                             ignoresWheelDelta: _ignoresWheelDelta,
                             onPointerScale: _onPointerScale,
                             scrollPhysics: widget.params.scrollPhysics,
@@ -1044,6 +1067,21 @@ class _PdfViewerState extends State<PdfViewer>
                           ExcludeSemantics(child: _canvasLinkPainter.linkHandlingOverlay(viewSize)),
                         if (_initialized && widget.params.viewerOverlayBuilder != null)
                           ...widget.params.viewerOverlayBuilder!(context, viewSize, _canvasLinkPainter._handleLinkTap),
+                        if (_initialized &&
+                            widget.params.paging?.transition == PdfPagingTransition.pageCurl &&
+                            _document != null &&
+                            _controller != null)
+                          PdfPageCurlOverlay(
+                            controller: _controller!,
+                            document: _document!,
+                            backgroundColor: widget.params.backgroundColor,
+                            tapToTurn: widget.params.paging!.pageCurlTapToTurn,
+                            edgeFraction:
+                                widget.params.paging!.pageCurlEdgeFraction,
+                            showBookEdge:
+                                widget.params.paging!.pageCurlShowBookEdge,
+                            darkMode: widget.params.darkMode,
+                          ),
                         if (_initialized) ..._placeTextSelectionWidgets(context, viewSize, isCopyTextEnabled),
                       ],
                     ),
@@ -1444,7 +1482,13 @@ class _PdfViewerState extends State<PdfViewer>
   void _settle() {
     _settleTimer = null;
     final paging = _paging;
-    if (!mounted || !_settlePending || paging == null || !widget.params.isVisible) return;
+    if (!mounted ||
+        !_settlePending ||
+        paging == null ||
+        paging.transition == PdfPagingTransition.pageCurl ||
+        !widget.params.isVisible) {
+      return;
+    }
     // Still moving; the next matrix change or interaction end reschedules.
     if (_isInteractionGoingOn ||
         _animController.isAnimating ||
@@ -1744,6 +1788,7 @@ class _PdfViewerState extends State<PdfViewer>
     final paging = _paging;
     final layout = _layout;
     if (paging == null ||
+        paging.transition == PdfPagingTransition.pageCurl ||
         startView == null ||
         startZoom == null ||
         layout == null ||
@@ -3591,7 +3636,10 @@ class _PdfViewerState extends State<PdfViewer>
       HardwareKeyboard.instance.isControlPressed && !widget.params.scaleEnabled;
 
   void _onWheelDelta(PointerScrollEvent event) {
-    if (_ignoresWheelDelta(event)) {
+    if (_ignoresWheelDelta(event) ||
+        (!HardwareKeyboard.instance.isControlPressed &&
+            _isPageCurlMode &&
+            !_isPageCurlZoomedIn)) {
       return;
     }
 
