@@ -589,7 +589,7 @@ class _PdfViewerState extends State<PdfViewer>
     _pendingTextLoads.clear();
     _clearTextSelections(invalidate: false);
     _pagesBeingMeasured.clear();
-    _measurementFailures.clear();
+    _clearMeasurementFailures();
     final preserveFontReloadPage =
         currentDocument != null &&
         _pageNumber != null &&
@@ -744,6 +744,7 @@ class _PdfViewerState extends State<PdfViewer>
     _animationEndTimer?.cancel();
     _imageCache.cancelAllPendingRenderings();
     _magnifierImageCache.cancelAllPendingRenderings();
+    _clearMeasurementFailures();
     _completeInitialPageImageWaiter();
     _animController.dispose();
     widget.documentRef.resolveListenable().removeListener(_onDocumentChanged);
@@ -850,25 +851,30 @@ class _PdfViewerState extends State<PdfViewer>
     if (_documentLoadFinishedNotified) return;
     _documentLoadFinishedNotified = true;
     final document = _document;
-    final documentRef = widget.documentRef;
+    final generation = _documentGeneration;
+    final documentRefKey = widget.documentRef.key;
     if (succeeded && document != null && document.pages.isNotEmpty) {
       // Hold the callback until the initial page's image is in the cache, so that the document is
       // visibly rendered when onDocumentLoadFinished fires. The initial page is re-resolved every time an
       // image lands because calculateInitialPageNumber runs at the first layout, which can be after a replayed
       // PdfDocumentLoadCompleteEvent gets here. If that page never renders, this keeps waiting indefinitely.
-      if (!_isInitialPageImageCached()) {
+      if (!_isInitialPageImageCached() && !_initialMeasurementFailed) {
         final waiter = _initialPageImageWaiter ??= Completer<void>();
         await waiter.future;
       }
       if (!mounted || document != _document) return;
+      if (_initialMeasurementFailed) succeeded = false;
     }
 
     Future.microtask(() async {
       if (!mounted) return;
       if (succeeded && document == _document) {
         widget.params.onDocumentLoadFinished?.call(widget.documentRef, true);
-      } else if (!succeeded && identical(widget.documentRef, documentRef)) {
-        widget.params.onDocumentLoadFinished?.call(documentRef, false);
+      } else if (!succeeded &&
+          generation == _documentGeneration &&
+          (document != null ? document == _document : widget.documentRef.key == documentRefKey)) {
+        // A rebuilt or alias reference for the same document keeps this generation and notified flag.
+        widget.params.onDocumentLoadFinished?.call(widget.documentRef, false);
       }
     });
   }
@@ -881,6 +887,13 @@ class _PdfViewerState extends State<PdfViewer>
     return _imageCache.pageImages.containsKey(initialPageNumber) ||
         (!widget.params.behaviorControlParams.enableLowResolutionPagePreview &&
             _imageCache.pageImagesPartial.containsKey(initialPageNumber));
+  }
+
+  bool get _initialMeasurementFailed {
+    final document = _document;
+    if (!_waitForPageDimensions || document == null || document.pages.isEmpty) return false;
+    final initial = _clampInitialPageNumber(document, _initialPageNumber ?? widget.initialPageNumber);
+    return !document.pages[initial - 1].isLoaded && _measurementFailures[initial]?.exhausted == true;
   }
 
   /// Wakes [_notifyDocumentLoadFinished] if the initial page's image has just landed in [_imageCache].
@@ -2706,14 +2719,17 @@ class _PdfViewerState extends State<PdfViewer>
                   _boundedRenderingScale(previewScale, page.width, page.height, sharedArea: page.width * page.height)
           ? previewImageScale
           : previewScaleLimit;
+      // On-demand measurement invalidates the layout. Until then both images would use estimated dimensions.
+      final canRequestImage = page.isLoaded || !_waitForPageDimensions;
       final needsPreview =
+          canRequestImage &&
           enableLowResolutionPagePreview &&
           (previewImage == null || previewImage.isDirty || previewImage.scale != shownPreviewScale);
       if (needsPreview) {
         previewRequests.add((page: page, scale: previewScaleLimit, rect: rect));
       }
       _PartialImageRequestStatus? partialRequest;
-      if (!enableLowResolutionPagePreview || pageScale > shownPreviewScale) {
+      if (canRequestImage && (!enableLowResolutionPagePreview || pageScale > shownPreviewScale)) {
         // `scale` (not `pageScale`) converts document units to physical pixels.
         // `pageScale` additionally carries the layout-to-page-size ratio, which
         // `_createRealSizePartialImage` would apply a second time via
@@ -2925,7 +2941,7 @@ class _PdfViewerState extends State<PdfViewer>
           continue;
         // A failure stays visible during the bounded retries, until an image is produced or the request changes.
         case _VisiblePageImageKind.unmeasured:
-          if (!document.pages[index].isLoaded && (_measurementFailures[pageNumber] ?? 0) > 0) {
+          if (!document.pages[index].isLoaded && _measurementFailures.containsKey(pageNumber)) {
             failed = true;
             continue;
           }
@@ -2968,15 +2984,25 @@ class _PdfViewerState extends State<PdfViewer>
 
   /// How many times measuring each page has thrown.
   ///
-  /// A page is given up on only after [_maxMeasurementAttempts] failures, rather
+  /// A page is given up on only after [_RetryBudget.maxAttempts] failures, rather
   /// than on the first one. Measurement can fail for reasons that have nothing to
   /// do with the page -- the document being disposed while the reader navigates
   /// away, a range request timing out -- and blacklisting on those leaves a page
   /// permanently blank. The cap still stops a genuinely unreadable page from
   /// driving a measure/repaint/measure loop out of paint.
-  final _measurementFailures = <int, int>{};
+  final _measurementFailures = <int, _RetryBudget>{};
 
-  static const _maxMeasurementAttempts = 3;
+  bool get _waitForPageDimensions {
+    final behavior = widget.params.behaviorControlParams;
+    return behavior.loadPageDimensionsOnDemand && behavior.waitForPageDimensions;
+  }
+
+  void _clearMeasurementFailures() {
+    for (final failure in _measurementFailures.values) {
+      failure.dispose();
+    }
+    _measurementFailures.clear();
+  }
 
   /// Replaces the estimated dimensions of [pageNumbers] with real ones.
   ///
@@ -2990,7 +3016,7 @@ class _PdfViewerState extends State<PdfViewer>
 
     final toMeasure = <int>[];
     for (final pageNumber in pageNumbers) {
-      if ((_measurementFailures[pageNumber] ?? 0) >= _maxMeasurementAttempts) continue;
+      if (_measurementFailures[pageNumber]?.canRetry == false) continue;
       if (_pagesBeingMeasured.add(pageNumber)) toMeasure.add(pageNumber);
     }
     if (toMeasure.isEmpty) return;
@@ -3040,11 +3066,13 @@ class _PdfViewerState extends State<PdfViewer>
         // blank for the rest of the session.
         if (mounted && _document == document) {
           for (final n in pending) {
-            _measurementFailures[n] = (_measurementFailures[n] ?? 0) + 1;
+            final failure = _measurementFailures[n] ??= _RetryBudget();
+            failure.record(_waitForPageDimensions ? _retryWhenVisible : null);
           }
+          if (_initialMeasurementFailed) _completeInitialPageImageWaiter();
           debugPrint(
             'PdfViewer: failed to measure pages $pending '
-            '(attempt ${_measurementFailures[pending.first]} of $_maxMeasurementAttempts): $e',
+            '(attempt ${_measurementFailures[pending.first]?.attempts} of ${_RetryBudget.maxAttempts}): $e',
           );
         }
       } finally {
@@ -3575,15 +3603,17 @@ class _PdfViewerState extends State<PdfViewer>
       failure?.dispose();
       failure = failures[pageNumber] = _PdfImageRenderFailure(key);
     }
-    failure.record(() {
-      if (mounted && widget.params.isVisible) _invalidate();
-    });
+    failure.record(_retryWhenVisible);
+  }
+
+  void _retryWhenVisible() {
+    if (mounted && widget.params.isVisible) _invalidate();
   }
 
   void _retryFailedRenderings() {
     _imageCache.clearAllRenderFailures();
     _magnifierImageCache.clearAllRenderFailures();
-    _measurementFailures.clear();
+    _clearMeasurementFailures();
     _invalidate();
   }
 
@@ -5860,25 +5890,30 @@ class _PdfPageImageCache {
   }
 }
 
-/// Stops a failing request after three attempts, with 250 ms and 1 s between retries.
-///
-/// The timer only requests a repaint. Visibility, cancellation, in-flight work and image reservations are still
-/// checked by the normal rendering path. Waiting for a reservation or canceling a render does not count as a failure.
-class _PdfImageRenderFailure<K> {
+class _PdfImageRenderFailure<K> extends _RetryBudget {
   _PdfImageRenderFailure(this.key);
 
   final K key;
-  int _attempts = 0;
+}
+
+/// Stops a failing request after three attempts, with 250 ms and 1 s between scheduled retries.
+///
+/// The timer only requests a repaint. Visibility, cancellation, in-flight work and image reservations are still
+/// checked by the normal rendering path. Waiting for a reservation or canceling a render does not count as a failure.
+class _RetryBudget {
+  static const maxAttempts = 3;
+  int attempts = 0;
   Timer? _retryTimer;
 
   bool get hasPendingRetry => _retryTimer?.isActive ?? false;
-  bool get canRetry => _attempts < 3 && !hasPendingRetry;
+  bool get exhausted => attempts >= maxAttempts;
+  bool get canRetry => !exhausted && !hasPendingRetry;
 
-  void record(VoidCallback onRetry) {
+  void record(VoidCallback? onRetry) {
     _retryTimer?.cancel();
-    _attempts++;
-    if (_attempts < 3) {
-      _retryTimer = Timer(Duration(milliseconds: _attempts == 1 ? 250 : 1000), onRetry);
+    attempts++;
+    if (!exhausted && onRetry != null) {
+      _retryTimer = Timer(Duration(milliseconds: attempts == 1 ? 250 : 1000), onRetry);
     }
   }
 

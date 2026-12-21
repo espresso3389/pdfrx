@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+part 'measurement_cases.dart';
+
 final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
 /// Preview scale used by every test; at a device pixel ratio of 1, zooms above it use partial images.
@@ -17,6 +19,7 @@ double _fixedPreviewScale(BuildContext context, PdfPage page, PdfViewerControlle
 
 void main() {
   setUp(() => pdfrxInitialize());
+  _measurementCases();
 
   _testWidgets('becomes ready only after the visible preview is rendered and painted', (tester) async {
     final document = _FakeDocument([const Size(600, 800)]);
