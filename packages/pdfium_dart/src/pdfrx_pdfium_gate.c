@@ -300,17 +300,6 @@ static void pdfrx_trampoline_release(PDFRX_FPDF_SYSFONTINFO *pThis) {
   // is managed explicitly by pdfrx_font_trampoline_uninstall().
 }
 
-static void pdfrx_trampoline_enum_fonts(PDFRX_FPDF_SYSFONTINFO *pThis, void *pMapper) {
-  PDFRX_FPDF_SYSFONTINFO *fallback;
-  (void)pThis;
-  pdfrx_gate_lock();
-  fallback = g_fallback_font_info;
-  pdfrx_gate_unlock();
-  if (fallback != NULL && fallback->EnumFonts != NULL) {
-    fallback->EnumFonts(fallback, pMapper);
-  }
-}
-
 static void *pdfrx_trampoline_map_font(PDFRX_FPDF_SYSFONTINFO *pThis,
                                        int weight,
                                        int bItalic,
@@ -340,6 +329,10 @@ static void *pdfrx_trampoline_map_font(PDFRX_FPDF_SYSFONTINFO *pThis,
 
   if (fallback != NULL && fallback->MapFont != NULL) {
     void *inner = fallback->MapFont(fallback, weight, bItalic, charset, pitch_family, face, bExact);
+    return pdfrx_wrap_font_handle(0, inner);
+  }
+  if (fallback != NULL && fallback->GetFont != NULL && face != NULL) {
+    void *inner = fallback->GetFont(fallback, face);
     return pdfrx_wrap_font_handle(0, inner);
   }
   return NULL;
@@ -475,11 +468,12 @@ PDFRX_GATE_EXPORT void *pdfrx_font_trampoline_install(void *dart_font_info, void
   g_dart_font_info = dart_info;
   g_fallback_font_info = fallback;
   memset(&g_font_trampoline, 0, sizeof(g_font_trampoline));
-  // Use version 1 when a fallback with EnumFonts exists so POSIX/macOS/Android
-  // default mappers can populate PDFium's face table for non-worker lookups.
-  g_font_trampoline.version = (fallback != NULL && fallback->EnumFonts != NULL) ? 1 : 2;
+  // Keep version 2 (matching _PdfFontMapper) so PDFium does not call EnumFonts
+  // and pollute its installed-font table with every OS font (which would cause
+  // spurious missing-font reports on macOS when a requested face is absent).
+  g_font_trampoline.version = 2;
   g_font_trampoline.Release = pdfrx_trampoline_release;
-  g_font_trampoline.EnumFonts = pdfrx_trampoline_enum_fonts;
+  g_font_trampoline.EnumFonts = NULL;
   g_font_trampoline.MapFont = pdfrx_trampoline_map_font;
   g_font_trampoline.GetFont = pdfrx_trampoline_get_font;
   g_font_trampoline.GetFontData = pdfrx_trampoline_get_font_data;
