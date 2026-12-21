@@ -175,6 +175,13 @@ class _FontMappingPdfium extends bindings.PDFium {
     delegate.FPDF_SetSystemFontInfo(font_info);
   }
 
+  @override
+  Pointer<bindings.FPDF_SYSFONTINFO> FPDF_GetDefaultSystemFontInfo() => delegate.FPDF_GetDefaultSystemFontInfo();
+
+  @override
+  void FPDF_FreeDefaultSystemFontInfo(Pointer<bindings.FPDF_SYSFONTINFO> font_info) =>
+      delegate.FPDF_FreeDefaultSystemFontInfo(font_info);
+
   int map(String face, {int charset = 1}) => using((arena) {
     final function = info.ref.MapFont
         .asFunction<

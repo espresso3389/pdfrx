@@ -32,6 +32,33 @@ external void _release();
 )
 external int _claimInit();
 
+@Native<Pointer<Void> Function(Pointer<Void>, Pointer<Void>)>(
+  symbol: 'pdfrx_font_trampoline_install',
+  assetId: _gateAssetId,
+)
+external Pointer<Void> _fontTrampolineInstall(
+  Pointer<Void> dartFontInfo,
+  Pointer<Void> fallbackFontInfo,
+);
+
+@Native<Void Function()>(
+  symbol: 'pdfrx_font_trampoline_uninstall',
+  assetId: _gateAssetId,
+)
+external void _fontTrampolineUninstall();
+
+@Native<Void Function()>(
+  symbol: 'pdfrx_font_trampoline_enter_worker',
+  assetId: _gateAssetId,
+)
+external void _fontTrampolineEnterWorker();
+
+@Native<Void Function()>(
+  symbol: 'pdfrx_font_trampoline_leave_worker',
+  assetId: _gateAssetId,
+)
+external void _fontTrampolineLeaveWorker();
+
 /// Process-wide native coordinator for PDFium.
 ///
 /// Each Flutter engine has its own Dart isolates, but this library's statics
@@ -68,4 +95,30 @@ abstract final class PdfiumProcessGate {
 
   /// Caller must hold [acquire]. True for the first claim in this process.
   static bool claimInit() => _claimInit() != 0;
+}
+
+/// Native C trampoline for PDFium's `FPDF_SYSFONTINFO` callbacks.
+///
+/// Routes font callbacks invoked on the active background worker thread to
+/// `pdfrx`'s `NativeCallable.isolateLocal` font mapper, and safely falls back
+/// to PDFium's default C++ `FPDF_SYSFONTINFO` on all other threads/isolates
+/// (such as inside `suspendPdfiumWorkerDuringAction` or
+/// `PdfDocument.useNativeDocumentHandle`).
+abstract final class PdfiumFontTrampoline {
+  /// Installs the native trampoline wrapping [dartFontInfo] with optional
+  /// [fallbackFontInfo] (from `FPDF_GetDefaultSystemFontInfo`), returning the
+  /// `FPDF_SYSFONTINFO*` pointer to pass to `FPDF_SetSystemFontInfo`.
+  static Pointer<Void> install({
+    required Pointer<Void> dartFontInfo,
+    Pointer<Void>? fallbackFontInfo,
+  }) => _fontTrampolineInstall(dartFontInfo, fallbackFontInfo ?? nullptr);
+
+  /// Clears trampoline pointers and drains any deferred Dart font deletions.
+  static void uninstall() => _fontTrampolineUninstall();
+
+  /// Marks the current OS thread as the active background worker thread.
+  static void enterWorker() => _fontTrampolineEnterWorker();
+
+  /// Unmarks the current OS thread as the active background worker thread.
+  static void leaveWorker() => _fontTrampolineLeaveWorker();
 }

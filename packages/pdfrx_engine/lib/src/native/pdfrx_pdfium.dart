@@ -97,6 +97,14 @@ Future<void> _deinit() async {
         ? null
         : () {
             pdfium.FPDF_DestroyLibrary();
+            if (_usingFontTrampoline) {
+              pdfium_bindings.PdfiumFontTrampoline.uninstall();
+              _usingFontTrampoline = false;
+            }
+            if (_defaultSystemFontInfo != null && _defaultSystemFontInfo != nullptr) {
+              pdfium.FPDF_FreeDefaultSystemFontInfo(_defaultSystemFontInfo!);
+              _defaultSystemFontInfo = null;
+            }
             _fontMapper?.dispose();
             _fontMapper = null;
           },
@@ -105,6 +113,8 @@ Future<void> _deinit() async {
 }
 
 _PdfFontMapper? _fontMapper;
+Pointer<pdfium_bindings.FPDF_SYSFONTINFO>? _defaultSystemFontInfo;
+bool _usingFontTrampoline = false;
 
 /// Install the system font info in PDFium.
 Future<void> _installFontMapper() async {
@@ -116,8 +126,23 @@ Future<void> _installFontMapper() async {
     fontMapper.addFontFiles(fontCachePath: params.fontCachePath, fontPaths: params.fontPaths);
     _fontMapper = fontMapper;
 
-    // PDFium keeps this pointer. The mapper instance must remain alive until PDFium is destroyed.
-    pdfium.FPDF_SetSystemFontInfo(fontMapper.sysFontInfo);
+    // PDFium keeps this pointer. Wrap the Dart mapper in the native C trampoline
+    // when available so font lookups from non-worker isolates (e.g. inside
+    // suspendPdfiumWorkerDuringAction or PdfDocument.useNativeDocumentHandle)
+    // fall back to PDFium's default C++ system font info instead of aborting
+    // the Dart VM on an isolate-local callback.
+    if (pdfium_bindings.PdfiumProcessGate.isNativeAvailable) {
+      final fallback = pdfium.FPDF_GetDefaultSystemFontInfo();
+      _defaultSystemFontInfo = fallback;
+      final trampoline = pdfium_bindings.PdfiumFontTrampoline.install(
+        dartFontInfo: fontMapper.sysFontInfo.cast(),
+        fallbackFontInfo: fallback.cast(),
+      );
+      _usingFontTrampoline = true;
+      pdfium.FPDF_SetSystemFontInfo(trampoline.cast());
+    } else {
+      pdfium.FPDF_SetSystemFontInfo(fontMapper.sysFontInfo);
+    }
   }, (fontCachePath: _fontCachePath, fontPaths: _fontPaths));
 }
 
