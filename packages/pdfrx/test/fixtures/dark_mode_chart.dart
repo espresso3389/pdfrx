@@ -61,12 +61,12 @@ Future<void> verifyDarkModeChart(void Function(List<int>, List<int>) expectColor
     expectColors(original, [0x800000, 0x0000ff, 0xffffff, 0, 0xffffff, 0, 1]);
     expectColors(await colors(PdfPageRenderFlags.darkMode), [0xff7f7f, 0x0000ff, 0, 0xffffff, 0, 0xffffff, 1]);
     expectColors(await colors(PdfPageRenderFlags.darkMode | PdfPageRenderFlags.preserveVectorArtwork), [
-      0x800000,
+      0xff7f7f,
       0x0000ff,
       0xffffff,
       0,
       0,
-      0,
+      0xffffff,
       1,
     ]);
     final custom = PdfDarkModeToneCurve((l) => 0.5);
