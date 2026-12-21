@@ -1,3 +1,7 @@
+# 3.8.1
+
+- Require `pdfrx_engine` 0.10.9 or later so system font lookups inside `suspendPdfiumWorkerDuringAction` and `PdfDocument.useNativeDocumentHandle` safely fall back without aborting the Dart VM. [#928](https://github.com/espresso3389/pdfrx/issues/928)
+
 # 3.8.0
 
 ## Added

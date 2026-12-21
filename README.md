@@ -87,7 +87,7 @@ Add [pdfrx](https://pub.dev/packages/pdfrx) to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  pdfrx: ^3.8.0
+  pdfrx: ^3.8.1
 ```
 
 ### For Pure Dart Applications
