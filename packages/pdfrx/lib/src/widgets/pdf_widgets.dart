@@ -295,6 +295,7 @@ class PdfPageView extends StatefulWidget {
     this.pageSizeCallback,
     this.decorationBuilder,
     this.darkMode,
+    this.renderScale = 1.0,
     super.key,
   });
 
@@ -334,6 +335,9 @@ class PdfPageView extends StatefulWidget {
 
   /// Optional dark-mode rendering settings applied when rendering the page.
   final PdfDarkModeSettings? darkMode;
+
+  /// Multiplier applied to the target render resolution (default `1.0`).
+  final double renderScale;
 
   @override
   State<PdfPageView> createState() => _PdfPageViewState();
@@ -432,7 +436,7 @@ class _PdfPageViewState extends State<PdfPageView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final query = MediaQuery.of(context);
-        _updateImage(constraints.biggest * query.devicePixelRatio);
+        _updateImage(constraints.biggest * query.devicePixelRatio * widget.renderScale);
 
         if (_pageSize != null) {
           final decorationBuilder = widget.decorationBuilder ?? _defaultDecorationBuilder;
@@ -447,6 +451,7 @@ class _PdfPageViewState extends State<PdfPageView> {
                     width: _pageSize!.width * scale,
                     height: _pageSize!.height * scale,
                     fit: BoxFit.fill,
+                    filterQuality: FilterQuality.high,
                   )
                 : null,
           );

@@ -1,8 +1,11 @@
+import 'pdf_annotation_editor.dart';
 import 'pdf_document.dart';
 import 'pdf_image.dart';
 import 'pdf_link.dart';
 import 'pdf_page.dart';
 import 'pdf_page_image_object.dart';
+import 'pdf_point.dart';
+import 'pdf_rect.dart';
 import 'pdf_structure.dart';
 import 'pdf_text.dart';
 
@@ -45,9 +48,123 @@ extension PdfPageProxyExtension on PdfPage {
 
 /// PDF page wrapper that renumbers the page number.
 class PdfPageRenumbered
-    implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
+    implements
+        PdfPageProxy,
+        PdfPageSearchTextSource,
+        PdfPageCancelableTextSource,
+        PdfPageStructTreeSource,
+        PdfPageAnnotationEditor {
   PdfPageRenumbered(PdfPage basePage, {required this.pageNumber})
     : basePage = basePage.unwrapUntil((p) => p is! PdfPageRenumbered)!;
+
+  @override
+  Future<int?> addShapeAnnotation({
+    required PdfShapeAnnotationType type,
+    required PdfRect rect,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    int? fillColor,
+    String? note,
+  }) => basePage.addShapeAnnotation(
+    type: type,
+    rect: rect,
+    color: color,
+    strokeWidth: strokeWidth,
+    fillColor: fillColor,
+    note: note,
+  );
+
+  @override
+  Future<int?> addLineAnnotation({
+    required PdfPoint start,
+    required PdfPoint end,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addLineAnnotation(
+    start: start,
+    end: end,
+    color: color,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addInkStrokeAnnotation({
+    required List<PdfPoint> points,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addInkStrokeAnnotation(
+    points: points,
+    color: color,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addPathAnnotation({
+    required List<PdfPoint> points,
+    bool closed = true,
+    int color = 0xFFFF2D20,
+    int? fillColor,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addPathAnnotation(
+    points: points,
+    closed: closed,
+    color: color,
+    fillColor: fillColor,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addTextMarkupAnnotation({
+    required PdfTextMarkupAnnotationType type,
+    required List<PdfRect> rects,
+    int color = 0xFFFF8C00,
+    String? note,
+  }) => basePage.addTextMarkupAnnotation(
+    type: type,
+    rects: rects,
+    color: color,
+    note: note,
+  );
+
+  @override
+  Future<int?> addStickyNoteAnnotation({
+    required PdfRect rect,
+    int color = 0xFFFF8C00,
+    String? note,
+    PdfPoint? cardOffset,
+  }) => basePage.addStickyNoteAnnotation(
+    rect: rect,
+    color: color,
+    note: note,
+    cardOffset: cardOffset,
+  );
+
+  @override
+  Future<int?> addTextBoxAnnotation({
+    required PdfRect rect,
+    required String text,
+    int color = 0xFF1C1C1E,
+    double fontSize = 14.0,
+    double rotationDegrees = 0.0,
+  }) => basePage.addTextBoxAnnotation(
+    rect: rect,
+    text: text,
+    color: color,
+    fontSize: fontSize,
+    rotationDegrees: rotationDegrees,
+  );
+
+  @override
+  Future<List<PdfEditableAnnotation>> loadEditableAnnotations() => basePage.loadEditableAnnotations();
+
+  @override
+  Future<bool> removeAnnotation(int annotIndex) => basePage.removeAnnotation(annotIndex);
 
   @override
   Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) async {
@@ -128,8 +245,122 @@ class PdfPageRenumbered
 
 /// PDF page wrapper that applies an absolute rotation to the base page.
 class PdfPageRotated
-    implements PdfPageProxy, PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
+    implements
+        PdfPageProxy,
+        PdfPageSearchTextSource,
+        PdfPageCancelableTextSource,
+        PdfPageStructTreeSource,
+        PdfPageAnnotationEditor {
   PdfPageRotated(PdfPage basePage, this.rotation) : basePage = basePage.unwrapUntil((p) => p is! PdfPageRotated)!;
+
+  @override
+  Future<int?> addShapeAnnotation({
+    required PdfShapeAnnotationType type,
+    required PdfRect rect,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    int? fillColor,
+    String? note,
+  }) => basePage.addShapeAnnotation(
+    type: type,
+    rect: rect,
+    color: color,
+    strokeWidth: strokeWidth,
+    fillColor: fillColor,
+    note: note,
+  );
+
+  @override
+  Future<int?> addLineAnnotation({
+    required PdfPoint start,
+    required PdfPoint end,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addLineAnnotation(
+    start: start,
+    end: end,
+    color: color,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addInkStrokeAnnotation({
+    required List<PdfPoint> points,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addInkStrokeAnnotation(
+    points: points,
+    color: color,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addPathAnnotation({
+    required List<PdfPoint> points,
+    bool closed = true,
+    int color = 0xFFFF2D20,
+    int? fillColor,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => basePage.addPathAnnotation(
+    points: points,
+    closed: closed,
+    color: color,
+    fillColor: fillColor,
+    strokeWidth: strokeWidth,
+    note: note,
+  );
+
+  @override
+  Future<int?> addTextMarkupAnnotation({
+    required PdfTextMarkupAnnotationType type,
+    required List<PdfRect> rects,
+    int color = 0xFFFF8C00,
+    String? note,
+  }) => basePage.addTextMarkupAnnotation(
+    type: type,
+    rects: rects,
+    color: color,
+    note: note,
+  );
+
+  @override
+  Future<int?> addStickyNoteAnnotation({
+    required PdfRect rect,
+    int color = 0xFFFF8C00,
+    String? note,
+    PdfPoint? cardOffset,
+  }) => basePage.addStickyNoteAnnotation(
+    rect: rect,
+    color: color,
+    note: note,
+    cardOffset: cardOffset,
+  );
+
+  @override
+  Future<int?> addTextBoxAnnotation({
+    required PdfRect rect,
+    required String text,
+    int color = 0xFF1C1C1E,
+    double fontSize = 14.0,
+    double rotationDegrees = 0.0,
+  }) => basePage.addTextBoxAnnotation(
+    rect: rect,
+    text: text,
+    color: color,
+    fontSize: fontSize,
+    rotationDegrees: rotationDegrees,
+  );
+
+  @override
+  Future<List<PdfEditableAnnotation>> loadEditableAnnotations() => basePage.loadEditableAnnotations();
+
+  @override
+  Future<bool> removeAnnotation(int annotIndex) => basePage.removeAnnotation(annotIndex);
 
   @override
   Future<PdfPageStructTree?> loadStructTree({PdfStructDetail detail = PdfStructDetail.textAndRects}) =>

@@ -823,9 +823,17 @@ class _PdfViewerState extends State<PdfViewer>
         _imageCache.cancelPendingRenderings(change.key);
         _magnifierImageCache.cancelPendingRenderings(change.key);
         final status = change.value;
-        final metadataOnly = status is PdfPageStatusModified && !status.isContentChanged;
-        _imageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
-        _magnifierImageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
+        final modified = status is PdfPageStatusModified ? status : null;
+        _imageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceContentDirty: modified?.isContentChanged ?? false,
+        );
+        _magnifierImageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceContentDirty: modified?.isContentChanged ?? false,
+        );
         _canvasLinkPainter.releaseLinksForPage(change.key);
         _textCache?.invalidate(change.key);
         _textSelectionIndexes.invalidate(change.key);
@@ -5850,14 +5858,19 @@ class _PdfPageImageCache {
   }
 
   /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
-  void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page}) {
+  void makeCacheImageForPageDirty(
+    int pageNumber, {
+    PdfPage? page,
+    bool forceContentDirty = false,
+  }) {
     if (page == null) {
       // A changed slot can now contain a different page.
       removeCacheImagesForPage(pageNumber);
       return;
     }
     final geometry = _pageGeometryOf(page);
-    bool stillValid(_PdfImageWithScale image) => image.pageGeometry == geometry;
+    bool stillValid(_PdfImageWithScale image) =>
+        !forceContentDirty && image.pageGeometry == geometry;
 
     final image = pageImages[pageNumber];
     if (image != null && !stillValid(image)) {

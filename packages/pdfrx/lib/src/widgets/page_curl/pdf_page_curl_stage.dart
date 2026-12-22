@@ -3,6 +3,7 @@ import 'package:pdfrx_engine/pdfrx_engine.dart';
 
 import '../pdf_viewer.dart';
 import '../pdf_widgets.dart';
+import 'pdf_book_edge_painter.dart';
 import 'pdf_page_curl_clippers.dart';
 import 'pdf_page_curl_geometry.dart';
 import 'pdf_page_curl_painter.dart';
@@ -20,6 +21,9 @@ class PdfPageCurlStage extends StatelessWidget {
     required this.verticalBias,
     required this.isBottomCurl,
     required this.isDark,
+    this.showBookEdge = false,
+    this.hasPrevious = false,
+    this.hasNext = false,
     this.darkMode,
     this.pageRect,
   });
@@ -33,6 +37,9 @@ class PdfPageCurlStage extends StatelessWidget {
   final double verticalBias;
   final bool isBottomCurl;
   final bool isDark;
+  final bool showBookEdge;
+  final bool hasPrevious;
+  final bool hasNext;
   final PdfDarkModeSettings? darkMode;
   final Rect? pageRect;
 
@@ -91,20 +98,38 @@ class PdfPageCurlStage extends StatelessWidget {
                   child: PdfCurlPageCard(
                     document: document,
                     pageNumber: topPage,
+                    maximumDpi: 120,
                     darkMode: darkMode,
                   ),
                 ),
               ),
             ),
           ),
+          if (showBookEdge)
+            IgnorePointer(
+              child: CustomPaint(
+                painter: PdfBookEdgePainter(
+                  hasPrevious: hasPrevious,
+                  hasNext: hasNext,
+                  isDark: isDark,
+                ),
+              ),
+            ),
         ],
       ),
     );
 
     if (pageRect != null && pageRect!.width > 0 && pageRect!.height > 0) {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final snappedRect = Rect.fromLTRB(
+        (pageRect!.left * dpr).roundToDouble() / dpr,
+        (pageRect!.top * dpr).roundToDouble() / dpr,
+        (pageRect!.right * dpr).roundToDouble() / dpr,
+        (pageRect!.bottom * dpr).roundToDouble() / dpr,
+      );
       return Stack(
         children: [
-          Positioned.fromRect(rect: pageRect!, child: stage),
+          Positioned.fromRect(rect: snappedRect, child: stage),
         ],
       );
     }
@@ -127,11 +152,13 @@ class PdfCurlPageCard extends StatelessWidget {
     super.key,
     required this.document,
     required this.pageNumber,
+    this.maximumDpi = double.infinity,
     this.darkMode,
   });
 
   final PdfDocument document;
   final int pageNumber;
+  final double maximumDpi;
   final PdfDarkModeSettings? darkMode;
 
   @override
@@ -145,8 +172,9 @@ class PdfCurlPageCard extends StatelessWidget {
       child: PdfPageView(
         document: document,
         pageNumber: pageNumber,
-        maximumDpi: 150,
+        maximumDpi: maximumDpi,
         darkMode: darkMode,
+        renderScale: maximumDpi.isFinite ? 1.0 : 2.0,
       ),
     );
   }
