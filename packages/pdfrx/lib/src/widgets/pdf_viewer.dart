@@ -296,16 +296,10 @@ class _PdfViewerState extends State<PdfViewer>
   int? _pageNumber;
   int? _initialPageNumber;
   bool _initialized = false;
-  bool _documentLoadFinishedNotified = false;
+  final _loadState = _DocumentLoadState();
   int _visibilityGeneration = 0;
   int _documentGeneration = 0;
   int _resourceGeneration = 0;
-
-  /// Pending wait of [_notifyDocumentLoadFinished] for the initial page's image.
-  ///
-  /// Completed by [_completeInitialPageImageWaiterIfReady] once the image is in [_imageCache], or by
-  /// [_onDocumentChanged]/[dispose] so the waiting future can observe that it was abandoned.
-  Completer<void>? _initialPageImageWaiter;
   bool _usingScrollPercentageMode = false;
 
   StreamSubscription<PdfDocumentEvent>? _documentSubscription;
@@ -449,14 +443,7 @@ class _PdfViewerState extends State<PdfViewer>
     if (widget.params.isVisible != oldWidget.params.isVisible) {
       _visibilityGeneration++;
       if (!widget.params.isVisible) {
-        _stopSelectionHandleDrag();
-        _setMagnifierVisible(false);
-        _interactionDelegate?.stop();
-        _animController.stop();
-        _interactionEndedTimer?.cancel();
-        _isInteractionGoingOn = false;
-        _settleTimer?.cancel();
-        _settlePending = false;
+        _quiesceInteractions();
         _clearFontManagerAssociation();
         _releaseCachedResources(keepVisible: false, keepSelection: true);
       } else {
@@ -557,8 +544,6 @@ class _PdfViewerState extends State<PdfViewer>
     }
 
     _documentGeneration++;
-    if (_animController.isAnimating) _animController.stop();
-    _retargetNavigation = null;
 
     if (Pdfrx.debugLazyLoading) {
       final listenable = widget.documentRef.resolveListenable();
@@ -568,49 +553,21 @@ class _PdfViewerState extends State<PdfViewer>
         'error=${listenable.error}  -- resetting _initialized/_pageNumber',
       );
     }
-    _layout = null;
-    _pageLayoutIndex = null;
-    _layoutDirty = true;
-    _documentSubscription?.cancel();
-    _documentSubscription = null;
-    _clearFontManagerAssociation();
-    _textSelectionChangedDebounceTimer?.cancel();
-    // Wheel/trackpad physics would otherwise keep ticking against the layout cleared above.
-    _interactionDelegate?.stop();
-    _stopInteraction();
-    _releaseImagesOnDocumentChange(currentDocument);
-    _paintedVisiblePages = null;
-    _canvasLinkPainter.resetAll();
-    _textCacheLease?.dispose();
-    _textCacheLease = null;
-    _textCachePins = null;
-    _textCache = null;
-    _textSemanticsCache.clear();
-    _textSelectionIndexes.clear();
-    _pendingTextLoads.clear();
-    _clearTextSelections(invalidate: false);
-    _pagesBeingMeasured.clear();
-    _clearMeasurementFailures();
     final preserveFontReloadPage =
         currentDocument != null &&
         _pageNumber != null &&
         _documentRefKey == widget.documentRef.key &&
         _document != null &&
         identical((Zone.current[_fontReloadSource] as WeakReference<PdfDocument>?)?.target, _document);
-    _initialPageNumber = preserveFontReloadPage ? _clampInitialPageNumber(currentDocument, _pageNumber!) : null;
-    _pageNumber = null;
-    // Wake any load-finished wait for the previous document; it sees _document change and bails out.
-    _completeInitialPageImageWaiter();
-    _documentLoadFinishedNotified = false;
-    _gotoTargetPageNumber = null;
-    _initialized = false;
-    _txController.removeListener(_onMatrixChanged);
-    _controller?._attach(null);
+    final preservedInitialPageNumber = preserveFontReloadPage
+        ? _clampInitialPageNumber(currentDocument, _pageNumber!)
+        : null;
+    _teardownCurrentDocument(disposing: false, incomingDocument: currentDocument);
+    _initialPageNumber = preservedInitialPageNumber;
 
     final listenable = widget.documentRef.resolveListenable();
     final document = listenable.document;
     if (document == null) {
-      _document = null;
       if (mounted) {
         setState(() {});
       }
@@ -640,6 +597,54 @@ class _PdfViewerState extends State<PdfViewer>
 
     _notifyOnDocumentChanged();
     unawaited(_loadPagesInBackground());
+  }
+
+  /// Tears down all state associated with the currently loaded document.
+  ///
+  /// Shared between [_onDocumentChanged] and [dispose] so per-document subscriptions,
+  /// timers, caches, and interaction state stay in sync across both teardown paths.
+  void _teardownCurrentDocument({required bool disposing, PdfDocument? incomingDocument}) {
+    _layout = null;
+    _pageLayoutIndex = null;
+    _layoutDirty = true;
+    _documentSubscription?.cancel();
+    _documentSubscription = null;
+    _clearFontManagerAssociation();
+    _textSelectionChangedDebounceTimer?.cancel();
+    _textSelectionChangedDebounceTimer = null;
+    // Wheel/trackpad physics and timers would otherwise keep ticking against the cleared layout.
+    _quiesceInteractions();
+    if (disposing) {
+      _imageCache.cancelAllPendingRenderings();
+      _magnifierImageCache.cancelAllPendingRenderings();
+      _imageCache.releaseAllImages();
+      _magnifierImageCache.releaseAllImages();
+    } else {
+      _releaseImagesOnDocumentChange(incomingDocument);
+    }
+    _paintedVisiblePages = null;
+    _canvasLinkPainter.resetAll();
+    _textCacheLease?.dispose();
+    _textCacheLease = null;
+    _textCachePins = null;
+    _textCache = null;
+    _textSemanticsCache.clear();
+    _textSelectionIndexes.clear();
+    _pendingTextLoads.clear();
+    if (disposing) {
+      _selectedTextSnapshot = null;
+      _textCopyInvalidators.clear();
+    } else {
+      _clearTextSelections(invalidate: false);
+    }
+    _loadState.reset();
+    _initialPageNumber = null;
+    _pageNumber = null;
+    _gotoTargetPageNumber = null;
+    _initialized = false;
+    _txController.removeListener(_onMatrixChanged);
+    _controller?._attach(null);
+    _document = null;
   }
 
   /// Releases the outgoing document's images, but keeps them as dirty placeholders, painted until re-rendered, when
@@ -740,36 +745,16 @@ class _PdfViewerState extends State<PdfViewer>
   @override
   void dispose() {
     _imageBudget.removeListener(_onImageBudgetChanged);
-    _localImageBudget.dispose();
-    _textSelectionIndexes.clear();
-    _textCacheLease?.dispose();
-    _selectedTextSnapshot = null;
-    _textCopyInvalidators.clear();
-    _selectionHandleTicker?.dispose();
     SemanticsBinding.instance.removeSemanticsEnabledListener(_onSemanticsEnabledChanged);
+    focusReportForPreventingContextMenuWeb(this, false);
+    widget.documentRef.resolveListenable().removeListener(_onDocumentChanged);
+    _teardownCurrentDocument(disposing: true);
+    _localImageBudget.dispose();
+    _selectionHandleTicker?.dispose();
     _interactionDelegate?.dispose();
     _sizeDelegate?.dispose();
     _zoomStepsDelegate?.dispose();
-    focusReportForPreventingContextMenuWeb(this, false);
-    _documentSubscription?.cancel();
-    _clearFontManagerAssociation();
-    _textSelectionChangedDebounceTimer?.cancel();
-    _interactionEndedTimer?.cancel();
-    _settleTimer?.cancel();
-    _wheelBurstTimer?.cancel();
-    _animationEndTimer?.cancel();
-    _imageCache.cancelAllPendingRenderings();
-    _magnifierImageCache.cancelAllPendingRenderings();
-    _clearMeasurementFailures();
-    _completeInitialPageImageWaiter();
     _animController.dispose();
-    widget.documentRef.resolveListenable().removeListener(_onDocumentChanged);
-    _imageCache.releaseAllImages();
-    _magnifierImageCache.releaseAllImages();
-    _paintedVisiblePages = null;
-    _canvasLinkPainter.resetAll();
-    _txController.removeListener(_onMatrixChanged);
-    _controller?._attach(null);
     _txController.dispose();
     super.dispose();
   }
@@ -864,8 +849,8 @@ class _PdfViewerState extends State<PdfViewer>
   }
 
   Future<void> _notifyDocumentLoadFinished({required bool succeeded}) async {
-    if (_documentLoadFinishedNotified) return;
-    _documentLoadFinishedNotified = true;
+    if (_loadState.loadFinishedNotified) return;
+    _loadState.loadFinishedNotified = true;
     final document = _document;
     final generation = _documentGeneration;
     final documentRefKey = widget.documentRef.key;
@@ -875,7 +860,7 @@ class _PdfViewerState extends State<PdfViewer>
       // image lands because calculateInitialPageNumber runs at the first layout, which can be after a replayed
       // PdfDocumentLoadCompleteEvent gets here. If that page never renders, this keeps waiting indefinitely.
       if (!_isInitialPageImageCached() && !_initialMeasurementFailed) {
-        final waiter = _initialPageImageWaiter ??= Completer<void>();
+        final waiter = _loadState.ensureInitialPageImageWaiter();
         await waiter.future;
       }
       if (!mounted || document != _document) return;
@@ -910,20 +895,13 @@ class _PdfViewerState extends State<PdfViewer>
     final document = _document;
     if (!_waitForPageDimensions || document == null || document.pages.isEmpty) return false;
     final initial = _clampInitialPageNumber(document, _initialPageNumber ?? widget.initialPageNumber);
-    return !document.pages[initial - 1].isLoaded && _measurementFailures[initial]?.exhausted == true;
+    return !document.pages[initial - 1].isLoaded && _loadState.measurementFailures[initial]?.exhausted == true;
   }
 
   /// Wakes [_notifyDocumentLoadFinished] if the initial page's image has just landed in [_imageCache].
   void _completeInitialPageImageWaiterIfReady() {
-    if (_initialPageImageWaiter == null || !_isInitialPageImageCached()) return;
-    _completeInitialPageImageWaiter();
-  }
-
-  /// Releases the pending waiter, if any; the awaiting code re-checks its own exit conditions afterwards.
-  void _completeInitialPageImageWaiter() {
-    final waiter = _initialPageImageWaiter;
-    _initialPageImageWaiter = null;
-    waiter?.complete();
+    if (!_loadState.hasInitialPageImageWaiter || !_isInitialPageImageCached()) return;
+    _loadState.completeInitialPageImageWaiter();
   }
 
   @override
@@ -1439,6 +1417,33 @@ class _PdfViewerState extends State<PdfViewer>
     _isInteractionGoingOn = true;
     _settleTimer?.cancel();
     _settlePending = _paging != null;
+  }
+
+  /// Immediately stops active gestures, scroll/fling animations, selection handle dragging,
+  /// magnifier rendering, and all interaction/settle/wheel/animation timers.
+  ///
+  /// Unlike [_stopInteraction], which schedules a post-gesture debounce timer, this leaves no
+  /// pending interaction timers behind (used on visibility loss, document swap, and dispose).
+  void _quiesceInteractions({bool clearRetarget = true}) {
+    _stopSelectionHandleDrag();
+    _setMagnifierVisible(false);
+    _interactionDelegate?.stop();
+    if (_animController.isAnimating) {
+      _animController.stop();
+    }
+    if (clearRetarget) {
+      _retargetNavigation = null;
+    }
+    _interactionEndedTimer?.cancel();
+    _interactionEndedTimer = null;
+    _isInteractionGoingOn = false;
+    _settleTimer?.cancel();
+    _settleTimer = null;
+    _settlePending = false;
+    _wheelBurstTimer?.cancel();
+    _wheelBurstTimer = null;
+    _animationEndTimer?.cancel();
+    _animationEndTimer = null;
   }
 
   void _stopInteraction() {
@@ -2958,7 +2963,7 @@ class _PdfViewerState extends State<PdfViewer>
           continue;
         // A failure stays visible during the bounded retries, until an image is produced or the request changes.
         case _VisiblePageImageKind.unmeasured:
-          if (!document.pages[index].isLoaded && _measurementFailures.containsKey(pageNumber)) {
+          if (!document.pages[index].isLoaded && _loadState.measurementFailures.containsKey(pageNumber)) {
             failed = true;
             continue;
           }
@@ -2996,29 +3001,9 @@ class _PdfViewerState extends State<PdfViewer>
   Offset? _directionAnchor;
   double? _directionZoom;
 
-  /// Pages whose real dimensions have been requested but not yet applied.
-  final _pagesBeingMeasured = <int>{};
-
-  /// How many times measuring each page has thrown.
-  ///
-  /// A page is given up on only after [_RetryBudget.maxAttempts] failures, rather
-  /// than on the first one. Measurement can fail for reasons that have nothing to
-  /// do with the page -- the document being disposed while the reader navigates
-  /// away, a range request timing out -- and blacklisting on those leaves a page
-  /// permanently blank. The cap still stops a genuinely unreadable page from
-  /// driving a measure/repaint/measure loop out of paint.
-  final _measurementFailures = <int, _RetryBudget>{};
-
   bool get _waitForPageDimensions {
     final behavior = widget.params.behaviorControlParams;
     return behavior.loadPageDimensionsOnDemand && behavior.waitForPageDimensions;
-  }
-
-  void _clearMeasurementFailures() {
-    for (final failure in _measurementFailures.values) {
-      failure.dispose();
-    }
-    _measurementFailures.clear();
   }
 
   /// Replaces the estimated dimensions of [pageNumbers] with real ones.
@@ -3033,8 +3018,8 @@ class _PdfViewerState extends State<PdfViewer>
 
     final toMeasure = <int>[];
     for (final pageNumber in pageNumbers) {
-      if (_measurementFailures[pageNumber]?.canRetry == false) continue;
-      if (_pagesBeingMeasured.add(pageNumber)) toMeasure.add(pageNumber);
+      if (_loadState.measurementFailures[pageNumber]?.canRetry == false) continue;
+      if (_loadState.pagesBeingMeasured.add(pageNumber)) toMeasure.add(pageNumber);
     }
     if (toMeasure.isEmpty) return;
 
@@ -3045,12 +3030,12 @@ class _PdfViewerState extends State<PdfViewer>
     // page behind it, which shows up as a screen of blank pages instead of one.
     Future.microtask(() async {
       if (!mounted || !widget.params.isVisible || generation != _visibilityGeneration || _document != document) {
-        _pagesBeingMeasured.removeAll(toMeasure);
+        _loadState.pagesBeingMeasured.removeAll(toMeasure);
         return;
       }
       final pending = toMeasure.where((n) => !document.pages[n - 1].isLoaded).toList();
       if (pending.isEmpty) {
-        _pagesBeingMeasured.removeAll(toMeasure);
+        _loadState.pagesBeingMeasured.removeAll(toMeasure);
         return;
       }
       if (Pdfrx.debugLazyLoading) {
@@ -3083,17 +3068,17 @@ class _PdfViewerState extends State<PdfViewer>
         // blank for the rest of the session.
         if (mounted && _document == document) {
           for (final n in pending) {
-            final failure = _measurementFailures[n] ??= _RetryBudget();
+            final failure = _loadState.measurementFailures[n] ??= _RetryBudget();
             failure.record(_waitForPageDimensions ? _retryWhenVisible : null);
           }
-          if (_initialMeasurementFailed) _completeInitialPageImageWaiter();
+          if (_initialMeasurementFailed) _loadState.completeInitialPageImageWaiter();
           debugPrint(
             'PdfViewer: failed to measure pages $pending '
-            '(attempt ${_measurementFailures[pending.first]?.attempts} of ${_RetryBudget.maxAttempts}): $e',
+            '(attempt ${_loadState.measurementFailures[pending.first]?.attempts} of ${_RetryBudget.maxAttempts}): $e',
           );
         }
       } finally {
-        _pagesBeingMeasured.removeAll(toMeasure);
+        _loadState.pagesBeingMeasured.removeAll(toMeasure);
         // A failure does not necessarily repaint, so report it here.
         if (mounted && _document == document) _controller?._visibleRenderState.update();
       }
@@ -3630,7 +3615,7 @@ class _PdfViewerState extends State<PdfViewer>
   void _retryFailedRenderings() {
     _imageCache.clearAllRenderFailures();
     _magnifierImageCache.clearAllRenderFailures();
-    _clearMeasurementFailures();
+    _loadState.clearMeasurementFailures();
     _invalidate();
   }
 
@@ -7746,5 +7731,54 @@ class _CanvasLinkPainter {
         canvas.drawRect(rectLink, paint);
       }
     }
+  }
+}
+
+/// Per-document measurement and load-completion tracking for [_PdfViewerState].
+///
+/// Reset as a single unit when the active document changes or the viewer is disposed.
+class _DocumentLoadState {
+  /// Whether [PdfViewerParams.onDocumentLoadFinished] has already been notified for the current document.
+  bool loadFinishedNotified = false;
+
+  /// Pending wait of [_PdfViewerState._notifyDocumentLoadFinished] for the initial page's image.
+  Completer<void>? initialPageImageWaiter;
+
+  /// Pages whose real dimensions have been requested but not yet applied.
+  final pagesBeingMeasured = <int>{};
+
+  /// How many times measuring each page has thrown.
+  ///
+  /// A page is given up on only after [_RetryBudget.maxAttempts] failures, rather
+  /// than on the first one. Measurement can fail for reasons that have nothing to
+  /// do with the page -- the document being disposed while the reader navigates
+  /// away, a range request timing out -- and blacklisting on those leaves a page
+  /// permanently blank. The cap still stops a genuinely unreadable page from
+  /// driving a measure/repaint/measure loop out of paint.
+  final measurementFailures = <int, _RetryBudget>{};
+
+  bool get hasInitialPageImageWaiter => initialPageImageWaiter != null;
+
+  Completer<void> ensureInitialPageImageWaiter() => initialPageImageWaiter ??= Completer<void>();
+
+  /// Releases the pending waiter, if any; the awaiting code re-checks its own exit conditions afterwards.
+  void completeInitialPageImageWaiter() {
+    final waiter = initialPageImageWaiter;
+    initialPageImageWaiter = null;
+    waiter?.complete();
+  }
+
+  void clearMeasurementFailures() {
+    for (final failure in measurementFailures.values) {
+      failure.dispose();
+    }
+    measurementFailures.clear();
+  }
+
+  void reset() {
+    pagesBeingMeasured.clear();
+    clearMeasurementFailures();
+    completeInitialPageImageWaiter();
+    loadFinishedNotified = false;
   }
 }
