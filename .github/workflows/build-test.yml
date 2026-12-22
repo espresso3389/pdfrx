@@ -88,14 +88,11 @@ jobs:
         working-directory: packages/pdfrx/example/viewer
         run: flutter build apk --debug --verbose
 
-  # iOS build
+  # iOS build (SwiftPM; CocoaPods support is deprecated and no longer tested in CI)
   ios:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_ios }}
     runs-on: macos-latest
-    strategy:
-      matrix:
-        package_manager: [cocoapods, swiftpm]
-    name: ios-${{ matrix.package_manager }}
+    name: ios-swiftpm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -104,44 +101,34 @@ jobs:
           git clone https://github.com/flutter/flutter.git --depth 1 --branch "$FLUTTER_VERSION" ~/flutter
           echo "$HOME/flutter/bin" >> $GITHUB_PATH
           ~/flutter/bin/flutter config --no-enable-android --no-enable-macos-desktop
+          ~/flutter/bin/flutter config --enable-swift-package-manager
           ~/flutter/bin/flutter doctor -v
-
-      - name: Configure package manager
-        run: |
-          if [ "${{ matrix.package_manager }}" = "swiftpm" ]; then
-            ~/flutter/bin/flutter config --enable-swift-package-manager
-          else
-            ~/flutter/bin/flutter config --no-enable-swift-package-manager
-          fi
 
       - name: Install dependencies
         working-directory: packages/pdfrx/example/viewer
         run: flutter pub get
 
-      - name: Build iOS (no signing) - ${{ matrix.package_manager }}
+      - name: Build iOS (no signing) - swiftpm
         working-directory: packages/pdfrx/example/viewer
         run: flutter build ios --debug --no-codesign --verbose
 
-      - name: Verify iOS PDFium binary uses ARMv8.0-A compatible instructions - ${{ matrix.package_manager }}
+      - name: Verify iOS PDFium binary uses ARMv8.0-A compatible instructions - swiftpm
         working-directory: packages/pdfium_flutter
         run: >-
           dart run tool/verify_ios_arm64_isa.dart
           ../pdfrx/example/viewer/build/ios/iphoneos/Runner.app/Frameworks/PDFium.framework/PDFium
 
-      - name: Test pdfium_flutter - ${{ matrix.package_manager }}
+      - name: Test pdfium_flutter - swiftpm
         working-directory: packages/pdfium_flutter
         env:
           PDFIUM_IOS_ARM64_BINARY: ../pdfrx/example/viewer/build/ios/iphoneos/Runner.app/Frameworks/PDFium.framework/PDFium
         run: flutter test
 
-  # macOS build
+  # macOS build (SwiftPM; CocoaPods support is deprecated and no longer tested in CI)
   macos:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
     runs-on: macos-latest
-    strategy:
-      matrix:
-        package_manager: [cocoapods, swiftpm]
-    name: macos-${{ matrix.package_manager }}
+    name: macos-swiftpm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -150,35 +137,27 @@ jobs:
           git clone https://github.com/flutter/flutter.git --depth 1 --branch "$FLUTTER_VERSION" ~/flutter
           echo "$HOME/flutter/bin" >> $GITHUB_PATH
           ~/flutter/bin/flutter config --no-enable-android --no-enable-ios
+          ~/flutter/bin/flutter config --enable-swift-package-manager
           ~/flutter/bin/flutter doctor -v
-
-      - name: Configure package manager
-        run: |
-          if [ "${{ matrix.package_manager }}" = "swiftpm" ]; then
-            ~/flutter/bin/flutter config --enable-swift-package-manager
-          else
-            ~/flutter/bin/flutter config --no-enable-swift-package-manager
-          fi
 
       - name: Install dependencies
         working-directory: packages/pdfrx/example/viewer
         run: flutter pub get
 
-      - name: Build macOS - ${{ matrix.package_manager }}
+      - name: Build macOS - swiftpm
         working-directory: packages/pdfrx/example/viewer
         run: flutter build macos --debug --verbose
 
-      - name: Prepare PDFium native asset for macOS Flutter tests - ${{ matrix.package_manager }}
+      - name: Prepare PDFium native asset for macOS Flutter tests - swiftpm
         working-directory: packages/pdfium_dart
         run: dart test test/pdfium_test.dart test/native_assets_manifest_test.dart
 
       - name: Test complete engine regressions on macOS
-        if: matrix.package_manager == 'swiftpm'
         timeout-minutes: 10
         working-directory: packages/pdfrx_engine
         run: dart test
 
-      - name: Test pdfrx on macOS - ${{ matrix.package_manager }}
+      - name: Test pdfrx on macOS - swiftpm
         working-directory: packages/pdfrx
         run: >-
           flutter test
@@ -193,7 +172,6 @@ jobs:
         run: dart test test/process_gate_smoke.dart test/pdf_page_text_cache_test.dart
 
       - name: Test native worker scheduling
-        if: matrix.package_manager == 'swiftpm'
         timeout-minutes: 5
         working-directory: packages/pdfrx_engine
         run: >-

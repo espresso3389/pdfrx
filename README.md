@@ -66,7 +66,7 @@ Flutter FFI plugin for [PDFium](https://pdfium.googlesource.com/pdfium/) integra
 - Supports Android, iOS, Windows, macOS, and Linux
 - Provides the platform packaging needed to deploy PDFium in Flutter apps
 - Uses Dart native assets for Android, Linux, and Windows
-- Uses the iOS/macOS PDFium XCFramework through CocoaPods or Swift Package Manager
+- Uses the iOS/macOS PDFium XCFramework through Swift Package Manager (CocoaPods support is deprecated)
 - Includes low-level PDFium FFI bindings
 
 [View repo](packages/pdfium_flutter/) | [API reference](https://pub.dev/documentation/pdfium_flutter/latest/)

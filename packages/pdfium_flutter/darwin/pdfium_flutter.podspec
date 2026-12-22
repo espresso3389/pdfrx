@@ -1,3 +1,6 @@
+# DEPRECATED: CocoaPods support is deprecated in favor of Swift Package Manager (Package.swift)
+# and is planned for removal in a future major release.
+#
 # PDFium xcframework configuration
 # https://github.com/espresso3389/pdfium-xcframework/releases
 PDFIUM_URL = "https://github.com/espresso3389/pdfium-xcframework/releases/download/v158.0.8125.0-20261029-150241/PDFium-chromium-8125-20261029-150241.xcframework.zip"
