@@ -41,6 +41,62 @@ void selectionDragTests({bool useFlutterInitialization = false}) {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('mouse press held past kLongPressTimeout still drags to select text (#937)', (tester) async {
+    final (controller, document, texts) = await _setup(tester, handles: null);
+    await controller.textSelectionDelegate.clearTextSelection();
+    await tester.pump();
+
+    Offset charCenter(int index) => controller.documentToGlobal(
+      texts.first.charRects[index]
+          .toRectInDocument(page: document.pages.first, pageRect: controller.layout.pageLayouts.first)
+          .center,
+    )!;
+
+    final from = charCenter(1); // 'a' in 'Page'
+    final to = charCenter(10); // 'e' in 'line'
+    final gesture = await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+    expect(controller.textSelectionDelegate.textSelectionPointRange, isNull);
+    for (var i = 1; i <= 5; i++) {
+      await gesture.moveTo(Offset.lerp(from, to, i / 5)!);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pump(kDoubleTapTimeout);
+
+    final range = controller.textSelectionDelegate.textSelectionPointRange;
+    expect(range, isNotNull);
+    expect(range!.start.index, 1);
+    expect(range.end.index, 10);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('touch long-press still selects the word under the press (#937)', (tester) async {
+    final (controller, document, texts) = await _setup(tester, handles: null);
+    await controller.textSelectionDelegate.clearTextSelection();
+    await tester.pump();
+
+    final point = controller.documentToGlobal(
+      texts.first.charRects[1]
+          .toRectInDocument(page: document.pages.first, pageRect: controller.layout.pageLayouts.first)
+          .center,
+    )!;
+    final gesture = await tester.startGesture(point, kind: PointerDeviceKind.touch);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+    await gesture.up();
+    await tester.pump(kDoubleTapTimeout);
+
+    final range = controller.textSelectionDelegate.textSelectionPointRange;
+    expect(range, isNotNull);
+    expect(range!.start.index, 0);
+    expect(range.end.index, 3);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
   testWidgets('handle snaps across a page gap and tracks controller scrolling once', (tester) async {
     final (controller, document, texts) = await _setup(tester);
     final handle = _handle(tester);

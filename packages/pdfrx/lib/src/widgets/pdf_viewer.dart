@@ -1078,49 +1078,59 @@ class _PdfViewerState extends State<PdfViewer>
                               onTapUp: (d) => _handleGeneralTap(d.globalPosition, PdfViewerGeneralTapType.tap),
                               onDoubleTapDown: (d) =>
                                   _handleGeneralTap(d.globalPosition, PdfViewerGeneralTapType.doubleTap),
-                              onLongPressStart: (d) =>
-                                  _handleGeneralTap(d.globalPosition, PdfViewerGeneralTapType.longPress),
                               onSecondaryTapUp: (d) =>
                                   _handleGeneralTap(d.globalPosition, PdfViewerGeneralTapType.secondaryTap),
-                              child: !isTextSelectionEnabled
-                                  // show PDF pages without text selection
-                                  ? CustomPaint(
-                                      foregroundPainter: _CustomPainter.fromFunctions(_paintPages),
-                                      size: _layout!.documentSize,
-                                    )
-                                  // show PDF pages with text selection
-                                  : MouseRegion(
-                                      cursor: SystemMouseCursors.text,
-                                      hitTestBehavior: HitTestBehavior.deferToChild,
-                                      child: GestureDetector(
-                                        // Use DragStartBehavior.down so onPanStart reports the
-                                        // original pointer-down position instead of the post-slop
-                                        // position. With the default DragStartBehavior.start, free
-                                        // text-drag selection begins ~kTouchSlop (18px) after the
-                                        // touch-down, skipping the first 1-2 characters on touch
-                                        // devices (notably iPad/tablets).
-                                        dragStartBehavior: DragStartBehavior.down,
-                                        onPanStart: enableSelectionHandles ? null : _onTextPanStart,
-                                        onPanUpdate: enableSelectionHandles ? null : _onTextPanUpdate,
-                                        onPanEnd: enableSelectionHandles ? null : _onTextPanEnd,
-                                        supportedDevices: {
-                                          // PointerDeviceKind.trackpad is intentionally not included here
-                                          PointerDeviceKind.mouse,
-                                          PointerDeviceKind.stylus,
-                                          // Reserve touch for panning from the first pointer down in automatic mode.
-                                          if (widget.params.textSelectionParams?.enableSelectionHandles == false)
-                                            PointerDeviceKind.touch,
-                                          PointerDeviceKind.invertedStylus,
-                                        },
-                                        child: CustomPaint(
-                                          painter: _CustomPainter.fromFunctions(
-                                            _paintPages,
-                                            hitTestFunction: _hitTestForTextSelection,
+                              // Limit long-press to touch/stylus (matching Flutter's SelectableRegion) so holding
+                              // the mouse button before dragging still starts a mouse text-selection drag (#937).
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                supportedDevices: const {
+                                  PointerDeviceKind.touch,
+                                  PointerDeviceKind.stylus,
+                                  PointerDeviceKind.invertedStylus,
+                                },
+                                onLongPressStart: (d) =>
+                                    _handleGeneralTap(d.globalPosition, PdfViewerGeneralTapType.longPress),
+                                child: !isTextSelectionEnabled
+                                    // show PDF pages without text selection
+                                    ? CustomPaint(
+                                        foregroundPainter: _CustomPainter.fromFunctions(_paintPages),
+                                        size: _layout!.documentSize,
+                                      )
+                                    // show PDF pages with text selection
+                                    : MouseRegion(
+                                        cursor: SystemMouseCursors.text,
+                                        hitTestBehavior: HitTestBehavior.deferToChild,
+                                        child: GestureDetector(
+                                          // Use DragStartBehavior.down so onPanStart reports the
+                                          // original pointer-down position instead of the post-slop
+                                          // position. With the default DragStartBehavior.start, free
+                                          // text-drag selection begins ~kTouchSlop (18px) after the
+                                          // touch-down, skipping the first 1-2 characters on touch
+                                          // devices (notably iPad/tablets).
+                                          dragStartBehavior: DragStartBehavior.down,
+                                          onPanStart: enableSelectionHandles ? null : _onTextPanStart,
+                                          onPanUpdate: enableSelectionHandles ? null : _onTextPanUpdate,
+                                          onPanEnd: enableSelectionHandles ? null : _onTextPanEnd,
+                                          supportedDevices: {
+                                            // PointerDeviceKind.trackpad is intentionally not included here
+                                            PointerDeviceKind.mouse,
+                                            PointerDeviceKind.stylus,
+                                            // Reserve touch for panning from the first pointer down in automatic mode.
+                                            if (widget.params.textSelectionParams?.enableSelectionHandles == false)
+                                              PointerDeviceKind.touch,
+                                            PointerDeviceKind.invertedStylus,
+                                          },
+                                          child: CustomPaint(
+                                            painter: _CustomPainter.fromFunctions(
+                                              _paintPages,
+                                              hitTestFunction: _hitTestForTextSelection,
+                                            ),
+                                            size: _layout!.documentSize,
                                           ),
-                                          size: _layout!.documentSize,
                                         ),
                                       ),
-                                    ),
+                              ),
                             ),
                           ),
                         ),
