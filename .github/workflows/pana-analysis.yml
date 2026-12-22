@@ -57,6 +57,10 @@ jobs:
       - name: Pub get (workspace)
         run: flutter pub get
 
+      - name: Check formatting (${{ matrix.package_name }})
+        working-directory: ${{ matrix.package_path }}
+        run: dart format --output=none --set-exit-if-changed .
+
       - name: Reject engine analysis diagnostics
         if: matrix.package_name == 'pdfrx_engine'
         working-directory: packages/pdfrx_engine

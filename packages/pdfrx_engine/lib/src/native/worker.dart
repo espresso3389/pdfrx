@@ -4,7 +4,7 @@ import 'dart:developer' as developer;
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
-import 'package:pdfium_dart/pdfium_dart.dart' show PdfiumProcessGate;
+import 'package:pdfium_dart/pdfium_dart.dart' show PdfiumFontTrampoline, PdfiumProcessGate;
 import 'package:synchronized/extension.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -419,6 +419,9 @@ class _ComputeParams {
   }
 }
 
+// Cached per worker isolate so each task avoids probing native asset resolution.
+final bool _hasNativeFontTrampoline = PdfiumProcessGate.isNativeAvailable;
+
 class _ExecuteParams<M, R> extends _ComputeParams {
   _ExecuteParams(super.sendPort, this.callback, this.message, super.priority);
   final PdfrxComputeCallback<M, R> callback;
@@ -431,6 +434,7 @@ class _ExecuteParams<M, R> extends _ComputeParams {
   @override
   bool execute() {
     var locked = false;
+    var enteredFontScope = false;
     try {
       // Hold the process lock only around the synchronous invocation. A blocking
       // native mutex across `await` would deadlock this isolate if another
@@ -441,8 +445,16 @@ class _ExecuteParams<M, R> extends _ComputeParams {
         PdfiumProcessGate.acquire();
         locked = true;
       }
+      if (_hasNativeFontTrampoline) {
+        PdfiumFontTrampoline.enterWorker();
+        enteredFontScope = true;
+      }
       final result = callback(message);
       if (result is Future<R>) {
+        if (enteredFontScope) {
+          PdfiumFontTrampoline.leaveWorker();
+          enteredFontScope = false;
+        }
         if (locked) PdfiumProcessGate.release();
         locked = false;
         result.then(
@@ -456,6 +468,7 @@ class _ExecuteParams<M, R> extends _ComputeParams {
     } catch (error, stackTrace) {
       sendPort.send(_ComputeError(error.toString(), stackTrace.toString()));
     } finally {
+      if (enteredFontScope) PdfiumFontTrampoline.leaveWorker();
       if (locked) PdfiumProcessGate.release();
     }
     return true;
@@ -502,6 +515,7 @@ class _TaskExecuteParams<M, R> extends _ComputeParams {
   @override
   bool execute() {
     var locked = false;
+    var enteredFontScope = false;
     var disposed = false;
     final task = _task;
     try {
@@ -509,6 +523,10 @@ class _TaskExecuteParams<M, R> extends _ComputeParams {
       if (Pdfrx.useProcessWidePdfiumGate) {
         PdfiumProcessGate.acquire();
         locked = true;
+      }
+      if (_hasNativeFontTrampoline) {
+        PdfiumFontTrampoline.enterWorker();
+        enteredFontScope = true;
       }
       if (_schedulingError != null) Error.throwWithStackTrace(_schedulingError!, _schedulingStack!);
       if (!task.run()) return false;
@@ -525,6 +543,7 @@ class _TaskExecuteParams<M, R> extends _ComputeParams {
       }
       sendPort.send(_ComputeError(error.toString(), stackTrace.toString()));
     } finally {
+      if (enteredFontScope) PdfiumFontTrampoline.leaveWorker();
       if (locked) PdfiumProcessGate.release();
     }
     return true;
@@ -571,16 +590,22 @@ class _StopRequest extends _ComputeParams {
     Object? error;
     StackTrace? stackTrace;
     var locked = false;
+    var enteredFontScope = false;
     try {
       if (Pdfrx.useProcessWidePdfiumGate) {
         PdfiumProcessGate.acquire();
         locked = true;
+      }
+      if (_hasNativeFontTrampoline) {
+        PdfiumFontTrampoline.enterWorker();
+        enteredFontScope = true;
       }
       beforeStop?.call();
     } catch (e, stack) {
       error = e;
       stackTrace = stack;
     } finally {
+      if (enteredFontScope) PdfiumFontTrampoline.leaveWorker();
       if (locked) PdfiumProcessGate.release();
     }
     // The caller can kill this isolate as soon as it receives the reply.

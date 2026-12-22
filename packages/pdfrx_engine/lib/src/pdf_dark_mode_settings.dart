@@ -14,7 +14,8 @@ final class PdfDarkModeSettings {
   /// Defaults to [PdfDarkModeToneCurve.invertedLightness] outside a scoped tone curve.
   final PdfDarkModeToneCurve? toneCurve;
 
-  /// Keep the original fill and stroke colors of vector paths in image-preserving PDFium renders.
+  /// Preserve vector drawings grouped in PDF Form XObjects, including their
+  /// text labels, in PDFium renders. Page-level text and paths are still recolored.
   final bool preserveVectorArtwork;
 
   /// Flags for rendering a page with these content preferences.

@@ -99,6 +99,14 @@ Future<void> _deinit() async {
         ? null
         : () {
             pdfium.FPDF_DestroyLibrary();
+            if (_usingFontTrampoline) {
+              pdfium_bindings.PdfiumFontTrampoline.uninstall();
+              _usingFontTrampoline = false;
+            }
+            if (_defaultSystemFontInfo != null && _defaultSystemFontInfo != nullptr) {
+              pdfium.FPDF_FreeDefaultSystemFontInfo(_defaultSystemFontInfo!);
+              _defaultSystemFontInfo = null;
+            }
             _fontMapper?.dispose();
             _fontMapper = null;
           },
@@ -107,6 +115,8 @@ Future<void> _deinit() async {
 }
 
 _PdfFontMapper? _fontMapper;
+Pointer<pdfium_bindings.FPDF_SYSFONTINFO>? _defaultSystemFontInfo;
+bool _usingFontTrampoline = false;
 
 /// Install the system font info in PDFium.
 Future<void> _installFontMapper() async {
@@ -118,8 +128,23 @@ Future<void> _installFontMapper() async {
     fontMapper.addFontFiles(fontCachePath: params.fontCachePath, fontPaths: params.fontPaths);
     _fontMapper = fontMapper;
 
-    // PDFium keeps this pointer. The mapper instance must remain alive until PDFium is destroyed.
-    pdfium.FPDF_SetSystemFontInfo(fontMapper.sysFontInfo);
+    // PDFium keeps this pointer. Wrap the Dart mapper in the native C trampoline
+    // when available so font lookups from non-worker isolates (e.g. inside
+    // suspendPdfiumWorkerDuringAction or PdfDocument.useNativeDocumentHandle)
+    // fall back to PDFium's default C++ system font info instead of aborting
+    // the Dart VM on an isolate-local callback.
+    if (pdfium_bindings.PdfiumProcessGate.isNativeAvailable) {
+      final fallback = pdfium.FPDF_GetDefaultSystemFontInfo();
+      _defaultSystemFontInfo = fallback;
+      final trampoline = pdfium_bindings.PdfiumFontTrampoline.install(
+        dartFontInfo: fontMapper.sysFontInfo.cast(),
+        fallbackFontInfo: fallback.cast(),
+      );
+      _usingFontTrampoline = true;
+      pdfium.FPDF_SetSystemFontInfo(trampoline.cast());
+    } else {
+      pdfium.FPDF_SetSystemFontInfo(fontMapper.sysFontInfo);
+    }
   }, (fontCachePath: _fontCachePath, fontPaths: _fontPaths));
 }
 
@@ -3945,11 +3970,13 @@ class _PdfiumRenderTask extends BackgroundWorkerTask<_WithMissingFonts<int>> {
       if (object == nullptr || !visited.add(object.address)) continue;
       final type = pdfium.FPDFPageObj_GetType(object);
       if (type == pdfium_bindings.FPDF_PAGEOBJ_FORM) {
+        // A Form XObject is a grouped drawing. With vector artwork preservation
+        // enabled, keep the group intact, including its vector labels.
+        if (params.preserveVectorArtwork) continue;
         for (var i = 0, n = pdfium.FPDFFormObj_CountObjects(object); i < n; i++) {
           objects.add(pdfium.FPDFFormObj_GetObject(object, i));
         }
       } else if (type == pdfium_bindings.FPDF_PAGEOBJ_PATH || type == pdfium_bindings.FPDF_PAGEOBJ_TEXT) {
-        if (params.preserveVectorArtwork && type == pdfium_bindings.FPDF_PAGEOBJ_PATH) continue;
         for (final stroke in [false, true]) {
           final read = stroke ? pdfium.FPDFPageObj_GetStrokeColor : pdfium.FPDFPageObj_GetFillColor;
           if (read(object, rgba, rgba + 1, rgba + 2, rgba + 3) == 0) continue;

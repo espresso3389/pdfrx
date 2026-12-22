@@ -1,3 +1,20 @@
+# 3.8.1
+
+- Require `pdfrx_engine` 0.10.9 or later so system font lookups inside `suspendPdfiumWorkerDuringAction` and `PdfDocument.useNativeDocumentHandle` safely fall back without aborting the Dart VM. [#928](https://github.com/espresso3389/pdfrx/issues/928)
+
+# 3.8.0
+
+## Added
+
+- Add opt-in `PdfViewerBehaviorControlParams.waitForPageDimensions` to keep unmeasured pages blank instead of drawing them at an estimated size when `loadPageDimensionsOnDemand` is enabled. [#929](https://github.com/espresso3389/pdfrx/pull/929)
+- Add `PdfPageView.darkMode` so standalone page views and thumbnails can render with `PdfDarkModeSettings`.
+- Revamp the example viewer app (`example/viewer`) into a showcase with dark mode controls, page organization/editing, PDF/JPEG import, PDF saving, and document/structure inspection.
+
+## Fixed
+
+- With `PdfDarkModeSettings(preserveVectorArtwork: true)`, preserve grouped PDF Form XObjects (including text labels inside vector diagrams) while continuing to recolor page-level text and paths on native and Web PDFium. [#927](https://github.com/espresso3389/pdfrx/pull/927)
+- Keep the gesture reference focal point anchored in `InteractiveViewer` when the view is re-anchored mid-pan or mid-pinch during progressive relayout. [#930](https://github.com/espresso3389/pdfrx/pull/930)
+
 # 3.7.1
 
 - Fall back to a plain `GET` request on Web when `preferRangeAccess` is enabled and the CORS `HEAD` size probe fails, so PDFs served from origins without `HEAD` or `Content-Range` CORS support still load. [#931](https://github.com/espresso3389/pdfrx/issues/931)

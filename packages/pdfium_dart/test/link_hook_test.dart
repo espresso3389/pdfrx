@@ -34,19 +34,22 @@ void main() {
       expect(_assetIds(output), isNot(contains(_pdfiumAssetId)));
     });
 
-    test('keeps the process-wide PDFium gate asset for iOS Flutter apps', () async {
-      final input = _linkInput(
-        targetOS: OS.iOS,
-        pdfiumProvidedByFlutter: true,
-        extraAssets: [_gateAsset()],
-      );
-      final output = LinkOutputBuilder();
+    test(
+      'keeps the process-wide PDFium gate asset for iOS Flutter apps',
+      () async {
+        final input = _linkInput(
+          targetOS: OS.iOS,
+          pdfiumProvidedByFlutter: true,
+          extraAssets: [_gateAsset()],
+        );
+        final output = LinkOutputBuilder();
 
-      await link_hook.linkPdfiumAssets(input, output);
+        await link_hook.linkPdfiumAssets(input, output);
 
-      expect(_assetIds(output), contains(_gateAssetId));
-      expect(_assetIds(output), isNot(contains(_pdfiumAssetId)));
-    });
+        expect(_assetIds(output), contains(_gateAssetId));
+        expect(_assetIds(output), isNot(contains(_pdfiumAssetId)));
+      },
+    );
   });
 }
 
@@ -81,9 +84,14 @@ LinkInput _linkInput({
       targetOS: targetOS,
       linkModePreference: LinkModePreference.dynamic,
       iOS: targetOS == OS.iOS
-          ? IOSCodeConfig(targetSdk: IOSSdk.iPhoneOS, deploymentVersion: AppleVersion(17))
+          ? IOSCodeConfig(
+              targetSdk: IOSSdk.iPhoneOS,
+              deploymentVersion: AppleVersion(17),
+            )
           : null,
-      macOS: targetOS == OS.macOS ? MacOSCodeConfig(deploymentVersion: AppleVersion(13)) : null,
+      macOS: targetOS == OS.macOS
+          ? MacOSCodeConfig(deploymentVersion: AppleVersion(13))
+          : null,
     ),
   );
   return builder.build();
