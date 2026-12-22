@@ -13,7 +13,7 @@ class _PdfPageImageCache {
   final pageImagePartialRenderingRequests = <int, _PdfPartialImageRenderingRequest>{};
 
   /// Failed preview requests and their bounded retries, by page number; see
-  /// [_PdfViewerState._evaluateVisibleRenderState].
+  /// [_PdfViewerRendering._evaluateVisibleRenderState].
   final previewRenderFailures = <int, _PdfImageRenderFailure<double>>{};
 
   /// Failed partial requests and their bounded retries, by page number.
@@ -273,7 +273,7 @@ enum _VisiblePageImageKind {
   partial,
 }
 
-/// What [_PdfViewerState._paintPagesCustom] painted for a page intersecting the viewport.
+/// What [_PdfViewerRendering._paintPagesCustom] painted for a page intersecting the viewport.
 class _PaintedVisiblePage {
   _PaintedVisiblePage({
     required this.rect,
@@ -300,10 +300,10 @@ class _PaintedVisiblePage {
   final Rect partialRect;
 }
 
-/// The partial image [_PdfViewerState._requestRealSizePartialImage] wants for a page, and whether the cached one is it.
+/// The partial image [_PdfViewerRendering._requestRealSizePartialImage] wants for a page, and whether the cached one is it.
 typedef _PartialImageRequestStatus = ({Rect rect, double scale, bool isCurrent});
 
-/// What the latest paint of the main page cache drew; see [_PdfViewerState._evaluateVisibleRenderState].
+/// What the latest paint of the main page cache drew; see [_PdfViewerRendering._evaluateVisibleRenderState].
 class _PaintedVisiblePages {
   _PaintedVisiblePages(this.documentGeneration, this.targetRect, this.pages);
   final int documentGeneration;
