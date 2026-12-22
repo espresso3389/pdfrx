@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 
-import '../pdf_viewer.dart';
 import '../pdf_widgets.dart';
 import 'pdf_book_edge_painter.dart';
 import 'pdf_page_curl_clippers.dart';

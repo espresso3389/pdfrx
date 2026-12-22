@@ -2815,7 +2815,7 @@ class _PdfPagePdfium extends PdfPage
 
         final path = pdfium.FPDFPageObj_CreateNewPath(params.xs[0], params.ys[0]);
         if (path == nullptr) return null;
-        for (int i = 1; i < params.xs.length; i++) {
+        for (var i = 1; i < params.xs.length; i++) {
           pdfium.FPDFPath_LineTo(path, params.xs[i], params.ys[i]);
         }
         pdfium.FPDFPath_SetDrawMode(
@@ -2903,7 +2903,7 @@ class _PdfPagePdfium extends PdfPage
 
         final path = pdfium.FPDFPageObj_CreateNewPath(params.xs[0], params.ys[0]);
         if (path == nullptr) return null;
-        for (int i = 1; i < params.xs.length; i++) {
+        for (var i = 1; i < params.xs.length; i++) {
           pdfium.FPDFPath_LineTo(path, params.xs[i], params.ys[i]);
         }
         if (params.closed) pdfium.FPDFPath_Close(path);
@@ -3394,7 +3394,7 @@ class _PdfPagePdfium extends PdfPage
         final bw = arena<Float>();
         final result = <PdfEditableAnnotation>[];
 
-        for (int i = 0; i < count; i++) {
+        for (var i = 0; i < count; i++) {
           final annot = pdfium.FPDFPage_GetAnnot(page, i);
           if (annot == nullptr) continue;
           try {
@@ -3437,7 +3437,7 @@ class _PdfPagePdfium extends PdfPage
               rectPtr.ref.right - params.bbLeft,
               rectPtr.ref.bottom - params.bbBottom,
             );
-            int color = 0xFFFF2D20;
+            var color = 0xFFFF2D20;
             final gotAnnotColor = pdfium.FPDFAnnot_GetColor(
                   annot,
                   pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color,
@@ -3506,7 +3506,7 @@ class _PdfPagePdfium extends PdfPage
                   ((g.value & 0xFF) << 8) |
                   (b.value & 0xFF);
             }
-            double strokeWidth = 2.0;
+            var strokeWidth = 2.0;
             if (sub == pdfium_bindings.FPDF_ANNOT_STAMP &&
                 pdfium.FPDFAnnot_GetObjectCount(annot) > 0) {
               final obj = pdfium.FPDFAnnot_GetObject(annot, 0);
@@ -3528,7 +3528,7 @@ class _PdfPagePdfium extends PdfPage
                   final segCount = pdfium.FPDFPath_CountSegments(obj);
                   final px = arena<Float>();
                   final py = arena<Float>();
-                  for (int k = 0; k < segCount; k++) {
+                  for (var k = 0; k < segCount; k++) {
                     final seg = pdfium.FPDFPath_GetPathSegment(obj, k);
                     if (seg != nullptr &&
                         pdfium.FPDFPathSegment_GetPoint(seg, px, py) != 0) {
@@ -3543,7 +3543,7 @@ class _PdfPagePdfium extends PdfPage
                 if (ptCount > 0) {
                   final ptsPtr = arena<pdfium_bindings.FS_POINTF>(ptCount);
                   pdfium.FPDFAnnot_GetInkListPath(annot, 0, ptsPtr, ptCount);
-                  for (int k = 0; k < ptCount; k++) {
+                  for (var k = 0; k < ptCount; k++) {
                     inkPts.add(PdfPoint(ptsPtr[k].x - params.bbLeft, ptsPtr[k].y - params.bbBottom));
                   }
                 }
@@ -3557,7 +3557,7 @@ class _PdfPagePdfium extends PdfPage
                 pdfium.FPDFAnnot_HasAttachmentPoints(annot) != 0) {
               final qCount = pdfium.FPDFAnnot_CountAttachmentPoints(annot);
               final quadPtr = arena<pdfium_bindings.FS_QUADPOINTSF>();
-              for (int q = 0; q < qCount; q++) {
+              for (var q = 0; q < qCount; q++) {
                 if (pdfium.FPDFAnnot_GetAttachmentPoints(annot, q, quadPtr) !=
                     0) {
                   final qr = quadPtr.ref;
@@ -3601,14 +3601,14 @@ class _PdfPagePdfium extends PdfPage
                 if (parsedColor != null) color = parsedColor;
               }
             }
-            double fontSize = 14.0;
-            double rotationDegrees = 0.0;
+            var fontSize = 14.0;
+            var rotationDegrees = 0.0;
             var finalRect = pdfRect;
             if (editableSub == PdfEditableAnnotSubtype.freeText &&
                 subjStr != null &&
                 subjStr.startsWith('chintok_text:')) {
               final parts = subjStr.substring('chintok_text:'.length).split(',');
-              if (parts.length >= 1) {
+              if (parts.isNotEmpty) {
                 fontSize = double.tryParse(parts[0]) ?? 14.0;
               }
               if (parts.length >= 2) {

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 
+import '../pdf_paging.dart';
 import '../pdf_viewer.dart';
 import 'pdf_page_curl_edge_zones.dart';
 import 'pdf_page_curl_idle_layer.dart';

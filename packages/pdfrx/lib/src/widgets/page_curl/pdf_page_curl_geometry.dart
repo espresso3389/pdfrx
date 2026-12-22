@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
-/// Geometric result of a 2D perpendicular-bisector page curl on a page of [size].
+/// Geometric result of a 2D perpendicular-bisector page curl on a page of `size`.
 class CurlGeometry {
   const CurlGeometry({
     required this.foldStart,
