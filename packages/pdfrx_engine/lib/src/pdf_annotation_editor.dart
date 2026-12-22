@@ -157,13 +157,7 @@ extension PdfPageAnnotationExt on PdfPage {
     String? note,
   }) {
     if (this case final PdfPageAnnotationEditor editor) {
-      return editor.addLineAnnotation(
-        start: start,
-        end: end,
-        color: color,
-        strokeWidth: strokeWidth,
-        note: note,
-      );
+      return editor.addLineAnnotation(start: start, end: end, color: color, strokeWidth: strokeWidth, note: note);
     }
     return Future.value(null);
   }
@@ -175,12 +169,7 @@ extension PdfPageAnnotationExt on PdfPage {
     String? note,
   }) {
     if (this case final PdfPageAnnotationEditor editor) {
-      return editor.addInkStrokeAnnotation(
-        points: points,
-        color: color,
-        strokeWidth: strokeWidth,
-        note: note,
-      );
+      return editor.addInkStrokeAnnotation(points: points, color: color, strokeWidth: strokeWidth, note: note);
     }
     return Future.value(null);
   }
@@ -213,12 +202,7 @@ extension PdfPageAnnotationExt on PdfPage {
     String? note,
   }) {
     if (this case final PdfPageAnnotationEditor editor) {
-      return editor.addTextMarkupAnnotation(
-        type: type,
-        rects: rects,
-        color: color,
-        note: note,
-      );
+      return editor.addTextMarkupAnnotation(type: type, rects: rects, color: color, note: note);
     }
     return Future.value(null);
   }
@@ -230,12 +214,7 @@ extension PdfPageAnnotationExt on PdfPage {
     PdfPoint? cardOffset,
   }) {
     if (this case final PdfPageAnnotationEditor editor) {
-      return editor.addStickyNoteAnnotation(
-        rect: rect,
-        color: color,
-        note: note,
-        cardOffset: cardOffset,
-      );
+      return editor.addStickyNoteAnnotation(rect: rect, color: color, note: note, cardOffset: cardOffset);
     }
     return Future.value(null);
   }

@@ -81,13 +81,7 @@ class PdfPageRenumbered
     int color = 0xFFFF2D20,
     double strokeWidth = 2.0,
     String? note,
-  }) => basePage.addLineAnnotation(
-    start: start,
-    end: end,
-    color: color,
-    strokeWidth: strokeWidth,
-    note: note,
-  );
+  }) => basePage.addLineAnnotation(start: start, end: end, color: color, strokeWidth: strokeWidth, note: note);
 
   @override
   Future<int?> addInkStrokeAnnotation({
@@ -95,12 +89,7 @@ class PdfPageRenumbered
     int color = 0xFFFF2D20,
     double strokeWidth = 2.0,
     String? note,
-  }) => basePage.addInkStrokeAnnotation(
-    points: points,
-    color: color,
-    strokeWidth: strokeWidth,
-    note: note,
-  );
+  }) => basePage.addInkStrokeAnnotation(points: points, color: color, strokeWidth: strokeWidth, note: note);
 
   @override
   Future<int?> addPathAnnotation({
@@ -125,12 +114,7 @@ class PdfPageRenumbered
     required List<PdfRect> rects,
     int color = 0xFFFF8C00,
     String? note,
-  }) => basePage.addTextMarkupAnnotation(
-    type: type,
-    rects: rects,
-    color: color,
-    note: note,
-  );
+  }) => basePage.addTextMarkupAnnotation(type: type, rects: rects, color: color, note: note);
 
   @override
   Future<int?> addStickyNoteAnnotation({
@@ -138,12 +122,7 @@ class PdfPageRenumbered
     int color = 0xFFFF8C00,
     String? note,
     PdfPoint? cardOffset,
-  }) => basePage.addStickyNoteAnnotation(
-    rect: rect,
-    color: color,
-    note: note,
-    cardOffset: cardOffset,
-  );
+  }) => basePage.addStickyNoteAnnotation(rect: rect, color: color, note: note, cardOffset: cardOffset);
 
   @override
   Future<int?> addTextBoxAnnotation({
@@ -277,13 +256,7 @@ class PdfPageRotated
     int color = 0xFFFF2D20,
     double strokeWidth = 2.0,
     String? note,
-  }) => basePage.addLineAnnotation(
-    start: start,
-    end: end,
-    color: color,
-    strokeWidth: strokeWidth,
-    note: note,
-  );
+  }) => basePage.addLineAnnotation(start: start, end: end, color: color, strokeWidth: strokeWidth, note: note);
 
   @override
   Future<int?> addInkStrokeAnnotation({
@@ -291,12 +264,7 @@ class PdfPageRotated
     int color = 0xFFFF2D20,
     double strokeWidth = 2.0,
     String? note,
-  }) => basePage.addInkStrokeAnnotation(
-    points: points,
-    color: color,
-    strokeWidth: strokeWidth,
-    note: note,
-  );
+  }) => basePage.addInkStrokeAnnotation(points: points, color: color, strokeWidth: strokeWidth, note: note);
 
   @override
   Future<int?> addPathAnnotation({
@@ -321,12 +289,7 @@ class PdfPageRotated
     required List<PdfRect> rects,
     int color = 0xFFFF8C00,
     String? note,
-  }) => basePage.addTextMarkupAnnotation(
-    type: type,
-    rects: rects,
-    color: color,
-    note: note,
-  );
+  }) => basePage.addTextMarkupAnnotation(type: type, rects: rects, color: color, note: note);
 
   @override
   Future<int?> addStickyNoteAnnotation({
@@ -334,12 +297,7 @@ class PdfPageRotated
     int color = 0xFFFF8C00,
     String? note,
     PdfPoint? cardOffset,
-  }) => basePage.addStickyNoteAnnotation(
-    rect: rect,
-    color: color,
-    note: note,
-    cardOffset: cardOffset,
-  );
+  }) => basePage.addStickyNoteAnnotation(rect: rect, color: color, note: note, cardOffset: cardOffset);
 
   @override
   Future<int?> addTextBoxAnnotation({

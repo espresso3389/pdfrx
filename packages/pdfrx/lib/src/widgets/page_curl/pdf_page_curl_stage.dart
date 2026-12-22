@@ -49,24 +49,10 @@ class PdfPageCurlStage extends StatelessWidget {
       builder: (context, cardConstraints) => Stack(
         fit: StackFit.expand,
         children: [
-          PdfCurlPageCard(
-            key: bottomKey,
-            document: document,
-            pageNumber: bottomPage,
-            darkMode: darkMode,
-          ),
+          PdfCurlPageCard(key: bottomKey, document: document, pageNumber: bottomPage, darkMode: darkMode),
           ClipPath(
-            clipper: PdfPageCurlClipper(
-              progress: progress,
-              verticalBias: verticalBias,
-              isBottomCurl: isBottomCurl,
-            ),
-            child: PdfCurlPageCard(
-              key: topKey,
-              document: document,
-              pageNumber: topPage,
-              darkMode: darkMode,
-            ),
+            clipper: PdfPageCurlClipper(progress: progress, verticalBias: verticalBias, isBottomCurl: isBottomCurl),
+            child: PdfCurlPageCard(key: topKey, document: document, pageNumber: topPage, darkMode: darkMode),
           ),
           IgnorePointer(
             child: CustomPaint(
@@ -94,12 +80,7 @@ class PdfPageCurlStage extends StatelessWidget {
                 ),
                 child: Opacity(
                   opacity: 0.07,
-                  child: PdfCurlPageCard(
-                    document: document,
-                    pageNumber: topPage,
-                    maximumDpi: 120,
-                    darkMode: darkMode,
-                  ),
+                  child: PdfCurlPageCard(document: document, pageNumber: topPage, maximumDpi: 120, darkMode: darkMode),
                 ),
               ),
             ),
@@ -107,11 +88,7 @@ class PdfPageCurlStage extends StatelessWidget {
           if (showBookEdge)
             IgnorePointer(
               child: CustomPaint(
-                painter: PdfBookEdgePainter(
-                  hasPrevious: hasPrevious,
-                  hasNext: hasNext,
-                  isDark: isDark,
-                ),
+                painter: PdfBookEdgePainter(hasPrevious: hasPrevious, hasNext: hasNext, isDark: isDark),
               ),
             ),
         ],
@@ -127,19 +104,14 @@ class PdfPageCurlStage extends StatelessWidget {
         (pageRect!.bottom * dpr).roundToDouble() / dpr,
       );
       return Stack(
-        children: [
-          Positioned.fromRect(rect: snappedRect, child: stage),
-        ],
+        children: [Positioned.fromRect(rect: snappedRect, child: stage)],
       );
     }
 
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(8),
-        child: AspectRatio(
-          aspectRatio: page.width / page.height,
-          child: stage,
-        ),
+        child: AspectRatio(aspectRatio: page.width / page.height, child: stage),
       ),
     );
   }
@@ -163,8 +135,7 @@ class PdfCurlPageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final paperColor = darkMode != null
-        ? Color((darkMode!.toneCurve ?? PdfDarkModeToneCurve.invertedLightness)
-            .paperColor)
+        ? Color((darkMode!.toneCurve ?? PdfDarkModeToneCurve.invertedLightness).paperColor)
         : Colors.white;
     return ColoredBox(
       color: paperColor,

@@ -4,23 +4,15 @@ import 'pdf_page_curl_geometry.dart';
 
 /// Clips the curling top page to the unfolded region.
 class PdfPageCurlClipper extends CustomClipper<Path> {
-  const PdfPageCurlClipper({
-    required this.progress,
-    required this.verticalBias,
-    required this.isBottomCurl,
-  });
+  const PdfPageCurlClipper({required this.progress, required this.verticalBias, required this.isBottomCurl});
 
   final double progress;
   final double verticalBias;
   final bool isBottomCurl;
 
   @override
-  Path getClip(Size size) => computeCurlGeometry(
-        size,
-        progress,
-        verticalBias,
-        isBottomCurl: isBottomCurl,
-      ).buildUnfoldedPath(size);
+  Path getClip(Size size) =>
+      computeCurlGeometry(size, progress, verticalBias, isBottomCurl: isBottomCurl).buildUnfoldedPath(size);
 
   @override
   bool shouldReclip(covariant PdfPageCurlClipper oldClipper) =>
@@ -31,23 +23,15 @@ class PdfPageCurlClipper extends CustomClipper<Path> {
 
 /// Clips the curled-back paper flap for the mirrored bleed-through layer.
 class PdfPageCurlFlapClipper extends CustomClipper<Path> {
-  const PdfPageCurlFlapClipper({
-    required this.progress,
-    required this.verticalBias,
-    required this.isBottomCurl,
-  });
+  const PdfPageCurlFlapClipper({required this.progress, required this.verticalBias, required this.isBottomCurl});
 
   final double progress;
   final double verticalBias;
   final bool isBottomCurl;
 
   @override
-  Path getClip(Size size) => computeCurlGeometry(
-        size,
-        progress,
-        verticalBias,
-        isBottomCurl: isBottomCurl,
-      ).buildFlapPath();
+  Path getClip(Size size) =>
+      computeCurlGeometry(size, progress, verticalBias, isBottomCurl: isBottomCurl).buildFlapPath();
 
   @override
   bool shouldReclip(covariant PdfPageCurlFlapClipper oldClipper) =>

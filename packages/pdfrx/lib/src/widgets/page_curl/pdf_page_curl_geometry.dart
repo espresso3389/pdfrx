@@ -27,9 +27,7 @@ class CurlGeometry {
   /// Builds the clip path for the flat/unturned portion of the top page.
   Path buildUnfoldedPath(Size size) {
     if (!isActive) {
-      return unfoldedPolygon.length < 3
-          ? Path()
-          : (Path()..addRect(Offset.zero & size));
+      return unfoldedPolygon.length < 3 ? Path() : (Path()..addRect(Offset.zero & size));
     }
     if (unfoldedPolygon.length < 3) {
       return Path();
@@ -37,21 +35,14 @@ class CurlGeometry {
     final path = Path()..moveTo(unfoldedPolygon.first.dx, unfoldedPolygon.first.dy);
     for (var i = 1; i < unfoldedPolygon.length; i++) {
       final p = unfoldedPolygon[i];
-      if ((p - foldEnd).distance < 0.5 &&
-          (unfoldedPolygon[i - 1] - foldStart).distance < 0.5) {
+      if ((p - foldEnd).distance < 0.5 && (unfoldedPolygon[i - 1] - foldStart).distance < 0.5) {
         path.quadraticBezierTo(ctrl.dx, ctrl.dy, p.dx, p.dy);
       } else {
         path.lineTo(p.dx, p.dy);
       }
     }
-    if ((unfoldedPolygon.first - foldEnd).distance < 0.5 &&
-        (unfoldedPolygon.last - foldStart).distance < 0.5) {
-      path.quadraticBezierTo(
-        ctrl.dx,
-        ctrl.dy,
-        unfoldedPolygon.first.dx,
-        unfoldedPolygon.first.dy,
-      );
+    if ((unfoldedPolygon.first - foldEnd).distance < 0.5 && (unfoldedPolygon.last - foldStart).distance < 0.5) {
+      path.quadraticBezierTo(ctrl.dx, ctrl.dy, unfoldedPolygon.first.dx, unfoldedPolygon.first.dy);
     }
     return path..close();
   }
@@ -62,21 +53,14 @@ class CurlGeometry {
     final path = Path()..moveTo(flapPolygon.first.dx, flapPolygon.first.dy);
     for (var i = 1; i < flapPolygon.length; i++) {
       final p = flapPolygon[i];
-      if ((p - foldEnd).distance < 0.5 &&
-          (flapPolygon[i - 1] - foldStart).distance < 0.5) {
+      if ((p - foldEnd).distance < 0.5 && (flapPolygon[i - 1] - foldStart).distance < 0.5) {
         path.quadraticBezierTo(ctrl.dx, ctrl.dy, p.dx, p.dy);
       } else {
         path.lineTo(p.dx, p.dy);
       }
     }
-    if ((flapPolygon.first - foldEnd).distance < 0.5 &&
-        (flapPolygon.last - foldStart).distance < 0.5) {
-      path.quadraticBezierTo(
-        ctrl.dx,
-        ctrl.dy,
-        flapPolygon.first.dx,
-        flapPolygon.first.dy,
-      );
+    if ((flapPolygon.first - foldEnd).distance < 0.5 && (flapPolygon.last - foldStart).distance < 0.5) {
+      path.quadraticBezierTo(ctrl.dx, ctrl.dy, flapPolygon.first.dx, flapPolygon.first.dy);
     }
     return path..close();
   }
@@ -84,12 +68,7 @@ class CurlGeometry {
 
 /// Computes realistic 2D corner-fold physics using the perpendicular bisector
 /// between the dragged corner and its rest position, constrained by spine length.
-CurlGeometry computeCurlGeometry(
-  Size size,
-  double progress,
-  double verticalBias, {
-  bool? isBottomCurl,
-}) {
+CurlGeometry computeCurlGeometry(Size size, double progress, double verticalBias, {bool? isBottomCurl}) {
   final w = size.width;
   final h = size.height;
   final t = progress.clamp(0.0, 1.0);
@@ -118,10 +97,7 @@ CurlGeometry computeCurlGeometry(
   final liftRatio = isMiddle ? 0.0 : (bottomCurl ? (1.0 - bias) : bias);
   final lift = liftRatio * h * 1.1 * math.sin(t * math.pi);
 
-  var dragged = Offset(
-    w * (1.0 - 2.0 * t),
-    bottomCurl ? (h - lift) : lift,
-  );
+  var dragged = Offset(w * (1.0 - 2.0 * t), bottomCurl ? (h - lift) : lift);
 
   // Enforce physical paper inextensibility around the left spine anchors.
   final fromSpine = dragged - spineAnchor;
@@ -152,8 +128,7 @@ CurlGeometry computeCurlGeometry(
   final midpoint = (dragged + corner) * 0.5;
   final normal = dir / len; // Points from unfolded side toward curled corner.
 
-  double signedDist(Offset p) =>
-      (p.dx - midpoint.dx) * normal.dx + (p.dy - midpoint.dy) * normal.dy;
+  double signedDist(Offset p) => (p.dx - midpoint.dx) * normal.dx + (p.dy - midpoint.dy) * normal.dy;
 
   void addUnique(List<Offset> list, Offset pt) {
     if (list.isEmpty || (list.last - pt).distance > 0.25) {
@@ -191,8 +166,7 @@ CurlGeometry computeCurlGeometry(
   if (unfolded.length > 1 && (unfolded.first - unfolded.last).distance <= 0.25) {
     unfolded.removeLast();
   }
-  if (curledSide.length > 1 &&
-      (curledSide.first - curledSide.last).distance <= 0.25) {
+  if (curledSide.length > 1 && (curledSide.first - curledSide.last).distance <= 0.25) {
     curledSide.removeLast();
   }
 
@@ -216,14 +190,12 @@ CurlGeometry computeCurlGeometry(
   for (var i = 0; i < unfolded.length; i++) {
     final curr = unfolded[i];
     final next = unfolded[(i + 1) % unfolded.length];
-    if ((curr - intersections[0]).distance < 0.5 &&
-        (next - intersections[1]).distance < 0.5) {
+    if ((curr - intersections[0]).distance < 0.5 && (next - intersections[1]).distance < 0.5) {
       foldStart = intersections[0];
       foldEnd = intersections[1];
       break;
     }
-    if ((curr - intersections[1]).distance < 0.5 &&
-        (next - intersections[0]).distance < 0.5) {
+    if ((curr - intersections[1]).distance < 0.5 && (next - intersections[0]).distance < 0.5) {
       foldStart = intersections[1];
       foldEnd = intersections[0];
       break;
@@ -265,18 +237,8 @@ Offset reflectPointAcrossLine(Offset p, Offset a, Offset b) {
 }
 
 /// Builds the 2D reflection [Matrix4] across the fold line for page bleed-through.
-Matrix4 computeCurlReflectionMatrix(
-  Size size,
-  double progress,
-  double verticalBias, {
-  bool? isBottomCurl,
-}) {
-  final g = computeCurlGeometry(
-    size,
-    progress,
-    verticalBias,
-    isBottomCurl: isBottomCurl,
-  );
+Matrix4 computeCurlReflectionMatrix(Size size, double progress, double verticalBias, {bool? isBottomCurl}) {
+  final g = computeCurlGeometry(size, progress, verticalBias, isBottomCurl: isBottomCurl);
   if (!g.isActive) return Matrix4.identity();
   final dx = g.foldEnd.dx - g.foldStart.dx;
   final dy = g.foldEnd.dy - g.foldStart.dy;
@@ -287,9 +249,21 @@ Matrix4 computeCurlReflectionMatrix(
   final d = g.foldStart.dx * nx + g.foldStart.dy * ny;
 
   return Matrix4(
-    1 - 2 * nx * nx, -2 * nx * ny, 0, 0,
-    -2 * nx * ny, 1 - 2 * ny * ny, 0, 0,
-    0, 0, 1, 0,
-    2 * d * nx, 2 * d * ny, 0, 1,
+    1 - 2 * nx * nx,
+    -2 * nx * ny,
+    0,
+    0,
+    -2 * nx * ny,
+    1 - 2 * ny * ny,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    2 * d * nx,
+    2 * d * ny,
+    0,
+    1,
   );
 }

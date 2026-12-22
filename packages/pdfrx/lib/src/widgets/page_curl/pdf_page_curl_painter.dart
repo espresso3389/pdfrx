@@ -22,12 +22,7 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (progress <= 0.005 || progress >= 0.995) return;
 
-    final g = computeCurlGeometry(
-      size,
-      progress,
-      verticalBias,
-      isBottomCurl: isBottomCurl,
-    );
+    final g = computeCurlGeometry(size, progress, verticalBias, isBottomCurl: isBottomCurl);
     if (!g.isActive) return;
 
     final flapPath = g.buildFlapPath();
@@ -45,9 +40,7 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
 
     // Smoothly fade in/out only at the very start/end of the curl so shadow
     // depth and darkness stay steady while dragging across the page.
-    final fade =
-        (progress / 0.06).clamp(0.0, 1.0) *
-        ((1.0 - progress) / 0.06).clamp(0.0, 1.0);
+    final fade = (progress / 0.06).clamp(0.0, 1.0) * ((1.0 - progress) / 0.06).clamp(0.0, 1.0);
     const shadowDepth = 22.0;
     final shadowStart = g.foldStart + revealNormal * shadowDepth;
     final shadowEnd = g.foldEnd + revealNormal * shadowDepth;

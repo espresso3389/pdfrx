@@ -36,11 +36,7 @@ class PdfPageCurlIdleLayer extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (showBookEdge &&
-            !isZoomed &&
-            pageRect != null &&
-            pageRect!.width > 0 &&
-            pageRect!.height > 0)
+        if (showBookEdge && !isZoomed && pageRect != null && pageRect!.width > 0 && pageRect!.height > 0)
           Positioned.fromRect(
             rect: pageRect!,
             child: IgnorePointer(
@@ -63,12 +59,7 @@ class PdfPageCurlIdleLayer extends StatelessWidget {
                   currentPage,
                   if (currentPage < pageCount) currentPage + 1,
                 ])
-                  PdfCurlPageCard(
-                    key: keyForPage(p),
-                    document: document,
-                    pageNumber: p,
-                    darkMode: darkMode,
-                  ),
+                  PdfCurlPageCard(key: keyForPage(p), document: document, pageNumber: p, darkMode: darkMode),
               ],
             ),
           ),

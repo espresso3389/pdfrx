@@ -97,12 +97,12 @@ class PdfPaging {
 
   @override
   int get hashCode => Object.hash(
-        duration,
-        settleDelay,
-        flingVelocity,
-        transition,
-        pageCurlTapToTurn,
-        pageCurlEdgeFraction,
-        pageCurlShowBookEdge,
-      );
+    duration,
+    settleDelay,
+    flingVelocity,
+    transition,
+    pageCurlTapToTurn,
+    pageCurlEdgeFraction,
+    pageCurlShowBookEdge,
+  );
 }

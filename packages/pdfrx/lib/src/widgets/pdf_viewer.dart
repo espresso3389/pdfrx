@@ -935,18 +935,13 @@ class _PdfViewerState extends State<PdfViewer>
     waiter?.complete();
   }
 
-  bool get _isPageCurlMode =>
-      widget.params.paging?.transition == PdfPagingTransition.pageCurl;
+  bool get _isPageCurlMode => widget.params.paging?.transition == PdfPagingTransition.pageCurl;
 
   bool get _isPageCurlZoomedIn {
-    if (_document == null ||
-        _layout == null ||
-        _viewSize == null ||
-        _layout!.pageLayouts.isEmpty) {
+    if (_document == null || _layout == null || _viewSize == null || _layout!.pageLayouts.isEmpty) {
       return false;
     }
-    final pageIndex = ((_controller?.pageNumber ?? 1) - 1)
-        .clamp(0, _layout!.pageLayouts.length - 1);
+    final pageIndex = ((_controller?.pageNumber ?? 1) - 1).clamp(0, _layout!.pageLayouts.length - 1);
     final pageRect = _layout!.pageLayouts[pageIndex];
     return pageRect.width * _currentZoom > _viewSize!.width + 2.0 ||
         pageRect.height * _currentZoom > _viewSize!.height + 2.0;
@@ -1014,17 +1009,14 @@ class _PdfViewerState extends State<PdfViewer>
                             boundaryMargin: widget.params.scrollPhysics == null
                                 ? const EdgeInsets.all(double.infinity) // NOTE: boundaryMargin is handled manually
                                 : (widget.params.boundaryMargin ?? EdgeInsets.zero),
-                            onTrackpadScroll: (_isPageCurlMode && !_isPageCurlZoomedIn)
-                                ? null
-                                : _onTrackpadScroll,
+                            onTrackpadScroll: (_isPageCurlMode && !_isPageCurlZoomedIn) ? null : _onTrackpadScroll,
                             boundaryRectProvider: widget.params.scrollPhysics == null
                                 ? null
                                 : _scrollPhysicsBoundaryRect,
                             maxScale: _layoutMetrics.maxScale,
                             minScale: _layoutMetrics.minScale,
                             panAxis: widget.params.panAxis,
-                            panEnabled: widget.params.panEnabled &&
-                                (!_isPageCurlMode || _isPageCurlZoomedIn),
+                            panEnabled: widget.params.panEnabled && (!_isPageCurlMode || _isPageCurlZoomedIn),
                             scaleEnabled: widget.params.scaleEnabled,
                             scaleGestureSensitivity: widget.params.scaleGestureSensitivity,
                             onInteractionEnd: _onInteractionEnd,
@@ -1032,9 +1024,7 @@ class _PdfViewerState extends State<PdfViewer>
                             onInteractionUpdate: _onInteractionUpdate,
                             interactionEndFrictionCoefficient: widget.params.interactionEndFrictionCoefficient,
                             scaleInertiaMaxExcursion: widget.params.scaleInertiaMaxExcursion,
-                            onWheelDelta: widget.params.scrollByMouseWheel != null
-                                ? _onWheelDelta
-                                : null,
+                            onWheelDelta: widget.params.scrollByMouseWheel != null ? _onWheelDelta : null,
                             ignoresWheelDelta: _ignoresWheelDelta,
                             onPointerScale: _onPointerScale,
                             scrollPhysics: widget.params.scrollPhysics,
@@ -1114,10 +1104,8 @@ class _PdfViewerState extends State<PdfViewer>
                             document: _document!,
                             backgroundColor: widget.params.backgroundColor,
                             tapToTurn: widget.params.paging!.pageCurlTapToTurn,
-                            edgeFraction:
-                                widget.params.paging!.pageCurlEdgeFraction,
-                            showBookEdge:
-                                widget.params.paging!.pageCurlShowBookEdge,
+                            edgeFraction: widget.params.paging!.pageCurlEdgeFraction,
+                            showBookEdge: widget.params.paging!.pageCurlShowBookEdge,
                             darkMode: widget.params.darkMode,
                           ),
                         if (_initialized) ..._placeTextSelectionWidgets(context, viewSize, isCopyTextEnabled),
@@ -3692,9 +3680,7 @@ class _PdfViewerState extends State<PdfViewer>
 
   void _onWheelDelta(PointerScrollEvent event) {
     if (_ignoresWheelDelta(event) ||
-        (!HardwareKeyboard.instance.isControlPressed &&
-            _isPageCurlMode &&
-            !_isPageCurlZoomedIn)) {
+        (!HardwareKeyboard.instance.isControlPressed && _isPageCurlMode && !_isPageCurlZoomedIn)) {
       return;
     }
 
@@ -5923,19 +5909,14 @@ class _PdfPageImageCache {
   }
 
   /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
-  void makeCacheImageForPageDirty(
-    int pageNumber, {
-    PdfPage? page,
-    bool forceContentDirty = false,
-  }) {
+  void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page, bool forceContentDirty = false}) {
     if (page == null) {
       // A changed slot can now contain a different page.
       removeCacheImagesForPage(pageNumber);
       return;
     }
     final geometry = _pageGeometryOf(page);
-    bool stillValid(_PdfImageWithScale image) =>
-        !forceContentDirty && image.pageGeometry == geometry;
+    bool stillValid(_PdfImageWithScale image) => !forceContentDirty && image.pageGeometry == geometry;
 
     final image = pageImages[pageNumber];
     if (image != null && !stillValid(image)) {
