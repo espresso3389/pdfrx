@@ -45,6 +45,7 @@ class _PdfPageCurlOverlayState extends State<PdfPageCurlOverlay>
   double _curlProgress = 0.0;
   double _verticalBias = 0.78;
   bool _isBottomCurl = true;
+  bool _isMiddleDrag = false;
   bool _isTurningForward = true;
   bool _isCurling = false;
   bool _dragArmed = false;
@@ -108,6 +109,7 @@ class _PdfPageCurlOverlayState extends State<PdfPageCurlOverlay>
       _topPageNumber = forward ? current : clamped;
       _bottomPageNumber = forward ? clamped : current;
       _isBottomCurl = true;
+      _isMiddleDrag = false;
       _verticalBias = 0.78;
       _curlProgress = forward ? 0.0 : 1.0;
     });
@@ -133,8 +135,9 @@ class _PdfPageCurlOverlayState extends State<PdfPageCurlOverlay>
     final pageCount = widget.document.pages.length;
     final rawBias =
         (details.localPosition.dy / constraints.maxHeight).clamp(0.08, 0.92);
+    _isMiddleDrag = rawBias >= 0.35 && rawBias <= 0.65;
     _isBottomCurl = rawBias >= 0.5;
-    _verticalBias = rawBias;
+    _verticalBias = _isMiddleDrag ? 0.5 : rawBias;
 
     if (isLeftEdge && current > 1) {
       _curlRect = _currentPageRect();
@@ -160,9 +163,18 @@ class _PdfPageCurlOverlayState extends State<PdfPageCurlOverlay>
     if (!_dragArmed && !_isCurling) return;
     final delta = -details.delta.dx / constraints.maxWidth;
     final next = (_curlProgress + delta).clamp(0.0, 1.0);
-    final targetBias =
+    final rawTarget =
         (details.localPosition.dy / constraints.maxHeight).clamp(0.08, 0.92);
-    final nextBias = _verticalBias + (targetBias - _verticalBias) * 0.35;
+    final double nextBias;
+    if (_isMiddleDrag) {
+      nextBias = 0.5;
+    } else {
+      var candidate = _verticalBias + (rawTarget - _verticalBias) * 0.35;
+      if ((candidate - 0.5).abs() < 0.005) {
+        candidate = _isBottomCurl ? 0.505 : 0.495;
+      }
+      nextBias = candidate;
+    }
     final movedEnough = _isTurningForward ? next > 0.008 : next < 0.992;
     if (!_isCurling && !movedEnough) {
       _curlProgress = next;

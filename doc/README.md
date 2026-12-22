@@ -20,7 +20,7 @@ Welcome to the pdfrx documentation! These guides describe the current repository
 
 - [Document Outline (Bookmarks)](Document-Outline-(a.k.a-Bookmarks).md) - Working with PDF bookmarks
 - [PDF Link Handling](PDF-Link-Handling.md) - Handling links within PDFs
-- [Page Layout Customization](Page-Layout-Customization.md) - Layout strategies, fit modes, facing pages, and one page at a time
+- [Page Layout Customization](Page-Layout-Customization.md) - Layout strategies, fit modes, facing pages, paged mode, and page-curl transitions
 - [Zoom Gestures](Double-tap-to-Zoom.md) - Double-tap zoom, pinch sensitivity, and inertia limits
 - [Visible Page Rendering State](Visible-Page-Rendering-State.md) - Knowing when the pages on screen are fully rendered
 
@@ -43,6 +43,7 @@ Welcome to the pdfrx documentation! These guides describe the current repository
 
 ### PDF Editing
 
+- [PDF Annotation Editing](PDF-Annotation-Editing.md) - Create, load, edit, and remove PDF annotations
 - [Extracting Embedded Images](Extracting-Embedded-Images.md) - Read image bounds and export decoded pixels
 - [PDF Page Manipulation](PDF-Page-Manipulation.md) - Re-arrange, combine, and extract PDF pages
 - [Importing Images to PDF](Importing-Images-to-PDF.md) - Convert images to PDF and insert images into PDFs

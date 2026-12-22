@@ -112,7 +112,10 @@ CurlGeometry computeCurlGeometry(
   final oppositeSpine = bottomCurl ? Offset.zero : Offset(0.0, h);
 
   final bias = verticalBias.clamp(0.08, 0.92);
-  final liftRatio = bottomCurl ? (1.0 - bias) : bias;
+  // Exact 0.50 signals a middle-edge drag (vertical fold, zero corner lift).
+  // Corner drags use full vertical follow: (1 - bias) for bottom, bias for top.
+  final isMiddle = (bias - 0.5).abs() < 0.001;
+  final liftRatio = isMiddle ? 0.0 : (bottomCurl ? (1.0 - bias) : bias);
   final lift = liftRatio * h * 1.1 * math.sin(t * math.pi);
 
   var dragged = Offset(

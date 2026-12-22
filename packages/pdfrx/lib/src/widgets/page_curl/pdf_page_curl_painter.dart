@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -44,7 +43,12 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
       revealNormal = -revealNormal;
     }
 
-    final shadowDepth = 32.0 * math.sin(progress * math.pi).clamp(0.35, 1.0);
+    // Smoothly fade in/out only at the very start/end of the curl so shadow
+    // depth and darkness stay steady while dragging across the page.
+    final fade =
+        (progress / 0.06).clamp(0.0, 1.0) *
+        ((1.0 - progress) / 0.06).clamp(0.0, 1.0);
+    const shadowDepth = 22.0;
     final shadowStart = g.foldStart + revealNormal * shadowDepth;
     final shadowEnd = g.foldEnd + revealNormal * shadowDepth;
     final shadowPath = Path()
@@ -56,7 +60,7 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
       ..close();
 
     final ridgeMid = (g.foldStart + g.foldEnd) * 0.5;
-    final shadowAlpha = 0.38 * (1.0 - progress * 0.30);
+    final shadowAlpha = 0.24 * fade;
 
     canvas.save();
     canvas.save();
@@ -69,26 +73,27 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
           ridgeMid + revealNormal * shadowDepth,
           [
             Colors.black.withValues(alpha: shadowAlpha),
-            Colors.black.withValues(alpha: shadowAlpha * 0.35),
+            Colors.black.withValues(alpha: shadowAlpha * 0.30),
             Colors.transparent,
           ],
-          const [0.0, 0.48, 1.0],
+          const [0.0, 0.45, 1.0],
         ),
     );
     canvas.restore();
 
-    canvas.drawShadow(flapPath, Colors.black.withValues(alpha: 0.48), 18, false);
+    // Soft blurred drop shadow under the curled flap.
+    canvas.drawPath(
+      flapPath,
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.16 * fade)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+    );
 
     final paperBase = isDark ? const Color(0xFFE5E7EB) : const Color(0xFFF8F9FA);
     final edgeShade = isDark ? const Color(0xFFCBD5E1) : const Color(0xFFE2E8F0);
     final midPaper = isDark ? const Color(0xFFE5E7EB) : const Color(0xFFF6F7F9);
-    final bounds = flapPath.getBounds();
-    final center = bounds.center;
-    final dx = center.dx - ridgeMid.dx;
-    final dy = center.dy - ridgeMid.dy;
-    final dist = math.sqrt(dx * dx + dy * dy);
-    final ux = dist > 1e-3 ? dx / dist : 1.0;
-    final uy = dist > 1e-3 ? dy / dist : 0.0;
+    final flapNormal = -revealNormal;
+    final flapSpan = (size.width * 0.45).clamp(40.0, 220.0);
 
     // Always fill with a solid opaque paper base so the flap never blinks transparent.
     canvas.drawPath(flapPath, Paint()..color = paperBase);
@@ -96,12 +101,12 @@ class PdfPageCurlOverlayPainter extends CustomPainter {
     canvas.drawPath(
       flapPath,
       Paint()
-        ..shader = LinearGradient(
-          begin: Alignment(-ux, -uy),
-          end: Alignment(ux, uy),
-          colors: [edgeShade, Colors.white, midPaper, const Color(0xFFDCDFE6)],
-          stops: const [0.0, 0.18, 0.72, 1.0],
-        ).createShader(bounds),
+        ..shader = ui.Gradient.linear(
+          ridgeMid,
+          ridgeMid + flapNormal * flapSpan,
+          [edgeShade, Colors.white, midPaper, const Color(0xFFDCDFE6)],
+          const [0.0, 0.18, 0.72, 1.0],
+        ),
     );
 
     canvas.drawPath(
