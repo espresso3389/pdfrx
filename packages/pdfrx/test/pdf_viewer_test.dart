@@ -3379,14 +3379,19 @@ void main() {
   group('physics wheel scrolling', () {
     const center = Offset(400, 600);
 
-    Future<PdfViewerController> pumpPhysicsViewer(WidgetTester tester, PdfDocument document, int initialPage) async {
+    Future<PdfViewerController> pumpPhysicsViewer(
+      WidgetTester tester,
+      PdfDocument document,
+      int initialPage, {
+      PdfDocumentRef? documentRef,
+    }) async {
       await binding.setSurfaceSize(const Size(800, 1200));
       addTearDown(() => binding.setSurfaceSize(null));
       final controller = PdfViewerController();
       await tester.pumpWidget(
         MaterialApp(
           home: PdfViewer(
-            PdfDocumentRefDirect(document, autoDispose: false),
+            documentRef ?? PdfDocumentRefDirect(document, autoDispose: false),
             controller: controller,
             initialPageNumber: initialPage,
             params: const PdfViewerParams(
@@ -3431,6 +3436,29 @@ void main() {
         controller.value.getTranslation().y,
         moreOrLessEquals(controller.calcMatrixForPage(pageNumber: 12).getTranslation().y, epsilon: 1),
       );
+      expect(SchedulerBinding.instance.transientCallbackCount, 0);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
+    testWidgets('replacing the document while a wheel scroll is in flight does not throw', (tester) async {
+      final first = _TestDocument(30);
+      final second = _TestDocument(30);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      final ref = PdfDocumentRefDirect(first, autoDispose: false);
+      final controller = await pumpPhysicsViewer(tester, first, 1, documentRef: ref);
+
+      wheel(400);
+      await frames(tester, 2);
+      expect(SchedulerBinding.instance.transientCallbackCount, greaterThan(0));
+      // e.g. a reload after a missing font was registered; the layout is rebuilt for the new document.
+      ref.resolveListenable().setDocument(second);
+      await frames(tester, 60);
+
+      expect(tester.takeException(), isNull);
+      expect(controller.document, same(second));
       expect(SchedulerBinding.instance.transientCallbackCount, 0);
 
       await tester.pumpWidget(const SizedBox.shrink());

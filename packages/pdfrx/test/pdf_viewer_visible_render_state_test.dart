@@ -649,6 +649,86 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final partial in [false, true]) {
+    final kind = partial ? 'partial' : 'preview';
+    _testWidgets('a document reloaded under the same key keeps painting the $kind image until re-rendered', (
+      tester,
+    ) async {
+      final first = _FakeDocument([const Size(600, 800)])..renderer.color = _red;
+      final second = _FakeDocument([const Size(600, 800)])..renderer.color = _blue;
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      final ref = PdfDocumentRefDirect(first, autoDispose: false);
+      final controller = PdfViewerController();
+      final boundary = GlobalKey();
+      final behavior = partial ? _noPreview : _viewerBehavior;
+      var loadFinished = 0;
+      await tester.pumpWidget(
+        _viewer(
+          first,
+          controller,
+          documentRef: ref,
+          behavior: behavior,
+          boundaryKey: boundary,
+          onDocumentLoadFinished: (_, succeeded) => loadFinished++,
+        ),
+      );
+      await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+      await _pumpUntil(tester, () => loadFinished == 1);
+      expect(await _centerColor(tester, boundary), _redRgb);
+
+      // e.g. reopened after a missing font was registered, see PdfViewerController.associateFontManager.
+      second.renderer.hold = (_) => true;
+      ref.resolveListenable().setDocument(second);
+      await _pumpUntil(tester, () => second.renderer.heldCalls.isNotEmpty);
+      await _pumpPaintWork(tester);
+      expect(controller.document, same(second));
+      expect(second.renderer.heldCalls.every((call) => call.isPartial == partial), isTrue);
+      // The kept image is only a placeholder: neither ready nor the image onDocumentLoadFinished waits for.
+      expect(controller.visibleRenderState.value, PdfVisibleRenderState.pending);
+      expect(loadFinished, 1);
+      expect(await _centerColor(tester, boundary), _redRgb);
+
+      second.renderer.hold = null;
+      second.renderer.completeAll();
+      await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+      await _pumpUntil(tester, () => loadFinished == 2);
+      expect(await _centerColor(tester, boundary), _blueRgb);
+      await _unmount(tester);
+    });
+  }
+
+  for (final change in ['key', 'page count', 'page size']) {
+    _testWidgets('a document replaced with another $change does not keep painting the old images', (tester) async {
+      final first = _FakeDocument([const Size(600, 800)])..renderer.color = _red;
+      final second = _FakeDocument([
+        change == 'page size' ? const Size(800, 600) : const Size(600, 800),
+        if (change == 'page count') const Size(600, 800),
+      ]);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      final ref = PdfDocumentRefDirect(first, autoDispose: false);
+      final controller = PdfViewerController();
+      final boundary = GlobalKey();
+      await tester.pumpWidget(_viewer(first, controller, documentRef: ref, boundaryKey: boundary));
+      await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+      expect(await _centerColor(tester, boundary), _redRgb);
+
+      second.renderer.hold = (_) => true;
+      if (change == 'key') {
+        final otherRef = PdfDocumentRefDirect(second, autoDispose: false, key: PdfDocumentRefKey('test:other-key'));
+        await tester.pumpWidget(_viewer(second, controller, documentRef: otherRef, boundaryKey: boundary));
+      } else {
+        ref.resolveListenable().setDocument(second);
+      }
+      await _pumpUntil(tester, () => second.renderer.heldCalls.isNotEmpty);
+      await _pumpPaintWork(tester);
+      expect(controller.document, same(second));
+      expect(await _centerColor(tester, boundary), _whiteRgb);
+      await _unmount(tester);
+    });
+  }
+
   _testWidgets('disposal detaches after the frame and a re-attached viewer reports to the same listeners', (
     tester,
   ) async {
@@ -1136,6 +1216,12 @@ Future<void> _finishNativeDisposal(WidgetTester tester, PdfDocument document) as
   await disposing;
 }
 
+const _viewerBehavior = PdfViewerBehaviorControlParams(
+  partialImageLoadingDelay: Duration.zero,
+  pageImageCachingDelay: Duration.zero,
+  trailingPageLoadingDelay: Duration.zero,
+);
+
 const _noPreview = PdfViewerBehaviorControlParams(
   enableLowResolutionPagePreview: false,
   partialImageLoadingDelay: Duration.zero,
@@ -1161,13 +1247,11 @@ Widget _viewer(
   PdfDocumentRef? documentRef,
   double margin = 8,
   double verticalCacheExtent = 1.0,
-  PdfViewerBehaviorControlParams behavior = const PdfViewerBehaviorControlParams(
-    partialImageLoadingDelay: Duration.zero,
-    pageImageCachingDelay: Duration.zero,
-    trailingPageLoadingDelay: Duration.zero,
-  ),
-}) => MaterialApp(
-  home: PdfViewer(
+  PdfViewerBehaviorControlParams behavior = _viewerBehavior,
+  GlobalKey? boundaryKey,
+  PdfDocumentLoadFinished? onDocumentLoadFinished,
+}) {
+  final viewer = PdfViewer(
     documentRef ?? PdfDocumentRefDirect(document, autoDispose: false),
     controller: controller,
     params: PdfViewerParams(
@@ -1177,9 +1261,26 @@ Widget _viewer(
       verticalCacheExtent: verticalCacheExtent,
       getPageRenderingScale: _fixedPreviewScale,
       behaviorControlParams: behavior,
+      onDocumentLoadFinished: onDocumentLoadFinished,
     ),
-  ),
-);
+  );
+  return MaterialApp(
+    home: boundaryKey == null ? viewer : RepaintBoundary(key: boundaryKey, child: viewer),
+  );
+}
+
+/// BGRA colors for [_FakeRenderer.color], and the RGB color [_centerColor] reads for each.
+const _red = [0, 0, 255, 255];
+const _blue = [255, 0, 0, 255];
+const _redRgb = (r: 255, g: 0, b: 0);
+const _blueRgb = (r: 0, g: 0, b: 255);
+const _whiteRgb = (r: 255, g: 255, b: 255);
+
+/// The color at the center of the 800x600 viewport, which shows the first page in the tests that use it.
+Future<({int r, int g, int b})> _centerColor(WidgetTester tester, GlobalKey key) async {
+  final pixels = (await tester.runAsync(() => _capture(key)))!;
+  return pixels.at(pixels.width ~/ 2, pixels.height ~/ 2);
+}
 
 /// Pumps frames, letting image decoding (which runs outside fake time) make progress, until [condition] holds.
 Future<void> _pumpUntil(WidgetTester tester, bool Function() condition, {int maxFrames = 100}) async {
@@ -1245,6 +1346,9 @@ class _FakeRenderer {
   /// What a call produces; an image when null.
   _Outcome Function(_RenderCall call)? outcome;
 
+  /// The BGRA color of the rendered images.
+  List<int> color = const [255, 255, 255, 255];
+
   Iterable<_RenderCall> get heldCalls => calls.where((call) => !call.isCompleted);
   Iterable<_RenderCall> get completedCalls => calls.where((call) => call.isCompleted);
   Set<int> get completedPageNumbers => completedCalls.map((call) => call.pageNumber).toSet();
@@ -1261,7 +1365,7 @@ class _FakeRenderer {
     await call._completer.future;
     switch (outcome?.call(call) ?? _Outcome.image) {
       case _Outcome.image:
-        return PdfImage.createFromBgraData(Uint8List.fromList([255, 255, 255, 255]), width: 1, height: 1);
+        return PdfImage.createFromBgraData(Uint8List.fromList(color), width: 1, height: 1);
       case _Outcome.noImage:
         return null;
       case _Outcome.error:
