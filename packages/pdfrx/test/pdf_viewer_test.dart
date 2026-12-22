@@ -61,6 +61,78 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('applies initialPageNumber and initial zoom on the first painted frame (#935)', (tester) async {
+    final document = _TestDocument(5);
+    addTearDown(document.dispose);
+    final ref = PdfDocumentRefDirect(document, autoDispose: false);
+    final controller = PdfViewerController();
+    final frames = <({double zoom, double coverScale, int? pageNumber, Rect visibleRect})>[];
+    var readyCalled = false;
+    double? readyZoom;
+    int? readyPage;
+    var listenerCount = 0;
+
+    void recordFrame(Duration _) {
+      if (controller.isReady) {
+        frames.add((
+          zoom: controller.currentZoom,
+          coverScale: controller.coverScale,
+          pageNumber: controller.pageNumber,
+          visibleRect: controller.visibleRect,
+        ));
+      }
+      WidgetsBinding.instance.addPostFrameCallback(recordFrame);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(recordFrame);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            return Align(
+              child: SizedBox(
+                width: 800,
+                height: 600,
+                child: PdfViewer(
+                  ref,
+                  controller: controller,
+                  initialPageNumber: 3,
+                  params: PdfViewerParams(
+                    onViewerReady: (doc, ctrl) {
+                      readyCalled = true;
+                      readyZoom = ctrl.currentZoom;
+                      readyPage = ctrl.pageNumber;
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    controller.addListener(() => listenerCount++);
+    await tester.pump();
+    await _pumpPaintWork(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(frames, isNotEmpty);
+    final first = frames.first;
+    expect(first.coverScale, isNot(closeTo(1.0, 1e-3)));
+    expect(first.pageNumber, 3);
+    expect(first.zoom, closeTo(first.coverScale, 1e-3));
+    expect(first.visibleRect.overlaps(controller.layout.pageLayouts[2]), isTrue);
+    expect(first.visibleRect.overlaps(controller.layout.pageLayouts[0]), isFalse);
+    expect(readyCalled, isTrue);
+    expect(readyPage, 3);
+    expect(readyZoom, closeTo(first.coverScale, 1e-3));
+    expect(listenerCount, greaterThan(0));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+  });
+
   testWidgets('repaints reuse a pending partial render with the same rectangle and scale', (tester) async {
     final document = _TestDocument(1);
     addTearDown(document.dispose);

@@ -1262,18 +1262,16 @@ class _PdfViewerState extends State<PdfViewer>
 
     if (!_initialized && _layout != null) {
       _initialized = true;
-      Future.microtask(() {
-        if (!mounted || documentGeneration != _documentGeneration || _controller?.isReady != true) {
-          return;
-        }
+      if (Pdfrx.debugLazyLoading) {
+        pdfrxLazyLog(
+          '#$_viewerInstanceId INIT first layout -- will jump to the initial page. '
+          'If this appears mid-session, something reset the viewer.',
+        );
+      }
 
-        if (Pdfrx.debugLazyLoading) {
-          pdfrxLazyLog(
-            '#$_viewerInstanceId INIT first layout -- will jump to the initial page. '
-            'If this appears mid-session, something reset the viewer.',
-          );
-        }
-
+      // Apply initial page and zoom within this frame so the first paint uses the
+      // resolved page/zoom rather than a frame at the identity matrix (zoom 1.0, page 1).
+      _txController.runWithDeferredNotifications(() {
         // Calculate initial page (using params or default)
         // We set it here so internal state is consistent before delegate runs
         _pageNumber = _gotoTargetPageNumber = _resolveInitialPageNumber();
@@ -1297,8 +1295,16 @@ class _PdfViewerState extends State<PdfViewer>
           document: _document!,
         );
 
+        _adjustBoundaryMargins(viewSize, max(_layoutMetrics.minScale, _currentZoom));
+
         if (_pageNumber! <= _layout!.pageLayouts.length) {
           unawaited(_goToPage(pageNumber: _pageNumber!, duration: Duration.zero));
+        }
+      });
+
+      Future.microtask(() {
+        if (!mounted || documentGeneration != _documentGeneration || _controller?.isReady != true) {
+          return;
         }
 
         final onViewerReady = widget.params.onViewerReady;
