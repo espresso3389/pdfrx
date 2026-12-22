@@ -1,3 +1,9 @@
+# 3.8.2
+
+- Stop active scroll physics when `PdfViewer`'s document is replaced, and retain rendered page images as placeholders while reloading a document under the same key with the same page count to avoid a blank flash. [#933](https://github.com/espresso3389/pdfrx/pull/933)
+- Apply `initialPageNumber` and initial zoom on the first laid-out frame instead of painting one frame at the identity matrix (zoom `1.0`, page `1`). [#935](https://github.com/espresso3389/pdfrx/issues/935)
+- Restrict the `PdfViewer` page long-press recognizer to touch and stylus so holding the mouse button before dragging still performs normal mouse text selection. [#937](https://github.com/espresso3389/pdfrx/issues/937)
+
 # 3.8.1
 
 - Require `pdfrx_engine` 0.10.9 or later so system font lookups inside `suspendPdfiumWorkerDuringAction` and `PdfDocument.useNativeDocumentHandle` safely fall back without aborting the Dart VM. [#928](https://github.com/espresso3389/pdfrx/issues/928)
