@@ -698,6 +698,51 @@ void main() {
     });
   }
 
+  _testWidgets('an exhausted replacement crop reveals the new preview', (tester) async {
+    final first = _FakeDocument([const Size(600, 800)])..renderer.color = _red;
+    final second = _FakeDocument([const Size(600, 800)]);
+    second.renderer
+      ..color = _blue
+      ..hold = ((call) => call.isPartial)
+      ..outcome = (call) => call.isPartial ? _Outcome.noImage : _Outcome.image;
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    final ref = PdfDocumentRefDirect(first, autoDispose: false);
+    final controller = PdfViewerController();
+    final boundary = GlobalKey();
+    var loadFinished = 0;
+    await tester.pumpWidget(
+      _viewer(
+        first,
+        controller,
+        documentRef: ref,
+        boundaryKey: boundary,
+        onDocumentLoadFinished: (_, _) => loadFinished++,
+      ),
+    );
+    await _pumpUntil(tester, () => loadFinished == 1);
+    await controller.setZoom(const Offset(400, 300), 3, duration: Duration.zero);
+    await _pumpUntil(tester, () => first.renderer.calls.any((call) => call.isPartial));
+    await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.ready);
+    final originalView = controller.value.clone();
+
+    ref.resolveListenable().setDocument(second);
+    await tester.pump();
+    await controller.goTo(originalView, duration: Duration.zero);
+    await _pumpUntil(tester, () => loadFinished == 2);
+
+    for (var attempt = 0; attempt < 3; attempt++) {
+      await _pumpUntil(tester, () => second.renderer.heldCalls.isNotEmpty);
+      expect(await _centerColor(tester, boundary), _redRgb);
+      second.renderer.heldCalls.single.complete();
+      await _pumpUntil(tester, () => controller.visibleRenderState.value == PdfVisibleRenderState.failed);
+    }
+    await _pumpPaintWork(tester);
+    expect(await _centerColor(tester, boundary), _blueRgb);
+    expect(second.renderer.calls.where((call) => call.isPartial), hasLength(3));
+    await _unmount(tester);
+  });
+
   for (final change in ['key', 'page count', 'page size']) {
     _testWidgets('a document replaced with another $change does not keep painting the old images', (tester) async {
       final first = _FakeDocument([const Size(600, 800)])..renderer.color = _red;
