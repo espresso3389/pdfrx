@@ -1,3 +1,7 @@
+# 0.11.0
+
+- Add `PdfPageImageObject.clipped` (`PdfPageClippedImage?`) to expose the visible bounding rectangle intersected with PDF clipping paths, enclosing form XObject `/BBox` rectangles, and the page's visible box, along with cropped pixel decoding via `loadImage()`. `PdfPageImageObject.bounds` and `loadImage()` keep their unclipped behavior. **Backend compatibility:** custom `PdfPageImageObject` implementations must implement `clipped`. [#938](https://github.com/espresso3389/pdfrx/issues/938)
+
 # 0.10.9
 
 - Wrap PDFium's `FPDF_SYSFONTINFO` callbacks with `PdfiumFontTrampoline` so system font lookups inside `suspendPdfiumWorkerDuringAction` and `PdfDocument.useNativeDocumentHandle` fall back to PDFium's default C++ system font mapper instead of aborting the Dart VM (`Cannot invoke native callback from a different isolate`). [#928](https://github.com/espresso3389/pdfrx/issues/928)

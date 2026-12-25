@@ -1,3 +1,8 @@
+# 3.9.0
+
+- Add `PdfPageImageObject.clipped` (`PdfPageClippedImage?`) on native PDFium and Web to obtain visible bounds clipped by PDF clipping paths, enclosing form XObject `/BBox` rectangles, and the page's visible box, as well as cropped pixel decoding. `PdfPageImageObject.bounds` and `loadImage()` keep their unclipped behavior. [#938](https://github.com/espresso3389/pdfrx/issues/938)
+- Release retained partial page images from a replaced document when all replacement partial render retries fail, so the new document's preview is revealed instead of keeping a stale crop painted over it. [#939](https://github.com/espresso3389/pdfrx/pull/939)
+
 # 3.8.2
 
 - Stop active scroll physics when `PdfViewer`'s document is replaced, and retain rendered page images as placeholders while reloading a document under the same key with the same page count to avoid a blank flash. [#933](https://github.com/espresso3389/pdfrx/pull/933)

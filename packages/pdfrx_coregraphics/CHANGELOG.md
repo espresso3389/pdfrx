@@ -1,3 +1,8 @@
+# 0.7.0
+
+- Implement `PdfPageImageObject.clipped` on iOS and macOS, intersecting image bounds with PDF clipping paths, form XObject `/BBox`, and the page `CropBox`, and supporting cropped bitmap decoding. [#938](https://github.com/espresso3389/pdfrx/issues/938)
+- Update to `pdfrx_engine` 0.11.0 for use with `pdfrx` 3.9.0.
+
 # 0.6.1
 
 - Support dark rendering on iOS and macOS. Both `darkMode` and `invertColors` invert the entire page, including embedded images. [#916](https://github.com/espresso3389/pdfrx/pull/916)
