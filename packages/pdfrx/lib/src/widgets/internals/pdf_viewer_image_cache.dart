@@ -152,8 +152,12 @@ class _PdfPageImageCache {
       final page = document.pages[pageNumber - 1];
       return !matches(pageImages[pageNumber], page) || !matches(pageImagesPartial[pageNumber], page);
     });
-    for (final image in [...pageImages.values, ...pageImagesPartial.values]) {
+    for (final image in pageImages.values) {
       image.isDirty = true;
+    }
+    for (final image in pageImagesPartial.values) {
+      image.isDirty = true;
+      image.isFromPreviousDocument = true;
     }
   }
 
@@ -343,6 +347,7 @@ class _PdfImageWithScale {
 class _PdfImageWithScaleAndRect extends _PdfImageWithScale {
   _PdfImageWithScaleAndRect(ui.Image image, this.region, {super.pageGeometry}) : super(image, region.scale);
   final PartialRenderingRegion region;
+  bool isFromPreviousDocument = false;
   Rect get rect => region.rect;
   int get left => region.x;
   int get top => region.y;

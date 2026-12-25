@@ -1041,8 +1041,15 @@ extension _PdfViewerRendering on _PdfViewerState {
     if (!isCurrent()) return null;
     // Recorded for PdfViewerController.visibleRenderState when no image can be produced for this request.
     void recordFailure() {
-      if (mounted && widget.params.isVisible && !cancellationToken.isCanceled) {
-        _recordRenderFailure(cache.partialRenderFailures, page.pageNumber, region);
+      if (!mounted || !widget.params.isVisible || cancellationToken.isCanceled) return;
+      final pageNumber = page.pageNumber;
+      _recordRenderFailure(cache.partialRenderFailures, pageNumber, region);
+      if (isCurrent() &&
+          cache.partialRenderFailures[pageNumber]?.exhausted == true &&
+          cache.pageImagesPartial[pageNumber]?.isFromPreviousDocument == true) {
+        // Reveal the current preview when a stale crop cannot be replaced.
+        cache.pageImagesPartial.remove(pageNumber)?.dispose();
+        _invalidate();
       }
     }
 
