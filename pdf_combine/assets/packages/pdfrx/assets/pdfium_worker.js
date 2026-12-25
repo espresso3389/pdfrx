@@ -2789,15 +2789,60 @@ function withImagePage(params, operation, unavailable) {
 function listPageImages(params) {
   return withImagePage(params, (api, page, scratch) => {
     const images = [];
-    function visit(obj, path, matrices) {
+    const intersect = (a, b) => [
+      Math.max(a[0], b[0]),
+      Math.min(a[1], b[1]),
+      Math.min(a[2], b[2]),
+      Math.max(a[3], b[3]),
+    ];
+    function applyClipPath(obj, matrices, clip) {
+      const clipPath = api.FPDFPageObj_GetClipPath(obj);
+      if (!clipPath) return clip;
+      const pathCount = api.FPDFClipPath_CountPaths(clipPath);
+      if (pathCount <= 0) return clip;
+      let result = clip;
+      for (let i = 0; i < pathCount; i++) {
+        const segCount = api.FPDFClipPath_CountPathSegments(clipPath, i);
+        if (segCount <= 0) continue;
+        let left = Infinity, top = -Infinity, right = -Infinity, bottom = Infinity;
+        let hasPoint = false;
+        for (let j = 0; j < segCount; j++) {
+          const seg = api.FPDFClipPath_GetPathSegment(clipPath, i, j);
+          if (!seg || !api.FPDFPathSegment_GetPoint(seg, scratch, scratch + 4)) continue;
+          const pt = new Float32Array(Pdfium.memory.buffer, scratch, 2);
+          let x = pt[0], y = pt[1];
+          for (const [a, b, c, d, e, f] of matrices) {
+            [x, y] = [a * x + c * y + e, b * x + d * y + f];
+          }
+          if (x < left) left = x;
+          if (x > right) right = x;
+          if (y < bottom) bottom = y;
+          if (y > top) top = y;
+          hasPoint = true;
+        }
+        if (hasPoint) {
+          result = intersect(result, [left, top, right, bottom]);
+        }
+      }
+      return result;
+    }
+
+    let initialClip = [-Infinity, Infinity, Infinity, -Infinity];
+    if (api.FPDF_GetPageBoundingBox(page, scratch)) {
+      const rect = new Float32Array(Pdfium.memory.buffer, scratch, 4);
+      initialClip = [rect[0], rect[1], rect[2], rect[3]];
+    }
+
+    function visit(obj, path, matrices, clip) {
       if (!obj) return;
       const type = api.FPDFPageObj_GetType(obj);
       if (type === 5 && path.length < 32) { // FPDF_PAGEOBJ_FORM
         if (!api.FPDFPageObj_GetMatrix(obj, scratch)) return;
         const matrix = Array.from(new Float32Array(Pdfium.memory.buffer, scratch, 6));
+        const formClip = applyClipPath(obj, matrices, clip);
         const parents = [matrix, ...matrices];
         const count = api.FPDFFormObj_CountObjects(obj);
-        for (let i = 0; i < count; i++) visit(api.FPDFFormObj_GetObject(obj, i), [...path, i], parents);
+        for (let i = 0; i < count; i++) visit(api.FPDFFormObj_GetObject(obj, i), [...path, i], parents, formClip);
       } else if (type === 3) { // FPDF_PAGEOBJ_IMAGE
         if (!api.FPDFImageObj_GetImagePixelSize(obj, scratch, scratch + 4)) return;
         const [width, height] = new Uint32Array(Pdfium.memory.buffer, scratch, 2);
@@ -2812,11 +2857,30 @@ function listPageImages(params) {
           xs.push(x);
           ys.push(y);
         }
-        images.push({ path, width, height, bounds: [Math.min(...xs), Math.max(...ys), Math.max(...xs), Math.min(...ys)] });
+        const bounds = [Math.min(...xs), Math.max(...ys), Math.max(...xs), Math.min(...ys)];
+        let transform = null;
+        if (api.FPDFPageObj_GetMatrix(obj, scratch)) {
+          let [a, b, c, d, e, f] = new Float32Array(Pdfium.memory.buffer, scratch, 6);
+          for (const [fa, fb, fc, fd, fe, ff] of matrices) {
+            [a, b, c, d, e, f] = [
+              fa * a + fc * b,
+              fb * a + fd * b,
+              fa * c + fc * d,
+              fb * c + fd * d,
+              fa * e + fc * f + fe,
+              fb * e + fd * f + ff,
+            ];
+          }
+          transform = [a, b, c, d, e, f];
+        }
+        const effectiveClip = applyClipPath(obj, matrices, clip);
+        const clipped = intersect(bounds, effectiveClip);
+        const clippedBounds = clipped[0] >= clipped[2] || clipped[1] <= clipped[3] ? null : clipped;
+        images.push({ path, width, height, bounds, clippedBounds, transform });
       }
     }
     const count = api.FPDFPage_CountObjects(page);
-    for (let i = 0; i < count; i++) visit(api.FPDFPage_GetObject(page, i), [i], []);
+    for (let i = 0; i < count; i++) visit(api.FPDFPage_GetObject(page, i), [i], [], initialClip);
     return { images };
   }, { images: [] });
 }
