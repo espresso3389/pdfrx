@@ -17,6 +17,7 @@ import 'package:synchronized/extension.dart';
 
 import '../font_environment.dart';
 import '../pdf_annotation.dart';
+import '../pdf_annotation_editor.dart';
 import '../pdf_dark_mode_tone_curve.dart';
 import '../pdf_datetime.dart';
 import '../pdf_dest.dart';
@@ -34,6 +35,7 @@ import '../pdf_page_image_object.dart';
 import '../pdf_page_proxies.dart';
 import '../pdf_page_status_change.dart';
 import '../pdf_permissions.dart';
+import '../pdf_point.dart';
 import '../pdf_rect.dart';
 import '../pdf_structure.dart';
 import '../pdf_text.dart';
@@ -2058,7 +2060,7 @@ class _DocumentPageArranger with ShuffleItemsInPlaceMixin {
 
 class _PdfPagePdfium extends PdfPage
     with PdfPageLinkCache
-    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
+    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource, PdfPageAnnotationEditor {
   @override
   final _PdfDocumentPdfium document;
   @override
@@ -2730,6 +2732,969 @@ class _PdfPagePdfium extends PdfPage
       default:
         return null;
     }
+  }
+
+  @override
+  Future<int?> addShapeAnnotation({
+    required PdfShapeAnnotationType type,
+    required PdfRect rect,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    int? fillColor,
+    String? note,
+  }) async {
+    if (document.isDisposed || !isLoaded) return null;
+    final left = (rect.left < rect.right ? rect.left : rect.right) + bbLeft;
+    final right = (rect.left < rect.right ? rect.right : rect.left) + bbLeft;
+    final bottom = (rect.bottom < rect.top ? rect.bottom : rect.top) + bbBottom;
+    final top = (rect.bottom < rect.top ? rect.top : rect.bottom) + bbBottom;
+    final subtype = type == PdfShapeAnnotationType.oval
+        ? pdfium_bindings.FPDF_ANNOT_CIRCLE
+        : pdfium_bindings.FPDF_ANNOT_SQUARE;
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          final fc = params.fillColor;
+          if (fc != null) {
+            annot = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+            if (annot == nullptr) return null;
+            final pad = params.strokeWidth.clamp(1.0, 24.0);
+            final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+            rectPtr.ref
+              ..left = params.left - pad
+              ..top = params.top + pad
+              ..right = params.right + pad
+              ..bottom = params.bottom - pad;
+            pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+            final path = pdfium.FPDFPageObj_CreateNewPath(params.left, params.bottom);
+            if (path == nullptr) return null;
+            if (params.isOval) {
+              final cx = (params.left + params.right) / 2;
+              final cy = (params.bottom + params.top) / 2;
+              final rx = (params.right - params.left) / 2;
+              final ry = (params.top - params.bottom) / 2;
+              const k = 0.5522847498;
+              final ox = rx * k;
+              final oy = ry * k;
+              pdfium.FPDFPath_MoveTo(path, cx, params.top);
+              pdfium.FPDFPath_BezierTo(path, cx + ox, params.top, params.right, cy + oy, params.right, cy);
+              pdfium.FPDFPath_BezierTo(path, params.right, cy - oy, cx + ox, params.bottom, cx, params.bottom);
+              pdfium.FPDFPath_BezierTo(path, cx - ox, params.bottom, params.left, cy - oy, params.left, cy);
+              pdfium.FPDFPath_BezierTo(path, params.left, cy + oy, cx - ox, params.top, cx, params.top);
+            } else {
+              pdfium.FPDFPath_LineTo(path, params.right, params.bottom);
+              pdfium.FPDFPath_LineTo(path, params.right, params.top);
+              pdfium.FPDFPath_LineTo(path, params.left, params.top);
+            }
+            pdfium.FPDFPath_Close(path);
+            pdfium.FPDFPath_SetDrawMode(path, pdfium_bindings.FPDF_FILLMODE_WINDING, 1);
+            pdfium.FPDFPageObj_SetStrokeWidth(path, params.strokeWidth);
+            pdfium.FPDFPageObj_SetStrokeColor(
+              path,
+              (params.color >> 16) & 0xFF,
+              (params.color >> 8) & 0xFF,
+              params.color & 0xFF,
+              (params.color >> 24) & 0xFF,
+            );
+            pdfium.FPDFPageObj_SetFillColor(path, (fc >> 16) & 0xFF, (fc >> 8) & 0xFF, fc & 0xFF, (fc >> 24) & 0xFF);
+            pdfium.FPDFAnnot_AppendObject(annot, path);
+          } else {
+            annot = pdfium.FPDFPage_CreateAnnot(page, params.subtype);
+            if (annot == nullptr) return null;
+            final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+            rectPtr.ref
+              ..left = params.left
+              ..top = params.top
+              ..right = params.right
+              ..bottom = params.bottom;
+            pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+            pdfium.FPDFAnnot_SetBorder(annot, 0.0, 0.0, params.strokeWidth);
+            pdfium.FPDFAnnot_SetColor(
+              annot,
+              pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color,
+              (params.color >> 16) & 0xFF,
+              (params.color >> 8) & 0xFF,
+              params.color & 0xFF,
+              (params.color >> 24) & 0xFF,
+            );
+          }
+          if (params.note case final noteText? when noteText.isNotEmpty) {
+            pdfium.FPDFAnnot_SetStringValue(
+              annot,
+              'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+              noteText.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+            );
+          }
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        subtype: subtype,
+        isOval: type == PdfShapeAnnotationType.oval,
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        strokeWidth: strokeWidth,
+        color: color,
+        fillColor: fillColor,
+        note: note,
+      ),
+    );
+  }
+
+  @override
+  Future<int?> addLineAnnotation({
+    required PdfPoint start,
+    required PdfPoint end,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) => addInkStrokeAnnotation(points: [start, end], color: color, strokeWidth: strokeWidth, note: note);
+
+  @override
+  Future<int?> addInkStrokeAnnotation({
+    required List<PdfPoint> points,
+    int color = 0xFFFF2D20,
+    double strokeWidth = 2.0,
+    String? note,
+  }) async {
+    if (document.isDisposed || !isLoaded || points.length < 2) return null;
+    final xs = [for (final p in points) p.x + bbLeft];
+    final ys = [for (final p in points) p.y + bbBottom];
+    final pad = (strokeWidth * 0.75).clamp(4.0, 48.0);
+    final left = xs.reduce(min) - pad;
+    final right = xs.reduce(max) + pad;
+    final bottom = ys.reduce(min) - pad;
+    final top = ys.reduce(max) + pad;
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          annot = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+          if (annot == nullptr) return null;
+          final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+          rectPtr.ref
+            ..left = params.left
+            ..top = params.top
+            ..right = params.right
+            ..bottom = params.bottom;
+          pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+          final path = pdfium.FPDFPageObj_CreateNewPath(params.xs[0], params.ys[0]);
+          if (path == nullptr) return null;
+          for (var i = 1; i < params.xs.length; i++) {
+            pdfium.FPDFPath_LineTo(path, params.xs[i], params.ys[i]);
+          }
+          pdfium.FPDFPath_SetDrawMode(path, pdfium_bindings.FPDF_FILLMODE_NONE, 1);
+          pdfium.FPDFPageObj_SetStrokeWidth(path, params.strokeWidth);
+          pdfium.FPDFPageObj_SetLineCap(path, 1);
+          pdfium.FPDFPageObj_SetLineJoin(path, 1);
+          pdfium.FPDFPageObj_SetStrokeColor(
+            path,
+            (params.color >> 16) & 0xFF,
+            (params.color >> 8) & 0xFF,
+            params.color & 0xFF,
+            (params.color >> 24) & 0xFF,
+          );
+          pdfium.FPDFAnnot_AppendObject(annot, path);
+          pdfium.FPDFAnnot_SetStringValue(
+            annot,
+            'Subj'.toNativeUtf8(allocator: arena).cast<Char>(),
+            'chintok_ink'.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+          );
+          if (params.note case final noteText? when noteText.isNotEmpty) {
+            pdfium.FPDFAnnot_SetStringValue(
+              annot,
+              'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+              noteText.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+            );
+          }
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        xs: xs,
+        ys: ys,
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        strokeWidth: strokeWidth,
+        color: color,
+        note: note,
+      ),
+    );
+  }
+
+  @override
+  Future<int?> addPathAnnotation({
+    required List<PdfPoint> points,
+    bool closed = true,
+    int color = 0xFFFF2D20,
+    int? fillColor,
+    double strokeWidth = 2.0,
+    String? note,
+  }) async {
+    if (document.isDisposed || !isLoaded || points.length < 2) return null;
+    final xs = [for (final p in points) p.x + bbLeft];
+    final ys = [for (final p in points) p.y + bbBottom];
+    final pad = (strokeWidth * 1.5).clamp(4.0, 32.0);
+    final left = xs.reduce(min) - pad;
+    final right = xs.reduce(max) + pad;
+    final bottom = ys.reduce(min) - pad;
+    final top = ys.reduce(max) + pad;
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          annot = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+          if (annot == nullptr) return null;
+          final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+          rectPtr.ref
+            ..left = params.left
+            ..top = params.top
+            ..right = params.right
+            ..bottom = params.bottom;
+          pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+          final path = pdfium.FPDFPageObj_CreateNewPath(params.xs[0], params.ys[0]);
+          if (path == nullptr) return null;
+          for (var i = 1; i < params.xs.length; i++) {
+            pdfium.FPDFPath_LineTo(path, params.xs[i], params.ys[i]);
+          }
+          if (params.closed) pdfium.FPDFPath_Close(path);
+          pdfium.FPDFPath_SetDrawMode(
+            path,
+            params.fillColor != null ? pdfium_bindings.FPDF_FILLMODE_WINDING : pdfium_bindings.FPDF_FILLMODE_NONE,
+            1,
+          );
+          pdfium.FPDFPageObj_SetStrokeWidth(path, params.strokeWidth);
+          pdfium.FPDFPageObj_SetLineCap(path, 1);
+          pdfium.FPDFPageObj_SetLineJoin(path, 1);
+          pdfium.FPDFPageObj_SetStrokeColor(
+            path,
+            (params.color >> 16) & 0xFF,
+            (params.color >> 8) & 0xFF,
+            params.color & 0xFF,
+            (params.color >> 24) & 0xFF,
+          );
+          if (params.fillColor case final fc?) {
+            pdfium.FPDFPageObj_SetFillColor(path, (fc >> 16) & 0xFF, (fc >> 8) & 0xFF, fc & 0xFF, (fc >> 24) & 0xFF);
+          }
+          pdfium.FPDFAnnot_AppendObject(annot, path);
+          if (params.note case final noteText? when noteText.isNotEmpty) {
+            pdfium.FPDFAnnot_SetStringValue(
+              annot,
+              'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+              noteText.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+            );
+          }
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        xs: xs,
+        ys: ys,
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        closed: closed,
+        strokeWidth: strokeWidth,
+        color: color,
+        fillColor: fillColor,
+        note: note,
+      ),
+    );
+  }
+
+  @override
+  Future<int?> addTextMarkupAnnotation({
+    required PdfTextMarkupAnnotationType type,
+    required List<PdfRect> rects,
+    int color = 0xFFFF8C00,
+    String? note,
+  }) async {
+    if (document.isDisposed || !isLoaded || rects.isEmpty) return null;
+    final lefts = <double>[];
+    final tops = <double>[];
+    final rights = <double>[];
+    final bottoms = <double>[];
+    var minL = double.infinity;
+    var maxT = double.negativeInfinity;
+    var maxR = double.negativeInfinity;
+    var minB = double.infinity;
+    for (final r in rects) {
+      final l = (r.left < r.right ? r.left : r.right) + bbLeft;
+      final ri = (r.left < r.right ? r.right : r.left) + bbLeft;
+      final b = (r.bottom < r.top ? r.bottom : r.top) + bbBottom;
+      final t = (r.bottom < r.top ? r.top : r.bottom) + bbBottom;
+      lefts.add(l);
+      tops.add(t);
+      rights.add(ri);
+      bottoms.add(b);
+      if (l < minL) minL = l;
+      if (t > maxT) maxT = t;
+      if (ri > maxR) maxR = ri;
+      if (b < minB) minB = b;
+    }
+    final subtype = switch (type) {
+      PdfTextMarkupAnnotationType.highlight => pdfium_bindings.FPDF_ANNOT_HIGHLIGHT,
+      PdfTextMarkupAnnotationType.underline => pdfium_bindings.FPDF_ANNOT_UNDERLINE,
+      PdfTextMarkupAnnotationType.strikethrough => pdfium_bindings.FPDF_ANNOT_STRIKEOUT,
+      PdfTextMarkupAnnotationType.squiggly => pdfium_bindings.FPDF_ANNOT_SQUIGGLY,
+    };
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          annot = pdfium.FPDFPage_CreateAnnot(page, params.subtype);
+          if (annot == nullptr) return null;
+
+          final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+          rectPtr.ref
+            ..left = params.minL
+            ..top = params.maxT
+            ..right = params.maxR
+            ..bottom = params.minB;
+          pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+          final quad = arena<pdfium_bindings.FS_QUADPOINTSF>();
+          for (var i = 0; i < params.lefts.length; i++) {
+            final l = params.lefts[i];
+            final t = params.tops[i];
+            final r = params.rights[i];
+            final b = params.bottoms[i];
+            quad.ref
+              ..x1 = l
+              ..y1 = t
+              ..x2 = r
+              ..y2 = t
+              ..x3 = l
+              ..y3 = b
+              ..x4 = r
+              ..y4 = b;
+            pdfium.FPDFAnnot_AppendAttachmentPoints(annot, quad);
+          }
+
+          final a = (params.color >>> 24) & 0xFF;
+          final cr = (params.color >>> 16) & 0xFF;
+          final cg = (params.color >>> 8) & 0xFF;
+          final cb = params.color & 0xFF;
+          pdfium.FPDFAnnot_SetColor(
+            annot,
+            pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color,
+            cr,
+            cg,
+            cb,
+            a,
+          );
+
+          if (params.note case final noteText? when noteText.isNotEmpty) {
+            pdfium.FPDFAnnot_SetStringValue(
+              annot,
+              'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+              noteText.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+            );
+          }
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        subtype: subtype,
+        lefts: lefts,
+        tops: tops,
+        rights: rights,
+        bottoms: bottoms,
+        minL: minL,
+        maxT: maxT,
+        maxR: maxR,
+        minB: minB,
+        color: color,
+        note: note,
+      ),
+    );
+  }
+
+  @override
+  Future<int?> addStickyNoteAnnotation({
+    required PdfRect rect,
+    int color = 0xFFFF8C00,
+    String? note,
+    PdfPoint? cardOffset,
+  }) async {
+    if (document.isDisposed || !isLoaded) return null;
+    final left = (rect.left < rect.right ? rect.left : rect.right) + bbLeft;
+    final right = (rect.left < rect.right ? rect.right : rect.left) + bbLeft;
+    final bottom = (rect.bottom < rect.top ? rect.bottom : rect.top) + bbBottom;
+    final top = (rect.bottom < rect.top ? rect.top : rect.bottom) + bbBottom;
+    final dxStr = cardOffset == null ? '' : cardOffset.x.toStringAsFixed(2);
+    final dyStr = cardOffset == null ? '' : cardOffset.y.toStringAsFixed(2);
+    final subj = 'chintok_note:$dxStr,$dyStr,${color.toRadixString(16)}';
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = _loadPageForFontReport(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          annot = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+          if (annot == nullptr) return null;
+          final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+          rectPtr.ref
+            ..left = params.left
+            ..top = params.top
+            ..right = params.right
+            ..bottom = params.bottom;
+          pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+          final l = params.left + 1.5;
+          final r = params.right - 1.5;
+          final b = params.bottom + 1.5;
+          final t = params.top - 1.5;
+          final w = r - l;
+          final h = t - b;
+          final bodyBottom = b + h * 0.24;
+          final cr = (params.color >> 16) & 0xFF;
+          final cg = (params.color >> 8) & 0xFF;
+          final cb = params.color & 0xFF;
+
+          final bubble = pdfium.FPDFPageObj_CreateNewPath(l + 2.5, t);
+          if (bubble != nullptr) {
+            pdfium.FPDFPath_LineTo(bubble, r - 2.5, t);
+            pdfium.FPDFPath_LineTo(bubble, r, t - 2.5);
+            pdfium.FPDFPath_LineTo(bubble, r, bodyBottom + 2.5);
+            pdfium.FPDFPath_LineTo(bubble, r - 2.5, bodyBottom);
+            pdfium.FPDFPath_LineTo(bubble, l + w * 0.42, bodyBottom);
+            pdfium.FPDFPath_LineTo(bubble, l + w * 0.22, b);
+            pdfium.FPDFPath_LineTo(bubble, l + w * 0.24, bodyBottom);
+            pdfium.FPDFPath_LineTo(bubble, l + 2.5, bodyBottom);
+            pdfium.FPDFPath_LineTo(bubble, l, bodyBottom + 2.5);
+            pdfium.FPDFPath_LineTo(bubble, l, t - 2.5);
+            pdfium.FPDFPath_Close(bubble);
+            pdfium.FPDFPath_SetDrawMode(bubble, pdfium_bindings.FPDF_FILLMODE_WINDING, 1);
+            pdfium.FPDFPageObj_SetFillColor(bubble, cr, cg, cb, 255);
+            pdfium.FPDFPageObj_SetStrokeColor(bubble, 35, 35, 38, 255);
+            pdfium.FPDFPageObj_SetStrokeWidth(bubble, 1.1);
+            pdfium.FPDFPageObj_SetLineJoin(bubble, 1);
+            pdfium.FPDFAnnot_AppendObject(annot, bubble);
+          }
+
+          final lx = l + w * 0.22;
+          final rx = r - w * 0.22;
+          if (rx > lx) {
+            for (final f in const [0.24, 0.40, 0.56]) {
+              final y = t - h * f;
+              final endX = f == 0.56 ? lx + (rx - lx) * 0.65 : rx;
+              final line = pdfium.FPDFPageObj_CreateNewPath(lx, y);
+              if (line != nullptr) {
+                pdfium.FPDFPath_LineTo(line, endX, y);
+                pdfium.FPDFPath_SetDrawMode(line, pdfium_bindings.FPDF_FILLMODE_NONE, 1);
+                pdfium.FPDFPageObj_SetStrokeColor(line, 35, 35, 38, 255);
+                pdfium.FPDFPageObj_SetStrokeWidth(line, 1.0);
+                pdfium.FPDFPageObj_SetLineCap(line, 1);
+                pdfium.FPDFAnnot_AppendObject(annot, line);
+              }
+            }
+          }
+
+          pdfium.FPDFAnnot_SetStringValue(
+            annot,
+            'Subj'.toNativeUtf8(allocator: arena).cast<Char>(),
+            params.subj.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+          );
+          if (params.note case final noteText? when noteText.isNotEmpty) {
+            pdfium.FPDFAnnot_SetStringValue(
+              annot,
+              'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+              noteText.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+            );
+          }
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        left: left,
+        top: top,
+        right: right,
+        bottom: bottom,
+        color: color,
+        note: note,
+        subj: subj,
+      ),
+    );
+  }
+
+  List<String> _wrapTextBoxLines(String text, double maxWidth, double fontSize) {
+    final charW = (fontSize * 0.54).clamp(2.0, 200.0);
+    final maxChars = (maxWidth / charW).floor().clamp(1, 2000);
+    final lines = <String>[];
+    for (final para in text.split('\n')) {
+      if (para.isEmpty) {
+        lines.add('');
+        continue;
+      }
+      var current = '';
+      for (final word in para.split(' ')) {
+        if (current.isEmpty) {
+          if (word.length <= maxChars) {
+            current = word;
+          } else {
+            for (var i = 0; i < word.length; i += maxChars) {
+              final chunk = word.substring(i, min(i + maxChars, word.length));
+              if (i + maxChars < word.length) {
+                lines.add(chunk);
+              } else {
+                current = chunk;
+              }
+            }
+          }
+        } else if (current.length + 1 + word.length <= maxChars) {
+          current = '$current $word';
+        } else {
+          lines.add(current);
+          current = word;
+        }
+      }
+      if (current.isNotEmpty) lines.add(current);
+    }
+    return lines.isEmpty ? [''] : lines;
+  }
+
+  @override
+  Future<int?> addTextBoxAnnotation({
+    required PdfRect rect,
+    required String text,
+    int color = 0xFF1C1C1E,
+    double fontSize = 14.0,
+    double rotationDegrees = 0.0,
+  }) async {
+    if (document.isDisposed || !isLoaded) return null;
+    final l = rect.left < rect.right ? rect.left : rect.right;
+    final r = rect.left > rect.right ? rect.left : rect.right;
+    final b = rect.bottom < rect.top ? rect.bottom : rect.top;
+    final t = rect.bottom > rect.top ? rect.bottom : rect.top;
+    final w = (r - l).abs();
+    final h = (t - b).abs();
+    final lines = _wrapTextBoxLines(text, (w - 8.0).clamp(16.0, w), fontSize);
+    final colorHex = color.toRadixString(16).padLeft(8, '0');
+    final subj =
+        'chintok_text:${fontSize.toStringAsFixed(1)},${rotationDegrees.toStringAsFixed(1)},${w.toStringAsFixed(1)},${h.toStringAsFixed(1)},$colorHex';
+
+    return await document._computeWithArena(
+      (arena, params) {
+        pdfium_bindings.FPDF_PAGE page = nullptr;
+        pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+        try {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+          page = pdfium.FPDF_LoadPage(doc, params.pageNumber - 1);
+          if (page == nullptr) return null;
+          annot = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+          if (annot == nullptr) return null;
+
+          final rad = -params.rotationDegrees * pi / 180.0;
+          final cosA = cos(rad);
+          final sinA = sin(rad);
+          final cx = (params.left + params.right) / 2.0;
+          final cy = (params.bottom + params.top) / 2.0;
+
+          // Compute rotated bounding rect so PDFium does not clip rotated text.
+          final corners = [
+            (params.left, params.bottom),
+            (params.right, params.bottom),
+            (params.right, params.top),
+            (params.left, params.top),
+          ];
+          var minX = double.infinity;
+          var maxX = -double.infinity;
+          var minY = double.infinity;
+          var maxY = -double.infinity;
+          for (final (px, py) in corners) {
+            final dx = px - cx;
+            final dy = py - cy;
+            final rx = cx + dx * cosA - dy * sinA;
+            final ry = cy + dx * sinA + dy * cosA;
+            if (rx < minX) minX = rx;
+            if (rx > maxX) maxX = rx;
+            if (ry < minY) minY = ry;
+            if (ry > maxY) maxY = ry;
+          }
+          final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+          rectPtr.ref.left = minX;
+          rectPtr.ref.top = maxY;
+          rectPtr.ref.right = maxX;
+          rectPtr.ref.bottom = minY;
+          pdfium.FPDFAnnot_SetRect(annot, rectPtr);
+
+          final ca = (params.color >> 24) & 0xFF;
+          final cr = (params.color >> 16) & 0xFF;
+          final cg = (params.color >> 8) & 0xFF;
+          final cb = params.color & 0xFF;
+          final lineH = params.fontSize * 1.25;
+          final fontPtr = 'Helvetica'.toNativeUtf8(allocator: arena).cast<Char>();
+
+          for (var i = 0; i < params.lines.length; i++) {
+            final line = params.lines[i];
+            if (line.isEmpty) continue;
+            final lx = params.left + 4.0;
+            final ly = params.top - 4.0 - params.fontSize * 0.9 - i * lineH;
+            if (ly < params.bottom - params.fontSize) break;
+            final textObj = pdfium.FPDFPageObj_NewTextObj(doc, fontPtr, params.fontSize);
+            if (textObj == nullptr) continue;
+            pdfium.FPDFText_SetText(textObj, line.toNativeUtf16(allocator: arena).cast<UnsignedShort>());
+            pdfium.FPDFPageObj_SetFillColor(textObj, cr, cg, cb, ca);
+            final dx = lx - cx;
+            final dy = ly - cy;
+            final rx = cx + dx * cosA - dy * sinA;
+            final ry = cy + dx * sinA + dy * cosA;
+            pdfium.FPDFPageObj_Transform(textObj, cosA, sinA, -sinA, cosA, rx, ry);
+            pdfium.FPDFAnnot_AppendObject(annot, textObj);
+          }
+
+          pdfium.FPDFAnnot_SetStringValue(
+            annot,
+            'Subj'.toNativeUtf8(allocator: arena).cast<Char>(),
+            params.subj.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+          );
+          pdfium.FPDFAnnot_SetStringValue(
+            annot,
+            'Contents'.toNativeUtf8(allocator: arena).cast<Char>(),
+            params.text.toNativeUtf16(allocator: arena).cast<UnsignedShort>(),
+          );
+          return pdfium.FPDFPage_GetAnnotCount(page) - 1;
+        } finally {
+          if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+          if (page != nullptr) pdfium.FPDF_ClosePage(page);
+        }
+      },
+      (
+        document: document.document.address,
+        pageNumber: pageNumber,
+        left: l + bbLeft,
+        top: t + bbBottom,
+        right: r + bbLeft,
+        bottom: b + bbBottom,
+        color: color,
+        fontSize: fontSize,
+        rotationDegrees: rotationDegrees,
+        lines: lines,
+        text: text,
+        subj: subj,
+      ),
+    );
+  }
+
+  @override
+  Future<List<PdfEditableAnnotation>> loadEditableAnnotations() async {
+    if (document.isDisposed || !isLoaded) return const [];
+    return await document._computeWithArena((arena, params) {
+      pdfium_bindings.FPDF_PAGE page = nullptr;
+      try {
+        final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+        page = _loadPageForFontReport(doc, params.pageNumber - 1);
+        if (page == nullptr) return const <PdfEditableAnnotation>[];
+        final count = pdfium.FPDFPage_GetAnnotCount(page);
+        final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+        final r = arena<UnsignedInt>();
+        final g = arena<UnsignedInt>();
+        final b = arena<UnsignedInt>();
+        final a = arena<UnsignedInt>();
+        final hr = arena<Float>();
+        final vr = arena<Float>();
+        final bw = arena<Float>();
+        final result = <PdfEditableAnnotation>[];
+
+        for (var i = 0; i < count; i++) {
+          final annot = pdfium.FPDFPage_GetAnnot(page, i);
+          if (annot == nullptr) continue;
+          try {
+            final sub = pdfium.FPDFAnnot_GetSubtype(annot);
+            final subjStr = _getAnnotField('Subj', annot, arena);
+            final isStampInk = sub == pdfium_bindings.FPDF_ANNOT_STAMP && subjStr == 'chintok_ink';
+            final isStampNote =
+                sub == pdfium_bindings.FPDF_ANNOT_STAMP && (subjStr?.startsWith('chintok_note:') ?? false);
+            final isStampText =
+                sub == pdfium_bindings.FPDF_ANNOT_STAMP && (subjStr?.startsWith('chintok_text:') ?? false);
+            final editableSub = switch (sub) {
+              pdfium_bindings.FPDF_ANNOT_SQUARE => PdfEditableAnnotSubtype.rectangle,
+              pdfium_bindings.FPDF_ANNOT_CIRCLE => PdfEditableAnnotSubtype.oval,
+              pdfium_bindings.FPDF_ANNOT_INK => PdfEditableAnnotSubtype.ink,
+              pdfium_bindings.FPDF_ANNOT_STAMP =>
+                isStampNote
+                    ? PdfEditableAnnotSubtype.stickyNote
+                    : (isStampText
+                          ? PdfEditableAnnotSubtype.freeText
+                          : (isStampInk ? PdfEditableAnnotSubtype.ink : PdfEditableAnnotSubtype.rectangle)),
+              pdfium_bindings.FPDF_ANNOT_HIGHLIGHT => PdfEditableAnnotSubtype.highlight,
+              pdfium_bindings.FPDF_ANNOT_UNDERLINE => PdfEditableAnnotSubtype.underline,
+              pdfium_bindings.FPDF_ANNOT_STRIKEOUT => PdfEditableAnnotSubtype.strikethrough,
+              pdfium_bindings.FPDF_ANNOT_SQUIGGLY => PdfEditableAnnotSubtype.squiggly,
+              pdfium_bindings.FPDF_ANNOT_TEXT => PdfEditableAnnotSubtype.stickyNote,
+              _ => null,
+            };
+            if (editableSub == null) continue;
+            if (pdfium.FPDFAnnot_GetRect(annot, rectPtr) == 0) continue;
+            final pdfRect = PdfRect(
+              rectPtr.ref.left - params.bbLeft,
+              rectPtr.ref.top - params.bbBottom,
+              rectPtr.ref.right - params.bbLeft,
+              rectPtr.ref.bottom - params.bbBottom,
+            );
+            var color = 0xFFFF2D20;
+            final gotAnnotColor =
+                pdfium.FPDFAnnot_GetColor(
+                  annot,
+                  pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color,
+                  r,
+                  g,
+                  b,
+                  a,
+                ) !=
+                0;
+            if (gotAnnotColor) {
+              color = ((a.value & 0xFF) << 24) | ((r.value & 0xFF) << 16) | ((g.value & 0xFF) << 8) | (b.value & 0xFF);
+            } else if (pdfium.FPDFAnnot_GetObjectCount(annot) > 0) {
+              final obj = pdfium.FPDFAnnot_GetObject(annot, 0);
+              if (obj != nullptr) {
+                final preferFill =
+                    sub == pdfium_bindings.FPDF_ANNOT_HIGHLIGHT || sub == pdfium_bindings.FPDF_ANNOT_TEXT;
+                final ok = preferFill
+                    ? (pdfium.FPDFPageObj_GetFillColor(obj, r, g, b, a) != 0 ||
+                          pdfium.FPDFPageObj_GetStrokeColor(obj, r, g, b, a) != 0)
+                    : (pdfium.FPDFPageObj_GetStrokeColor(obj, r, g, b, a) != 0 ||
+                          pdfium.FPDFPageObj_GetFillColor(obj, r, g, b, a) != 0);
+                if (ok) {
+                  color =
+                      ((a.value & 0xFF) << 24) | ((r.value & 0xFF) << 16) | ((g.value & 0xFF) << 8) | (b.value & 0xFF);
+                }
+              }
+            }
+            int? fillColor;
+            if (sub == pdfium_bindings.FPDF_ANNOT_STAMP && pdfium.FPDFAnnot_GetObjectCount(annot) > 0) {
+              final obj = pdfium.FPDFAnnot_GetObject(annot, 0);
+              if (obj != nullptr) {
+                if (pdfium.FPDFPageObj_GetStrokeColor(obj, r, g, b, a) != 0) {
+                  color =
+                      ((a.value & 0xFF) << 24) | ((r.value & 0xFF) << 16) | ((g.value & 0xFF) << 8) | (b.value & 0xFF);
+                }
+                if (pdfium.FPDFPageObj_GetFillColor(obj, r, g, b, a) != 0 && (a.value & 0xFF) > 0) {
+                  fillColor =
+                      ((a.value & 0xFF) << 24) | ((r.value & 0xFF) << 16) | ((g.value & 0xFF) << 8) | (b.value & 0xFF);
+                }
+              }
+            } else if (pdfium.FPDFAnnot_GetColor(
+                      annot,
+                      pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_InteriorColor,
+                      r,
+                      g,
+                      b,
+                      a,
+                    ) !=
+                    0 &&
+                (a.value & 0xFF) > 0) {
+              fillColor =
+                  ((a.value & 0xFF) << 24) | ((r.value & 0xFF) << 16) | ((g.value & 0xFF) << 8) | (b.value & 0xFF);
+            }
+            var strokeWidth = 2.0;
+            if (sub == pdfium_bindings.FPDF_ANNOT_STAMP && pdfium.FPDFAnnot_GetObjectCount(annot) > 0) {
+              final obj = pdfium.FPDFAnnot_GetObject(annot, 0);
+              if (obj != nullptr && pdfium.FPDFPageObj_GetStrokeWidth(obj, bw) != 0 && bw.value > 0) {
+                strokeWidth = bw.value;
+              }
+            } else if (pdfium.FPDFAnnot_GetBorder(annot, hr, vr, bw) != 0 && bw.value > 0) {
+              strokeWidth = bw.value;
+            }
+            final inkPts = <PdfPoint>[];
+            if (editableSub == PdfEditableAnnotSubtype.ink) {
+              if (sub == pdfium_bindings.FPDF_ANNOT_STAMP && pdfium.FPDFAnnot_GetObjectCount(annot) > 0) {
+                final obj = pdfium.FPDFAnnot_GetObject(annot, 0);
+                if (obj != nullptr) {
+                  final segCount = pdfium.FPDFPath_CountSegments(obj);
+                  final px = arena<Float>();
+                  final py = arena<Float>();
+                  for (var k = 0; k < segCount; k++) {
+                    final seg = pdfium.FPDFPath_GetPathSegment(obj, k);
+                    if (seg != nullptr && pdfium.FPDFPathSegment_GetPoint(seg, px, py) != 0) {
+                      inkPts.add(PdfPoint(px.value - params.bbLeft, py.value - params.bbBottom));
+                    }
+                  }
+                }
+              } else if (pdfium.FPDFAnnot_GetInkListCount(annot) > 0) {
+                final ptCount = pdfium.FPDFAnnot_GetInkListPath(annot, 0, nullptr, 0);
+                if (ptCount > 0) {
+                  final ptsPtr = arena<pdfium_bindings.FS_POINTF>(ptCount);
+                  pdfium.FPDFAnnot_GetInkListPath(annot, 0, ptsPtr, ptCount);
+                  for (var k = 0; k < ptCount; k++) {
+                    inkPts.add(PdfPoint(ptsPtr[k].x - params.bbLeft, ptsPtr[k].y - params.bbBottom));
+                  }
+                }
+              }
+            }
+            final quadRects = <PdfRect>[];
+            if ((editableSub == PdfEditableAnnotSubtype.highlight ||
+                    editableSub == PdfEditableAnnotSubtype.underline ||
+                    editableSub == PdfEditableAnnotSubtype.strikethrough ||
+                    editableSub == PdfEditableAnnotSubtype.squiggly) &&
+                pdfium.FPDFAnnot_HasAttachmentPoints(annot) != 0) {
+              final qCount = pdfium.FPDFAnnot_CountAttachmentPoints(annot);
+              final quadPtr = arena<pdfium_bindings.FS_QUADPOINTSF>();
+              for (var q = 0; q < qCount; q++) {
+                if (pdfium.FPDFAnnot_GetAttachmentPoints(annot, q, quadPtr) != 0) {
+                  final qr = quadPtr.ref;
+                  final xs = [qr.x1, qr.x2, qr.x3, qr.x4];
+                  final ys = [qr.y1, qr.y2, qr.y3, qr.y4];
+                  var minX = xs.first;
+                  var maxX = xs.first;
+                  var minY = ys.first;
+                  var maxY = ys.first;
+                  for (final x in xs) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                  }
+                  for (final y in ys) {
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                  }
+                  quadRects.add(
+                    PdfRect(minX - params.bbLeft, maxY - params.bbBottom, maxX - params.bbLeft, minY - params.bbBottom),
+                  );
+                }
+              }
+            }
+            PdfPoint? cardOffset;
+            if (editableSub == PdfEditableAnnotSubtype.stickyNote &&
+                subjStr != null &&
+                subjStr.startsWith('chintok_note:')) {
+              final parts = subjStr.substring('chintok_note:'.length).split(',');
+              if (parts.length >= 2) {
+                final dx = double.tryParse(parts[0]);
+                final dy = double.tryParse(parts[1]);
+                if (dx != null && dy != null) cardOffset = PdfPoint(dx, dy);
+              }
+              if (parts.length >= 3) {
+                final parsedColor = int.tryParse(parts[2], radix: 16);
+                if (parsedColor != null) color = parsedColor;
+              }
+            }
+            var fontSize = 14.0;
+            var rotationDegrees = 0.0;
+            var finalRect = pdfRect;
+            if (editableSub == PdfEditableAnnotSubtype.freeText &&
+                subjStr != null &&
+                subjStr.startsWith('chintok_text:')) {
+              final parts = subjStr.substring('chintok_text:'.length).split(',');
+              if (parts.isNotEmpty) {
+                fontSize = double.tryParse(parts[0]) ?? 14.0;
+              }
+              if (parts.length >= 2) {
+                rotationDegrees = double.tryParse(parts[1]) ?? 0.0;
+              }
+              if (parts.length >= 4) {
+                final w = double.tryParse(parts[2]);
+                final h = double.tryParse(parts[3]);
+                if (w != null && h != null) {
+                  final cx = (pdfRect.left + pdfRect.right) / 2.0;
+                  final cy = (pdfRect.bottom + pdfRect.top) / 2.0;
+                  finalRect = PdfRect(cx - w / 2.0, cy + h / 2.0, cx + w / 2.0, cy - h / 2.0);
+                }
+              }
+              if (parts.length >= 5) {
+                final parsedColor = int.tryParse(parts[4], radix: 16);
+                if (parsedColor != null) color = parsedColor;
+              }
+            }
+            result.add(
+              PdfEditableAnnotation(
+                annotIndex: i,
+                pageNumber: params.pageNumber,
+                subtype: editableSub,
+                rect: finalRect,
+                color: color,
+                strokeWidth: strokeWidth,
+                fillColor: fillColor,
+                note: _getAnnotField('Contents', annot, arena),
+                inkPoints: inkPts,
+                quadRects: quadRects,
+                cardOffset: cardOffset,
+                fontSize: fontSize,
+                rotationDegrees: rotationDegrees,
+              ),
+            );
+          } finally {
+            pdfium.FPDFPage_CloseAnnot(annot);
+          }
+        }
+        return result;
+      } finally {
+        if (page != nullptr) pdfium.FPDF_ClosePage(page);
+      }
+    }, (document: document.document.address, pageNumber: pageNumber, bbLeft: bbLeft, bbBottom: bbBottom));
+  }
+
+  @override
+  Future<bool> removeAnnotation(int annotIndex) async {
+    if (document.isDisposed || !isLoaded || annotIndex < 0) return false;
+    return await document._computeWithArena((arena, params) {
+      pdfium_bindings.FPDF_PAGE page = nullptr;
+      try {
+        final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+        page = _loadPageForFontReport(doc, params.pageNumber - 1);
+        if (page == nullptr) return false;
+        return pdfium.FPDFPage_RemoveAnnot(page, params.annotIndex) != 0;
+      } finally {
+        if (page != nullptr) pdfium.FPDF_ClosePage(page);
+      }
+    }, (document: document.document.address, pageNumber: pageNumber, annotIndex: annotIndex));
   }
 
   static PdfRect _rectFromLTRBBuffer(Pointer<Double> buffer, double bbLeft, double bbBottom) {

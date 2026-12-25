@@ -25,7 +25,13 @@ extension _PdfViewerNavigation on _PdfViewerState {
   void _settle() {
     _settleTimer = null;
     final paging = _paging;
-    if (!mounted || !_settlePending || paging == null || !widget.params.isVisible) return;
+    if (!mounted ||
+        !_settlePending ||
+        paging == null ||
+        paging.transition == PdfPagingTransition.pageCurl ||
+        !widget.params.isVisible) {
+      return;
+    }
     // Still moving; the next matrix change or interaction end reschedules.
     if (_isInteractionGoingOn ||
         _animController.isAnimating ||
@@ -299,6 +305,7 @@ extension _PdfViewerNavigation on _PdfViewerState {
     final paging = _paging;
     final layout = _layout;
     if (paging == null ||
+        paging.transition == PdfPagingTransition.pageCurl ||
         startView == null ||
         startZoom == null ||
         layout == null ||
@@ -543,7 +550,8 @@ extension _PdfViewerNavigation on _PdfViewerState {
       HardwareKeyboard.instance.isControlPressed && !widget.params.scaleEnabled;
 
   void _onWheelDelta(PointerScrollEvent event) {
-    if (_ignoresWheelDelta(event)) {
+    if (_ignoresWheelDelta(event) ||
+        (!HardwareKeyboard.instance.isControlPressed && _isPageCurlMode && !_isPageCurlZoomedIn)) {
       return;
     }
 

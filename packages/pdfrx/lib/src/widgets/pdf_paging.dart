@@ -39,12 +39,25 @@ import 'pdf_viewer_params.dart';
 ///   [PdfViewerController.setZoom] land on a settled position, keeping the target page in view.
 ///   [PdfViewerController.goTo], [PdfViewerController.goToPosition] and setting
 ///   [PdfViewerController.value] go exactly where they are told.
+/// Transition style used by [PdfPaging].
+enum PdfPagingTransition {
+  /// Standard continuous/snap slide transition.
+  slide,
+
+  /// Interactive diagonal paper-curl flipbook transition.
+  pageCurl,
+}
+
 @immutable
 class PdfPaging {
   const PdfPaging({
     this.duration = const Duration(milliseconds: 250),
     this.settleDelay = const Duration(milliseconds: 120),
     this.flingVelocity = 300.0,
+    this.transition = PdfPagingTransition.slide,
+    this.pageCurlTapToTurn = false,
+    this.pageCurlEdgeFraction = 0.30,
+    this.pageCurlShowBookEdge = true,
   });
 
   /// Duration of the snap animation. [Duration.zero] jumps immediately.
@@ -58,14 +71,38 @@ class PdfPaging {
   /// half visible.
   final double flingVelocity;
 
+  /// Page transition style. Defaults to [PdfPagingTransition.slide].
+  final PdfPagingTransition transition;
+
+  /// Whether tapping the left/right edge turns pages in [PdfPagingTransition.pageCurl].
+  final bool pageCurlTapToTurn;
+
+  /// Fraction of viewport width on each side used for [PdfPagingTransition.pageCurl] gestures.
+  final double pageCurlEdgeFraction;
+
+  /// Whether to paint the open-book spine crease and stacked page edges in [PdfPagingTransition.pageCurl].
+  final bool pageCurlShowBookEdge;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is PdfPaging &&
           other.duration == duration &&
           other.settleDelay == settleDelay &&
-          other.flingVelocity == flingVelocity;
+          other.flingVelocity == flingVelocity &&
+          other.transition == transition &&
+          other.pageCurlTapToTurn == pageCurlTapToTurn &&
+          other.pageCurlEdgeFraction == pageCurlEdgeFraction &&
+          other.pageCurlShowBookEdge == pageCurlShowBookEdge;
 
   @override
-  int get hashCode => Object.hash(duration, settleDelay, flingVelocity);
+  int get hashCode => Object.hash(
+    duration,
+    settleDelay,
+    flingVelocity,
+    transition,
+    pageCurlTapToTurn,
+    pageCurlEdgeFraction,
+    pageCurlShowBookEdge,
+  );
 }
