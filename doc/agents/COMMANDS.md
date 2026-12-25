@@ -55,9 +55,17 @@ pwsh.exe -Command "cd 'd:\pdfrx\packages\pdfrx_engine'; dart pub publish --force
 
 ### GitHub CLI (gh)
 
-```bash
-# gh commands work directly but use proper quoting
-gh issue comment 123 --repo espresso3389/pdfrx --body "Comment text here"
+In PowerShell, the backtick (`` ` ``) is the escape character inside double-quoted strings (`"..."`), so writing Markdown code spans like `` \`foo\` `` or `` `foo` `` inside `"..."` corrupts the comment body. Always pass Markdown bodies via a **single-quoted here-string** (`@' ... '@`) or `--body-file`:
+
+```powershell
+# CORRECT (PowerShell) - single-quoted here-string preserves backticks and quotes literally
+$body = @'
+Fixed `PdfPageImageObject.clipped` in `pdfrx` 3.9.0.
+'@
+gh issue comment 123 --repo espresso3389/pdfrx --body $body
+
+# WRONG (PowerShell) - backticks are eaten/corrupted inside double quotes
+gh issue comment 123 --repo espresso3389/pdfrx --body "Fixed \`foo\`"
 ```
 
 ## Common Commands

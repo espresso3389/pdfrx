@@ -119,7 +119,7 @@ The FIX|UPDATE|SOMETHING for this issue has been released in v[x.y.z](https://pu
 Written by [AGENT SIGNATURE]
 ```
 
-Use `gh issue comment` or `gh pr comment` as appropriate.
+Use `gh issue comment` or `gh pr comment` as appropriate. On Windows PowerShell, always pass Markdown bodies via a single-quoted here-string (`@' ... '@`) or `--body-file` instead of double quotes so backticks are not corrupted (see [COMMANDS.md](COMMANDS.md#github-cli-gh)).
 
 ## Changelog Guidelines
 
