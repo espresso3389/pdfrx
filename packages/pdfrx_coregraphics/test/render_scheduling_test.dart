@@ -31,9 +31,17 @@ void main() {
             return [
               {
                 'bounds': [10, 20, 30, 0],
+                'clippedBounds': [20, 20, 30, 0],
+                'transform': [20, 0, 0, 20, 10, 0],
                 'width': 2,
                 'height': 1,
                 'path': ['Form', 'Gray'],
+              },
+              {
+                'bounds': [100, 140, 140, 100],
+                'width': 2,
+                'height': 2,
+                'path': ['Clipped'],
               },
             ];
           }
@@ -160,14 +168,28 @@ void main() {
       'fixture.pdf',
     );
     final page = document.pages.single;
-    final image = (await page.loadImages()).single;
+    final images = await page.loadImages();
+    expect(images, hasLength(2));
+    final image = images[0];
     expect(image.page, same(page));
     expect(image.bounds, const PdfRect(10, 20, 30, 0));
+    final clipped = image.clipped!;
+    expect(clipped.bounds, const PdfRect(20, 20, 30, 0));
+    expect((clipped.width, clipped.height), (1, 1));
+    expect(images[1].bounds, const PdfRect(100, 140, 140, 100));
+    expect(images[1].clipped, isNull);
     expect(calls.where((c) => c.method == 'decodePageImage'), isEmpty);
     final raw = (await image.loadImage())!;
     addTearDown(raw.dispose);
     expect((raw.width, raw.height, raw.rawFormat), (2, 1, PdfPixelFormat.gray));
     expect(raw.rawPixels, [64, 128]);
+    final cropped = (await clipped.loadImage())!;
+    addTearDown(cropped.dispose);
+    expect(
+      (cropped.width, cropped.height, cropped.rawFormat),
+      (1, 1, PdfPixelFormat.gray),
+    );
+    expect(cropped.rawPixels, [128]);
     expect(calls.last.arguments['path'], ['Form', 'Gray']);
     await document.dispose();
     expect(await image.loadImage(), isNull);

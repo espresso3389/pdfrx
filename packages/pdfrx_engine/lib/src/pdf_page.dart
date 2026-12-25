@@ -117,6 +117,10 @@ abstract class PdfPage {
   /// pixels of the images you need. Images inside form XObjects are included, with their bounds mapped to page
   /// coordinates.
   ///
+  /// [PdfPageImageObject.bounds] and [PdfPageImageObject.loadImage] reflect the unclipped embedded image placement
+  /// and raw bitmap. Use [PdfPageImageObject.clipped] to obtain the visible (clipped) bounds and cropped bitmap
+  /// (or `null` when the image is completely clipped out).
+  ///
   /// If the page is not loaded yet (progressive loading case only) or the document is disposed, this function
   /// returns an empty list.
   Future<List<PdfPageImageObject>> loadImages();

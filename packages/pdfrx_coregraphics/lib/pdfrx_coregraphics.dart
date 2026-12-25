@@ -661,6 +661,8 @@ class _CoreGraphicsPageImage implements PdfPageImageObject {
     this.width,
     this.height,
     this.bounds,
+    this._clippedBounds,
+    this._transform,
   );
   @override
   final _CoreGraphicsPdfPage page;
@@ -671,6 +673,17 @@ class _CoreGraphicsPageImage implements PdfPageImageObject {
   final int height;
   @override
   final PdfRect bounds;
+  final PdfRect? _clippedBounds;
+  final List<double>? _transform;
+
+  @override
+  late final PdfPageClippedImage? clipped = _clippedBounds == null
+      ? null
+      : PdfPageClippedImage.fromPlacement(
+          image: this,
+          bounds: _clippedBounds,
+          transform: _transform,
+        );
 
   @override
   Future<PdfRawImage?> loadImage() async {
@@ -834,6 +847,8 @@ class _CoreGraphicsPdfPage extends PdfPage with PdfPageLinkCache {
       rows.map((row) {
         final item = row as Map;
         final bounds = (item['bounds'] as List).cast<num>();
+        final clippedBounds = (item['clippedBounds'] as List?)?.cast<num>();
+        final transform = (item['transform'] as List?)?.cast<num>();
         return _CoreGraphicsPageImage(
           this,
           (item['path'] as List).cast<String>(),
@@ -845,6 +860,15 @@ class _CoreGraphicsPdfPage extends PdfPage with PdfPageLinkCache {
             bounds[2].toDouble(),
             bounds[3].toDouble(),
           ),
+          clippedBounds == null
+              ? null
+              : PdfRect(
+                  clippedBounds[0].toDouble(),
+                  clippedBounds[1].toDouble(),
+                  clippedBounds[2].toDouble(),
+                  clippedBounds[3].toDouble(),
+                ),
+          transform?.map((v) => v.toDouble()).toList(),
         );
       }),
     );

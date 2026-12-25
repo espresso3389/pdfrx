@@ -9,7 +9,8 @@ struct EmbeddedPageImages {
 
   func list() -> [[String: Any]] {
     let origin = page.getBoxRect(.mediaBox).origin
-    let state = ImageScan(transform: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+    let cropBox = page.getBoxRect(.cropBox).offsetBy(dx: -origin.x, dy: -origin.y)
+    let state = ImageScan(transform: CGAffineTransform(translationX: -origin.x, y: -origin.y), clip: cropBox)
     let content = CGPDFContentStreamCreateWithPage(page)
     defer { CGPDFContentStreamRelease(content) }
     state.scan(content)
@@ -66,14 +67,42 @@ private func dimensions(_ dict: CGPDFDictionaryRef) -> (Int, Int)? {
 private final class ImageScan {
   var images: [[String: Any]] = []
   var transform: CGAffineTransform
-  var saved: [CGAffineTransform] = []
+  var clip: CGRect
+  var saved: [(CGAffineTransform, CGRect)] = []
+  var currentPath: CGRect = .null
+  var pendingClip = false
   var path: [String] = []
   var forms: Set<CGPDFStreamRef> = []
 
-  init(transform: CGAffineTransform) { self.transform = transform }
+  init(transform: CGAffineTransform, clip: CGRect) {
+    self.transform = transform
+    self.clip = clip
+  }
 
   static func state(_ info: UnsafeMutableRawPointer?) -> ImageScan {
     Unmanaged<ImageScan>.fromOpaque(info!).takeUnretainedValue()
+  }
+
+  private func addPoint(_ x: CGFloat, _ y: CGFloat) {
+    let pt = CGPoint(x: x, y: y).applying(transform)
+    let ptRect = CGRect(origin: pt, size: .zero)
+    currentPath = currentPath.isNull ? ptRect : currentPath.union(ptRect)
+  }
+
+  private func finishPath() {
+    if pendingClip && !currentPath.isNull {
+      clip = clip.intersection(currentPath)
+    }
+    currentPath = .null
+    pendingClip = false
+  }
+
+  private static func popNumbers(_ scanner: CGPDFScannerRef, count: Int) -> [CGFloat]? {
+    var values = [CGFloat](repeating: 0, count: count)
+    for i in values.indices.reversed() {
+      guard CGPDFScannerPopNumber(scanner, &values[i]) else { return nil }
+    }
+    return values
   }
 
   func scan(_ content: CGPDFContentStreamRef) {
@@ -81,19 +110,58 @@ private final class ImageScan {
     defer { CGPDFOperatorTableRelease(table) }
     CGPDFOperatorTableSetCallback(table, "q") { _, info in
       let state = ImageScan.state(info)
-      state.saved.append(state.transform)
+      state.saved.append((state.transform, state.clip))
     }
     CGPDFOperatorTableSetCallback(table, "Q") { _, info in
       let state = ImageScan.state(info)
-      if let previous = state.saved.popLast() { state.transform = previous }
+      if let (previousTransform, previousClip) = state.saved.popLast() {
+        state.transform = previousTransform
+        state.clip = previousClip
+      }
     }
     CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
-      var values = [CGFloat](repeating: 0, count: 6)
-      for i in values.indices.reversed() {
-        guard CGPDFScannerPopNumber(scanner, &values[i]) else { return }
-      }
+      guard let values = ImageScan.popNumbers(scanner, count: 6) else { return }
       let state = ImageScan.state(info)
       state.transform = matrix(values).concatenating(state.transform)
+    }
+    for op in ["m", "l"] {
+      CGPDFOperatorTableSetCallback(table, op) { scanner, info in
+        guard let v = ImageScan.popNumbers(scanner, count: 2) else { return }
+        ImageScan.state(info).addPoint(v[0], v[1])
+      }
+    }
+    CGPDFOperatorTableSetCallback(table, "c") { scanner, info in
+      guard let v = ImageScan.popNumbers(scanner, count: 6) else { return }
+      let state = ImageScan.state(info)
+      state.addPoint(v[0], v[1])
+      state.addPoint(v[2], v[3])
+      state.addPoint(v[4], v[5])
+    }
+    for op in ["v", "y"] {
+      CGPDFOperatorTableSetCallback(table, op) { scanner, info in
+        guard let v = ImageScan.popNumbers(scanner, count: 4) else { return }
+        let state = ImageScan.state(info)
+        state.addPoint(v[0], v[1])
+        state.addPoint(v[2], v[3])
+      }
+    }
+    CGPDFOperatorTableSetCallback(table, "re") { scanner, info in
+      guard let v = ImageScan.popNumbers(scanner, count: 4) else { return }
+      let state = ImageScan.state(info)
+      state.addPoint(v[0], v[1])
+      state.addPoint(v[0] + v[2], v[1])
+      state.addPoint(v[0], v[1] + v[3])
+      state.addPoint(v[0] + v[2], v[1] + v[3])
+    }
+    for op in ["W", "W*"] {
+      CGPDFOperatorTableSetCallback(table, op) { _, info in
+        ImageScan.state(info).pendingClip = true
+      }
+    }
+    for op in ["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"] {
+      CGPDFOperatorTableSetCallback(table, op) { _, info in
+        ImageScan.state(info).finishPath()
+      }
     }
     CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
       var pointer: UnsafePointer<CChar>?
@@ -111,13 +179,33 @@ private final class ImageScan {
     path.append(name)
     defer { path.removeLast() }
     if subtype == "Image", let (width, height) = dimensions(dict) {
-      let rect = CGRect(x: 0, y: 0, width: 1, height: 1).applying(transform)
-      images.append(["path": path, "width": width, "height": height,
-                     "bounds": [rect.minX, rect.maxY, rect.maxX, rect.minY]])
+      let unclipped = CGRect(x: 0, y: 0, width: 1, height: 1).applying(transform)
+      let clipped = unclipped.intersection(clip)
+      var entry: [String: Any] = [
+        "path": path,
+        "width": width,
+        "height": height,
+        "bounds": [unclipped.minX, unclipped.maxY, unclipped.maxX, unclipped.minY],
+        "transform": [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty],
+      ]
+      if !clipped.isNull && !clipped.isEmpty {
+        entry["clippedBounds"] = [clipped.minX, clipped.maxY, clipped.maxX, clipped.minY]
+      }
+      images.append(entry)
     } else if subtype == "Form", forms.insert(stream).inserted {
-      let previous = transform, stack = saved
-      defer { transform = previous; saved = stack; forms.remove(stream) }
+      let previousTransform = transform, previousClip = clip, stack = saved
+      let previousPath = currentPath, previousPending = pendingClip
+      defer {
+        transform = previousTransform
+        clip = previousClip
+        saved = stack
+        currentPath = previousPath
+        pendingClip = previousPending
+        forms.remove(stream)
+      }
       saved = []
+      currentPath = .null
+      pendingClip = false
       var entries: CGPDFArrayRef?
       if CGPDFDictionaryGetArray(dict, "Matrix", &entries), let entries = entries {
         var values = [CGFloat](repeating: 0, count: 6)
@@ -125,6 +213,23 @@ private final class ImageScan {
           guard CGPDFArrayGetNumber(entries, i, &values[i]) else { return }
         }
         transform = matrix(values).concatenating(transform)
+      }
+      var bboxEntries: CGPDFArrayRef?
+      if CGPDFDictionaryGetArray(dict, "BBox", &bboxEntries), let bboxEntries = bboxEntries {
+        var values = [CGFloat](repeating: 0, count: 4)
+        var valid = true
+        for i in values.indices {
+          if !CGPDFArrayGetNumber(bboxEntries, i, &values[i]) { valid = false; break }
+        }
+        if valid {
+          let bbox = CGRect(
+            x: min(values[0], values[2]),
+            y: min(values[1], values[3]),
+            width: abs(values[2] - values[0]),
+            height: abs(values[3] - values[1])
+          ).applying(transform)
+          clip = clip.intersection(bbox)
+        }
       }
       let child = formContent(stream, dict, content)
       defer { CGPDFContentStreamRelease(child) }

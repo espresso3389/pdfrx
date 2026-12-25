@@ -39,6 +39,7 @@ void main() {
     final images = await page.loadImages();
     expect(images.map((i) => (i.width, i.height)), [(2, 2), (2, 1), (2, 2)]);
     expect(images.last.bounds, const PdfRect(90, 200, 120, 170));
+    expect(images.last.clipped?.bounds, const PdfRect(90, 200, 120, 170));
     final rgb = (await images[1].loadImage())!;
     addTearDown(rgb.dispose);
     expect(rgb.pixels, [0, 0, 255, 255, 255, 0, 0, 255]);
@@ -48,6 +49,29 @@ void main() {
     await pdf.dispose();
     expect(await images.first.loadImage(), isNull);
     expect(await page.loadImages(), isEmpty);
+  });
+
+  test('clipped exposes clipped bounds and null for completely clipped images', () async {
+    final pdf = await PdfDocument.openData(_clippedImagesPdf());
+    addTearDown(pdf.dispose);
+    final images = await pdf.pages.single.loadImages();
+    expect(images, hasLength(2));
+
+    expect(images[0].bounds.left, closeTo(49.5, 0.01));
+    expect(images[0].bounds.top, closeTo(659.7, 0.01));
+    expect(images[0].bounds.right, closeTo(562.5, 0.01));
+    expect(images[0].bounds.bottom, closeTo(18.45, 0.01));
+    final clipped = images[0].clipped!;
+    expect(clipped.bounds.left, closeTo(49.5, 0.01));
+    expect(clipped.bounds.top, closeTo(659.7, 0.01));
+    expect(clipped.bounds.right, closeTo(562.5, 0.01));
+    expect(clipped.bounds.bottom, closeTo(110.7, 0.01));
+
+    expect(images[1].bounds.left, closeTo(100, 0.01));
+    expect(images[1].bounds.top, closeTo(140, 0.01));
+    expect(images[1].bounds.right, closeTo(140, 0.01));
+    expect(images[1].bounds.bottom, closeTo(100, 0.01));
+    expect(images[1].clipped, isNull);
   });
 
   test('preserves chart hues and applies a custom curve inside forms', () => verifyDarkModeChart(expect));
@@ -264,6 +288,37 @@ Uint8List _pdf() {
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>',
+    '<< /Length ${content.length} >>\nstream\n$content\nendstream',
+  ];
+  final buffer = StringBuffer('%PDF-1.4\n');
+  final offsets = <int>[0];
+  for (var i = 0; i < objects.length; i++) {
+    offsets.add(buffer.length);
+    buffer.write('${i + 1} 0 obj\n${objects[i]}\nendobj\n');
+  }
+  final xref = buffer.length;
+  buffer.write('xref\n0 ${offsets.length}\n0000000000 65535 f \n');
+  for (final offset in offsets.skip(1)) {
+    buffer.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  buffer.write('trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF');
+  return Uint8List.fromList(ascii.encode(buffer.toString()));
+}
+
+Uint8List _clippedImagesPdf() {
+  const imageData = '00 40 80 FF>';
+  const content =
+      'q 0.24 0 0 -0.24 0 792 cm '
+      '206.25 551.25 2137.5 2287.5 re W* n '
+      'q 2137.5 0 0 -2671.875 206.25 3223.125 cm /Im0 Do Q Q '
+      'q 10 10 30 30 re W n q 40 0 0 40 100 100 cm /Im0 Do Q Q';
+  final objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 '
+        '/Filter /ASCIIHexDecode /Length ${imageData.length} >>\nstream\n$imageData\nendstream',
     '<< /Length ${content.length} >>\nstream\n$content\nendstream',
   ];
   final buffer = StringBuffer('%PDF-1.4\n');

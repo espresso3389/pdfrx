@@ -2314,7 +2314,9 @@ class _PdfPagePdfium extends PdfPage
         _PdfPageImageObjectPdfium._(
           page: this,
           path: info.path,
-          bounds: PdfRect(info.left, info.top, info.right, info.bottom),
+          bounds: PdfRect(info.unclippedLeft, info.unclippedTop, info.unclippedRight, info.unclippedBottom),
+          clippedBounds: info.clippedEmpty ? null : PdfRect(info.left, info.top, info.right, info.bottom),
+          transform: info.transform,
           width: info.width,
           height: info.height,
         ),
@@ -2324,21 +2326,85 @@ class _PdfPagePdfium extends PdfPage
   /// Maximum nesting of form XObjects visited by [loadImages]; deeper content is ignored.
   static const _maxImageFormDepth = 32;
 
+  static const _infiniteBounds = (
+    left: -double.infinity,
+    bottom: -double.infinity,
+    right: double.infinity,
+    top: double.infinity,
+  );
+
+  static _BoundsRect _intersectBounds(_BoundsRect a, _BoundsRect b) => (
+    left: max(a.left, b.left),
+    bottom: max(a.bottom, b.bottom),
+    right: min(a.right, b.right),
+    top: min(a.top, b.top),
+  );
+
+  /// Intersects [clip] with every path in [obj]'s PDFium clip path, transformed through [formMatrices].
+  static _BoundsRect _applyClipPath(
+    _ImageObjectWalker walker,
+    pdfium_bindings.FPDF_PAGEOBJECT obj,
+    List<List<double>> formMatrices,
+    _BoundsRect clip,
+  ) {
+    final clipPath = pdfium.FPDFPageObj_GetClipPath(obj);
+    if (clipPath == nullptr) return clip;
+    final pathCount = pdfium.FPDFClipPath_CountPaths(clipPath);
+    if (pathCount <= 0) return clip;
+    final px = walker.pointX;
+    final py = walker.pointY;
+    var result = clip;
+    for (var i = 0; i < pathCount; i++) {
+      final segCount = pdfium.FPDFClipPath_CountPathSegments(clipPath, i);
+      if (segCount <= 0) continue;
+      var left = double.infinity, bottom = double.infinity, right = -double.infinity, top = -double.infinity;
+      var hasPoint = false;
+      for (var j = 0; j < segCount; j++) {
+        final seg = pdfium.FPDFClipPath_GetPathSegment(clipPath, i, j);
+        if (seg == nullptr || pdfium.FPDFPathSegment_GetPoint(seg, px, py) == 0) continue;
+        var x = px.value.toDouble(), y = py.value.toDouble();
+        for (final m in formMatrices) {
+          (x, y) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        }
+        left = min(left, x);
+        right = max(right, x);
+        bottom = min(bottom, y);
+        top = max(top, y);
+        hasPoint = true;
+      }
+      if (hasPoint) {
+        result = _intersectBounds(result, (left: left, bottom: bottom, right: right, top: top));
+      }
+    }
+    return result;
+  }
+
   /// Collects the image objects of a page, including the ones inside form XObjects, on the worker isolate.
   static List<_ImageObjectInfo> _collectImageObjects(Arena arena, _ImageObjectsParams params) {
     final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docHandle);
     final page = pdfium.FPDF_LoadPage(doc, params.pageNumber - 1);
     if (page == nullptr) return const [];
     try {
+      final pageRect = arena<pdfium_bindings.FS_RECTF>();
+      final initialClip = pdfium.FPDF_GetPageBoundingBox(page, pageRect) != 0
+          ? (
+              left: pageRect.ref.left.toDouble(),
+              bottom: pageRect.ref.bottom.toDouble(),
+              right: pageRect.ref.right.toDouble(),
+              top: pageRect.ref.top.toDouble(),
+            )
+          : _infiniteBounds;
       final walker = (
         quad: arena<pdfium_bindings.FS_QUADPOINTSF>(),
         sizes: arena<UnsignedInt>(2),
         matrix: arena<pdfium_bindings.FS_MATRIX>(),
+        pointX: arena<Float>(),
+        pointY: arena<Float>(),
         infos: <_ImageObjectInfo>[],
       );
       final count = pdfium.FPDFPage_CountObjects(page);
       for (var i = 0; i < count; i++) {
-        _collectImageObject(walker, pdfium.FPDFPage_GetObject(page, i), [i], const [], params);
+        _collectImageObject(walker, pdfium.FPDFPage_GetObject(page, i), [i], const [], initialClip, params);
       }
       return walker.infos;
     } finally {
@@ -2352,6 +2418,7 @@ class _PdfPagePdfium extends PdfPage
     pdfium_bindings.FPDF_PAGEOBJECT obj,
     List<int> path,
     List<List<double>> formMatrices,
+    _BoundsRect clip,
     _ImageObjectsParams params,
   ) {
     if (obj == nullptr) return;
@@ -2378,12 +2445,39 @@ class _PdfPagePdfium extends PdfPage
           bottom = min(bottom, y);
           top = max(top, y);
         }
+        List<double>? transform;
+        final m = walker.matrix;
+        if (pdfium.FPDFPageObj_GetMatrix(obj, m) != 0) {
+          var a = m.ref.a.toDouble(), b = m.ref.b.toDouble();
+          var c = m.ref.c.toDouble(), d = m.ref.d.toDouble();
+          var e = m.ref.e.toDouble(), f = m.ref.f.toDouble();
+          for (final fm in formMatrices) {
+            (a, b, c, d, e, f) = (
+              fm[0] * a + fm[2] * b,
+              fm[1] * a + fm[3] * b,
+              fm[0] * c + fm[2] * d,
+              fm[1] * c + fm[3] * d,
+              fm[0] * e + fm[2] * f + fm[4],
+              fm[1] * e + fm[3] * f + fm[5],
+            );
+          }
+          transform = [a, b, c, d, e - params.bbLeft, f - params.bbBottom];
+        }
+        final effectiveClip = _applyClipPath(walker, obj, formMatrices, clip);
+        final clipped = _intersectBounds((left: left, bottom: bottom, right: right, top: top), effectiveClip);
+        final clippedEmpty = clipped.left >= clipped.right || clipped.bottom >= clipped.top;
         walker.infos.add((
           path: path,
-          left: left - params.bbLeft,
-          top: top - params.bbBottom,
-          right: right - params.bbLeft,
-          bottom: bottom - params.bbBottom,
+          clippedEmpty: clippedEmpty,
+          left: clippedEmpty ? 0 : clipped.left - params.bbLeft,
+          top: clippedEmpty ? 0 : clipped.top - params.bbBottom,
+          right: clippedEmpty ? 0 : clipped.right - params.bbLeft,
+          bottom: clippedEmpty ? 0 : clipped.bottom - params.bbBottom,
+          unclippedLeft: left - params.bbLeft,
+          unclippedTop: top - params.bbBottom,
+          unclippedRight: right - params.bbLeft,
+          unclippedBottom: bottom - params.bbBottom,
+          transform: transform,
           width: sizes[0],
           height: sizes[1],
         ));
@@ -2392,6 +2486,7 @@ class _PdfPagePdfium extends PdfPage
         final m = walker.matrix;
         if (pdfium.FPDFPageObj_GetMatrix(obj, m) == 0) return;
         final matrix = [m.ref.a, m.ref.b, m.ref.c, m.ref.d, m.ref.e, m.ref.f];
+        final formClip = _applyClipPath(walker, obj, formMatrices, clip);
         final count = pdfium.FPDFFormObj_CountObjects(obj);
         for (var i = 0; i < count; i++) {
           _collectImageObject(
@@ -2399,6 +2494,7 @@ class _PdfPagePdfium extends PdfPage
             pdfium.FPDFFormObj_GetObject(obj, i),
             [...path, i],
             [matrix, ...formMatrices],
+            formClip,
             params,
           );
         }
@@ -2647,12 +2743,20 @@ class _PdfPagePdfium extends PdfPage
 
 typedef _ImageObjectsParams = ({int docHandle, int pageNumber, double bbLeft, double bbBottom});
 
+typedef _BoundsRect = ({double left, double bottom, double right, double top});
+
 typedef _ImageObjectInfo = ({
   List<int> path,
+  bool clippedEmpty,
   double left,
   double top,
   double right,
   double bottom,
+  double unclippedLeft,
+  double unclippedTop,
+  double unclippedRight,
+  double unclippedBottom,
+  List<double>? transform,
   int width,
   int height,
 });
@@ -2661,6 +2765,8 @@ typedef _ImageObjectWalker = ({
   Pointer<pdfium_bindings.FS_QUADPOINTSF> quad,
   Pointer<UnsignedInt> sizes,
   Pointer<pdfium_bindings.FS_MATRIX> matrix,
+  Pointer<Float> pointX,
+  Pointer<Float> pointY,
   List<_ImageObjectInfo> infos,
 });
 
@@ -2677,6 +2783,8 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
     required this.page,
     required this.path,
     required this.bounds,
+    required this.clippedBounds,
+    required this.transform,
     required this.width,
     required this.height,
   });
@@ -2689,6 +2797,14 @@ class _PdfPageImageObjectPdfium implements PdfPageImageObject {
 
   @override
   final PdfRect bounds;
+
+  final PdfRect? clippedBounds;
+  final List<double>? transform;
+
+  @override
+  late final PdfPageClippedImage? clipped = clippedBounds == null
+      ? null
+      : PdfPageClippedImage.fromPlacement(image: this, bounds: clippedBounds!, transform: transform);
 
   @override
   final int width;

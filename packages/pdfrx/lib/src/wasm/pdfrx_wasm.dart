@@ -971,7 +971,7 @@ bool supportsWorkerBitmap(
 }
 
 class _WasmPageImage implements PdfPageImageObject {
-  _WasmPageImage(this.page, this.path, this.width, this.height, this.bounds);
+  _WasmPageImage(this.page, this.path, this.width, this.height, this.bounds, this._clippedBounds, this._transform);
   @override
   final _PdfPageWasm page;
   final List<int> path;
@@ -981,6 +981,13 @@ class _WasmPageImage implements PdfPageImageObject {
   final int height;
   @override
   final PdfRect bounds;
+  final PdfRect? _clippedBounds;
+  final List<double>? _transform;
+
+  @override
+  late final PdfPageClippedImage? clipped = _clippedBounds == null
+      ? null
+      : PdfPageClippedImage.fromPlacement(image: this, bounds: _clippedBounds, transform: _transform);
 
   @override
   Future<PdfRawImage?> loadImage() async {
@@ -1095,6 +1102,8 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
       (result['images'] as List).map((value) {
         final item = value as Map;
         final rect = (item['bounds'] as List).cast<num>();
+        final clippedRect = (item['clippedBounds'] as List?)?.cast<num>();
+        final rawTransform = (item['transform'] as List?)?.cast<num>();
         return _WasmPageImage(
           this,
           (item['path'] as List).cast<num>().map((index) => index.toInt()).toList(),
@@ -1106,6 +1115,24 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
             rect[2].toDouble() - bbLeft,
             rect[3].toDouble() - bbBottom,
           ),
+          clippedRect == null
+              ? null
+              : PdfRect(
+                  clippedRect[0].toDouble() - bbLeft,
+                  clippedRect[1].toDouble() - bbBottom,
+                  clippedRect[2].toDouble() - bbLeft,
+                  clippedRect[3].toDouble() - bbBottom,
+                ),
+          rawTransform == null
+              ? null
+              : [
+                  rawTransform[0].toDouble(),
+                  rawTransform[1].toDouble(),
+                  rawTransform[2].toDouble(),
+                  rawTransform[3].toDouble(),
+                  rawTransform[4].toDouble() - bbLeft,
+                  rawTransform[5].toDouble() - bbBottom,
+                ],
         );
       }),
     );

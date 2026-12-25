@@ -191,4 +191,163 @@ void main() {
     final renumbered = PdfPageRenumbered(document.pages.single, pageNumber: 1);
     expect(await renumbered.loadImages(), hasLength(3));
   });
+
+  Uint8List buildCustomImagePdf({
+    required double pageWidth,
+    required double pageHeight,
+    required String contentStream,
+    String? cropBox,
+    String? formDict,
+    String? formStream,
+  }) {
+    String stream(String dict, String data) => '<< $dict /Length ${data.length} >>\nstream\n$data\nendstream';
+    final imageObj = stream(
+      '/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 '
+          '/Filter /ASCIIHexDecode',
+      '00 40 80 FF>',
+    );
+    final hasForm = formStream != null;
+    final xObjects = hasForm ? '/Im0 4 0 R /Form 5 0 R' : '/Im0 4 0 R';
+    final contentsIndex = hasForm ? 6 : 5;
+    final cropEntry = cropBox != null ? ' /CropBox [$cropBox]' : '';
+    final objects = <String>[
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight]$cropEntry '
+          '/Resources << /XObject << $xObjects >> >> /Contents $contentsIndex 0 R >>',
+      imageObj,
+      if (hasForm)
+        stream(
+          '/Type /XObject /Subtype /Form ${formDict ?? '/BBox [0 0 100 100]'} '
+          '/Resources << /XObject << /Im0 4 0 R >> >>',
+          formStream,
+        ),
+      stream('', contentStream),
+    ];
+    final buffer = StringBuffer('%PDF-1.4\n');
+    final offsets = <int>[];
+    for (var i = 0; i < objects.length; i++) {
+      offsets.add(buffer.length);
+      buffer.write('${i + 1} 0 obj\n${objects[i]}\nendobj\n');
+    }
+    final xrefOffset = buffer.length;
+    buffer.write('xref\n0 ${objects.length + 1}\n0000000000 65535 f \n');
+    for (final offset in offsets) {
+      buffer.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
+    }
+    buffer.write('trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n');
+    return Uint8List.fromList(buffer.toString().codeUnits);
+  }
+
+  test('clipped reports visible bounds and crops pixels for clipped images (#938)', () async {
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 612,
+        pageHeight: 792,
+        contentStream:
+            'q 0.24 0 0 -0.24 0 792 cm '
+            '206.25 551.25 2137.5 2287.5 re W* n '
+            'q 2137.5 0 0 -2671.875 206.25 3223.125 cm /Im0 Do Q '
+            'Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    // PdfPageImageObject keeps unclipped bounds and full image.
+    expect(image.bounds, _rect(49.5, 659.7, 562.5, 18.45));
+    final clipped = image.clipped;
+    expect(clipped, isNotNull);
+    expect(clipped!.image, same(image));
+    expect(clipped.page, same(image.page));
+    expect(clipped.bounds, _rect(49.5, 659.7, 562.5, 110.7));
+  });
+
+  test('clipped.loadImage crops the visible sub-rectangle in native pixel coordinates', () async {
+    // 2x2 DeviceGray image (top row: 0x00, 0x40; bottom row: 0x80, 0xFF) placed at [0, 0]..[100, 100].
+    // Clip to top-right quadrant [50, 50]..[100, 100] -> pixel (col=1, row=0) = 0x40.
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 200,
+        pageHeight: 200,
+        contentStream: 'q 50 50 50 50 re W n q 100 0 0 100 0 0 cm /Im0 Do Q Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    expect(image.bounds, _rect(0, 100, 100, 0));
+    expect((image.width, image.height), (2, 2));
+
+    final clipped = image.clipped!;
+    expect(clipped.bounds, _rect(50, 100, 100, 50));
+    expect((clipped.width, clipped.height), (1, 1));
+    final raw = (await clipped.loadImage())!;
+    addTearDown(raw.dispose);
+    expect((raw.width, raw.height, raw.rawFormat), (1, 1, PdfPixelFormat.gray));
+    expect(raw.rawPixels, [0x40]);
+  });
+
+  test('clipped.loadImage accounts for vertical flip in placement matrix', () async {
+    // Same 2x2 image flipped vertically: [100 0 0 -100 0 100 cm] maps v=0 (bottom row 0x80,0xFF) to y=100
+    // and v=1 (top row 0x00,0x40) to y=0. Clipping to top half [0, 50]..[100, 100] keeps the bottom row (0x80, 0xFF).
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 200,
+        pageHeight: 200,
+        contentStream: 'q 0 50 100 50 re W n q 100 0 0 -100 0 100 cm /Im0 Do Q Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    final clipped = image.clipped!;
+    expect(clipped.bounds, _rect(0, 100, 100, 50));
+    expect((clipped.width, clipped.height), (2, 1));
+    final raw = (await clipped.loadImage())!;
+    addTearDown(raw.dispose);
+    expect(raw.rawPixels, [0x80, 0xFF]);
+  });
+
+  test('clipped intersects enclosing form clip path, form BBox, and inner clip path', () async {
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 200,
+        pageHeight: 300,
+        formDict: '/BBox [10 10 80 80]',
+        formStream: 'q 0 20 100 50 re W n q 100 0 0 100 0 0 cm /Im0 Do Q Q',
+        // Outer clip: x in [50, 120], y in [50, 200]; Form placed at +(50, 50)
+        // Form BBox in page space: [60, 60, 130, 130]
+        // Inner clip in page space: [50, 70, 150, 120]
+        // Intersection: x in [60, 120], y in [70, 120]
+        contentStream: 'q 50 50 70 150 re W n q 1 0 0 1 50 50 cm /Form Do Q Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    expect(image.bounds, _rect(50, 150, 150, 50));
+    expect(image.clipped!.bounds, _rect(60, 120, 120, 70));
+  });
+
+  test('clipped is null for completely clipped images while unclipped bounds remain intact', () async {
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 200,
+        pageHeight: 300,
+        contentStream: 'q 10 10 30 30 re W n q 40 0 0 40 100 100 cm /Im0 Do Q Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    expect(image.bounds, _rect(100, 140, 140, 100));
+    expect(image.clipped, isNull);
+  });
+
+  test('clipped intersects with the page CropBox', () async {
+    final document = await open(
+      buildCustomImagePdf(
+        pageWidth: 200,
+        pageHeight: 300,
+        cropBox: '20 30 150 200',
+        // Image in PDF user space: [0, 0] to [200, 250]
+        // CropBox in PDF user space: [20, 30] to [150, 200] -> page-relative [0, 0] to [130, 170]
+        contentStream: 'q 200 0 0 250 0 0 cm /Im0 Do Q',
+      ),
+    );
+    final image = (await document.pages.single.loadImages()).single;
+    expect(image.bounds, _rect(-20, 220, 180, -30));
+    expect(image.clipped!.bounds, _rect(0, 170, 130, 0));
+  });
 }
