@@ -1770,10 +1770,14 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
   static List<PdfOutlineNode> _getOutlineNodeSiblings(
     pdfium_bindings.FPDF_BOOKMARK bookmark,
     pdfium_bindings.FPDF_DOCUMENT document,
-    Arena arena,
-  ) {
+    Arena arena, [
+    Set<int>? visited,
+  ]) {
+    visited ??= <int>{};
     final siblings = <PdfOutlineNode>[];
-    while (bookmark != nullptr) {
+    // PDFium leaves circular bookmark references to the caller, so stop at an entry that was already visited;
+    // otherwise a damaged or malicious outline would loop forever on the shared background worker.
+    while (bookmark != nullptr && visited.add(bookmark.address)) {
       final titleBufSize = pdfium.FPDFBookmark_GetTitle(bookmark, nullptr, 0);
       final titleBuf = arena.allocate<Void>(titleBufSize);
       pdfium.FPDFBookmark_GetTitle(bookmark, titleBuf, titleBufSize);
@@ -1781,7 +1785,12 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
         PdfOutlineNode(
           title: titleBuf.cast<Utf16>().toDartString(),
           dest: _pdfDestFromDest(pdfium.FPDFBookmark_GetDest(document, bookmark), document, arena),
-          children: _getOutlineNodeSiblings(pdfium.FPDFBookmark_GetFirstChild(document, bookmark), document, arena),
+          children: _getOutlineNodeSiblings(
+            pdfium.FPDFBookmark_GetFirstChild(document, bookmark),
+            document,
+            arena,
+            visited,
+          ),
         ),
       );
       bookmark = pdfium.FPDFBookmark_GetNextSibling(document, bookmark);
