@@ -40,6 +40,16 @@ Uint8List buildPdfWithUnloadablePage({List<int> kids = const [3, 5, 4]}) => _bui
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
 ]);
 
+/// Builds a 1-page PDF whose outline entries form a circle (A's /Next is B and B's /Next is A).
+Uint8List buildPdfWithCircularOutline() => _buildPdf([
+  '<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>',
+  '<< /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >>',
+  '<< /Title (A) /Parent 4 0 R /Next 6 0 R /Dest [3 0 R /Fit] >>',
+  '<< /Title (B) /Parent 4 0 R /Next 5 0 R >>',
+]);
+
 Uint8List _buildPdf(List<String> objects) {
   final buffer = StringBuffer('%PDF-1.4\n');
   final offsets = <int>[];
