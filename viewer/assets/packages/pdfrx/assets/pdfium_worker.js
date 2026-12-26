@@ -2184,12 +2184,16 @@ function loadOutline(params) {
 /**
  * @param {number} bookmark
  * @param {number} docHandle
+ * @param {Set<number>} [visited]
  * @return {OutlineNode[]}
  */
-function _getOutlineNodeSiblings(bookmark, docHandle) {
+function _getOutlineNodeSiblings(bookmark, docHandle, visited = new Set()) {
   /** @type {OutlineNode[]} */
   const siblings = [];
-  while (bookmark) {
+  // PDFium leaves circular bookmark references to the caller, so stop at an entry that was already visited;
+  // otherwise a damaged or malicious outline would loop forever in the worker.
+  while (bookmark && !visited.has(bookmark)) {
+    visited.add(bookmark);
     const titleBufSize = Pdfium.wasmExports.FPDFBookmark_GetTitle(bookmark, null, 0);
     const titleBuf = Pdfium.wasmExports.malloc(titleBufSize);
     Pdfium.wasmExports.FPDFBookmark_GetTitle(bookmark, titleBuf, titleBufSize);
@@ -2198,7 +2202,7 @@ function _getOutlineNodeSiblings(bookmark, docHandle) {
     siblings.push({
       title: title,
       dest: _pdfDestFromDest(Pdfium.wasmExports.FPDFBookmark_GetDest(docHandle, bookmark), docHandle),
-      children: _getOutlineNodeSiblings(Pdfium.wasmExports.FPDFBookmark_GetFirstChild(docHandle, bookmark), docHandle),
+      children: _getOutlineNodeSiblings(Pdfium.wasmExports.FPDFBookmark_GetFirstChild(docHandle, bookmark), docHandle, visited),
     });
     bookmark = Pdfium.wasmExports.FPDFBookmark_GetNextSibling(docHandle, bookmark);
   }
