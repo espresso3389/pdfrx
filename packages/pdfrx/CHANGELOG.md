@@ -1,3 +1,7 @@
+# 3.9.1
+
+- Prevent `PdfDocument.loadOutline()` from looping forever on PDFs with circular outline references on native PDFium and Web. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)
+
 # 3.9.0
 
 - Add `PdfPageImageObject.clipped` (`PdfPageClippedImage?`) on native PDFium and Web to obtain visible bounds clipped by PDF clipping paths, enclosing form XObject `/BBox` rectangles, and the page's visible box, as well as cropped pixel decoding. `PdfPageImageObject.bounds` and `loadImage()` keep their unclipped behavior. [#938](https://github.com/espresso3389/pdfrx/issues/938)

@@ -1,3 +1,7 @@
+# 0.7.1
+
+- Prevent `PdfDocument.loadOutline()` on iOS and macOS from looping forever on PDFs with circular outline references by tracking visited outline dictionaries during traversal. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)
+
 # 0.7.0
 
 - Implement `PdfPageImageObject.clipped` on iOS and macOS, intersecting image bounds with PDF clipping paths, form XObject `/BBox`, and the page `CropBox`, and supporting cropped bitmap decoding. [#938](https://github.com/espresso3389/pdfrx/issues/938)

@@ -1,3 +1,7 @@
+# 0.11.1
+
+- Prevent `PdfDocument.loadOutline()` from looping forever on PDFs with circular outline references (`/Next` or `/First` cycles) by tracking visited bookmark entries during traversal. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)
+
 # 0.11.0
 
 - Add `PdfPageImageObject.clipped` (`PdfPageClippedImage?`) to expose the visible bounding rectangle intersected with PDF clipping paths, enclosing form XObject `/BBox` rectangles, and the page's visible box, along with cropped pixel decoding via `loadImage()`. `PdfPageImageObject.bounds` and `loadImage()` keep their unclipped behavior. **Backend compatibility:** custom `PdfPageImageObject` implementations must implement `clipped`. [#938](https://github.com/espresso3389/pdfrx/issues/938)
