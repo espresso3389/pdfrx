@@ -530,7 +530,8 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
       return
     }
 
-    result(parseCGOutlineNodes(first, document: document))
+    var visited = Set<CGPDFDictionaryRef>()
+    result(parseCGOutlineNodes(first, document: document, visited: &visited))
   }
 
   /// Loads page links using CoreGraphics PDF parsing and optional text-based auto-detection.
@@ -715,12 +716,17 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
   }
 
   /// Parses outline nodes using CoreGraphics for accurate destination data including zoom values.
-  private func parseCGOutlineNodes(_ outlineDict: CGPDFDictionaryRef, document: PDFDocument) -> [[String: Any]] {
+  private func parseCGOutlineNodes(
+    _ outlineDict: CGPDFDictionaryRef,
+    document: PDFDocument,
+    visited: inout Set<CGPDFDictionaryRef>
+  ) -> [[String: Any]] {
     var result: [[String: Any]] = []
     var currentDict: CGPDFDictionaryRef? = outlineDict
 
-    while let current = currentDict {
-      if let node = parseCGOutlineNode(current, document: document) {
+    // Guard against circular /Next or /First references in damaged or malicious PDFs.
+    while let current = currentDict, visited.insert(current).inserted {
+      if let node = parseCGOutlineNode(current, document: document, visited: &visited) {
         result.append(node)
       }
 
@@ -737,7 +743,11 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
   }
 
   /// Parses a single outline node from CoreGraphics dictionary.
-  private func parseCGOutlineNode(_ outlineDict: CGPDFDictionaryRef, document: PDFDocument) -> [String: Any]? {
+  private func parseCGOutlineNode(
+    _ outlineDict: CGPDFDictionaryRef,
+    document: PDFDocument,
+    visited: inout Set<CGPDFDictionaryRef>
+  ) -> [String: Any]? {
     // Extract title
     var titleString: CGPDFStringRef?
     let title: String
@@ -763,7 +773,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     // Extract children (First child)
     var firstChild: CGPDFDictionaryRef?
     if CGPDFDictionaryGetDictionary(outlineDict, "First", &firstChild), let first = firstChild {
-      node["children"] = parseCGOutlineNodes(first, document: document)
+      node["children"] = parseCGOutlineNodes(first, document: document, visited: &visited)
     }
     else {
       node["children"] = []
