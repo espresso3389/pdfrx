@@ -90,8 +90,8 @@ private final class ImageScan {
   }
 
   private func finishPath() {
-    if pendingClip && !currentPath.isNull {
-      clip = clip.intersection(currentPath)
+    if pendingClip {
+      clip = currentPath.isNull ? .null : clip.intersection(currentPath)
     }
     currentPath = .null
     pendingClip = false
