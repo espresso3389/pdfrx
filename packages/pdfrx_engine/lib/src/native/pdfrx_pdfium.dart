@@ -17,6 +17,7 @@ import 'package:synchronized/extension.dart';
 
 import '../font_environment.dart';
 import '../pdf_annotation.dart';
+import '../pdf_annotation_editor.dart';
 import '../pdf_dark_mode_tone_curve.dart';
 import '../pdf_datetime.dart';
 import '../pdf_dest.dart';
@@ -34,6 +35,7 @@ import '../pdf_page_image_object.dart';
 import '../pdf_page_proxies.dart';
 import '../pdf_page_status_change.dart';
 import '../pdf_permissions.dart';
+import '../pdf_point.dart';
 import '../pdf_rect.dart';
 import '../pdf_structure.dart';
 import '../pdf_text.dart';
@@ -50,6 +52,7 @@ import 'pdfium_file_write.dart';
 import 'worker.dart';
 import 'resource_lifetime.dart';
 
+part 'pdfium_annotations.dart';
 part 'pdfium_structure.dart';
 
 String? _fontCachePath;
@@ -1690,6 +1693,20 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     }
   }
 
+  /// Notifies listeners that [page]'s rendered content has changed in place (for example, annotation edits).
+  void _notifyPageContentChanged(_PdfPagePdfium page) {
+    if (isDisposed) return;
+    final changes = <int, PdfPageStatusChange>{};
+    for (var i = 0; i < _pages.length; i++) {
+      if (identical(_pages[i].unwrap<_PdfPagePdfium>(), page)) {
+        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true);
+      }
+    }
+    if (changes.isNotEmpty) {
+      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+    }
+  }
+
   /// Don't handle [_pages] directly unless you really understand what you're doing; use [pages] getter/setter instead.
   ///
   /// [pages] automatically keeps consistency and also notifies page changes.
@@ -2067,7 +2084,7 @@ class _DocumentPageArranger with ShuffleItemsInPlaceMixin {
 
 class _PdfPagePdfium extends PdfPage
     with PdfPageLinkCache
-    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource {
+    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource, PdfPageAnnotationEditor {
   @override
   final _PdfDocumentPdfium document;
   @override
@@ -2739,6 +2756,76 @@ class _PdfPagePdfium extends PdfPage
       default:
         return null;
     }
+  }
+
+  @override
+  Future<List<PdfAnnotation>> loadAnnotations() async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    final result = await document._computeWithArena(_loadPageAnnotations, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+    ));
+    if (!_canReadPageObjects) throw StateError('Page is no longer available.');
+    return result;
+  }
+
+  @override
+  Future<PdfAnnotation> addAnnotation(PdfAnnotation annotation) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    _validateEditableAnnotation(annotation);
+    final result = await document._computeWithArena(_addPageAnnotation, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+      annotation: annotation,
+    ));
+    document._notifyPageContentChanged(this);
+    return result;
+  }
+
+  @override
+  Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (index < 0) throw RangeError.value(index, 'index', 'Must be non-negative.');
+    _validateEditableAnnotation(annotation);
+    final outcome = await document._computeWithArena(_updatePageAnnotation, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+      index: index,
+      annotation: annotation,
+    ));
+    switch (outcome.errorKind) {
+      case _AnnotUpdateErrorKind.none:
+        document._notifyPageContentChanged(this);
+        return outcome.annotation!;
+      case _AnnotUpdateErrorKind.outOfRange:
+        throw RangeError.range(index, 0, outcome.count - 1, 'index');
+      case _AnnotUpdateErrorKind.subtypeMismatch:
+      case _AnnotUpdateErrorKind.quadShrink:
+        throw ArgumentError(outcome.message);
+      case _AnnotUpdateErrorKind.loadFailed:
+        throw PdfException(outcome.message ?? 'Failed to update annotation.');
+    }
+  }
+
+  @override
+  Future<bool> removeAnnotation(int index) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (index < 0) return false;
+    final removed = await document._computeWithArena(_removePageAnnotation, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      index: index,
+    ));
+    if (removed) {
+      document._notifyPageContentChanged(this);
+    }
+    return removed;
   }
 
   static PdfRect _rectFromLTRBBuffer(Pointer<Double> buffer, double bbLeft, double bbBottom) {

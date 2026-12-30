@@ -1,0 +1,128 @@
+# PDF Annotation Editing
+
+`pdfrx_engine` provides standard PDF annotation inspection and editing APIs on [PdfPage](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfPage-class.html) via the `PdfPageAnnotationEditing` extension, backed by PDFium on native platforms (Android, iOS, Windows, macOS, Linux) and Web (PDFium WASM).
+
+## Backend Support
+
+| Backend | `supportsAnnotationEditing` | Behavior |
+|---|---|---|
+| Native PDFium (`pdfrx_engine` / `pdfrx`) | `true` | Full support |
+| Web PDFium WASM (`pdfrx`) | `true` | Full support |
+| CoreGraphics (`pdfrx_coregraphics`) | `false` | Throws `UnsupportedError` |
+
+Check `page.supportsAnnotationEditing` before invoking annotation editing methods when targeting backends that may not support editing.
+
+## Annotation Model (`PdfAnnotation`)
+
+`PdfAnnotation` is a `sealed class` hierarchy representing standard PDF annotations:
+
+- `PdfTextMarkupAnnotation` — `Highlight`, `Underline`, `Squiggly`, and `StrikeOut` (`PdfTextMarkupType`)
+- `PdfTextAnnotation` — sticky note (`Text`) annotations with optional `iconName` (e.g., `'Note'`, `'Comment'`)
+- `PdfShapeAnnotation` — `Square` and `Circle` (`PdfShapeAnnotationType`) with `borderWidth` and optional `interiorColor`
+- `PdfInkAnnotation` — freehand `Ink` annotations with one or more `strokes` and `borderWidth`
+- `PdfUnknownAnnotation` — existing annotations of other subtypes (such as `Link`, `Widget`, `FreeText`, `Stamp`) returned by `loadAnnotations()`, as well as metadata-only `PdfAnnotation(...)` instances attached to `PdfLink`
+
+Colors use `0xAARRGGBB` integers (matching `PdfPage.render(backgroundColor: ...)`). Coordinates use standard PDF page coordinates (origin at bottom-left, same as `PdfLink.rects` and `PdfPageRawText`).
+
+> Note: Per ISO 32000-1, PDF markup annotations share a single opacity value (`/CA`) across stroke `color` and `interiorColor`.
+
+## Adding Annotations
+
+```dart
+final page = document.pages[0];
+
+// Text markup (highlight, underline, squiggly, strikeOut)
+// If `rect` is omitted, it is computed from `rects`.
+await page.addAnnotation(
+  PdfTextMarkupAnnotation(
+    markupType: PdfTextMarkupType.highlight,
+    rects: [PdfRect(72, 650, 280, 636)],
+    color: 0x66FFEA00,
+    title: 'Reviewer',
+    content: 'Key passage',
+  ),
+);
+
+// Sticky note
+await page.addAnnotation(
+  const PdfTextAnnotation(
+    rect: PdfRect(320, 680, 344, 656),
+    iconName: 'Comment',
+    color: 0xFFFFD60A,
+    title: 'Alice',
+    content: 'Review this paragraph',
+  ),
+);
+
+// Geometric shape (square or circle)
+await page.addAnnotation(
+  const PdfShapeAnnotation(
+    shapeType: PdfShapeAnnotationType.square,
+    rect: PdfRect(100, 700, 240, 620),
+    borderWidth: 2.0,
+    color: 0xFFFF2D20,
+    interiorColor: 0xFFFFCCCC,
+    content: 'Key figure',
+  ),
+);
+
+// Multi-stroke freehand ink
+// If `rect` is omitted, it is computed from `strokes` and `borderWidth`.
+await page.addAnnotation(
+  PdfInkAnnotation(
+    strokes: const [
+      [PdfPoint(120, 400), PdfPoint(145, 412), PdfPoint(180, 405)],
+      [PdfPoint(200, 400), PdfPoint(230, 420)],
+    ],
+    borderWidth: 3.0,
+    color: 0xFFFF2D20,
+  ),
+);
+```
+
+## Loading, Updating, and Removing Annotations
+
+```dart
+// Load all annotations on the page (0-based `index` is populated on each item)
+final annotations = await page.loadAnnotations();
+for (final annot in annotations) {
+  switch (annot) {
+    case PdfTextMarkupAnnotation():
+      print('#${annot.index} ${annot.markupType.name}: ${annot.rects}');
+    case PdfTextAnnotation():
+      print('#${annot.index} note: ${annot.content}');
+    case PdfShapeAnnotation():
+      print('#${annot.index} ${annot.shapeType.name}: ${annot.rect}');
+    case PdfInkAnnotation():
+      print('#${annot.index} ink (${annot.strokes.length} strokes)');
+    case PdfUnknownAnnotation():
+      print('#${annot.index} ${annot.subtype.name}');
+  }
+}
+
+// Update an existing annotation in place (subtype must match)
+await page.updateAnnotation(
+  0,
+  const PdfShapeAnnotation(
+    shapeType: PdfShapeAnnotationType.square,
+    rect: PdfRect(100, 700, 240, 620),
+    borderWidth: 2.0,
+    color: 0xFF007AFF,
+    content: 'Updated figure',
+  ),
+);
+
+// Remove an annotation by zero-based index
+await page.removeAnnotation(0);
+```
+
+## Viewer Refresh and Saving Changes
+
+Mutations (`addAnnotation`, `updateAnnotation`, `removeAnnotation`) automatically emit a `PdfDocumentPageStatusChangedEvent` with `isContentChanged: true`, invalidating rendered tiles in `PdfViewer` / `PdfPageView` and cached links.
+
+Persist the modified PDF using `document.encodePdf()` or `document.saveTo(...)`:
+
+```dart
+final updatedBytes = await document.encodePdf();
+await File(outputPath).writeAsBytes(updatedBytes, flush: true);
+```

@@ -3107,6 +3107,427 @@ function _getAnnotField(fieldName, annot) {
   }
 }
 
+const FPDF_ANNOT_TEXT = 1;
+const FPDF_ANNOT_SQUARE = 5;
+const FPDF_ANNOT_CIRCLE = 6;
+const FPDF_ANNOT_HIGHLIGHT = 9;
+const FPDF_ANNOT_UNDERLINE = 10;
+const FPDF_ANNOT_SQUIGGLY = 11;
+const FPDF_ANNOT_STRIKEOUT = 12;
+const FPDF_ANNOT_INK = 15;
+const FPDF_ANNOT_APPEARANCEMODE_NORMAL = 0;
+const FPDFANNOT_COLORTYPE_COLOR = 0;
+const FPDFANNOT_COLORTYPE_INTERIORCOLOR = 1;
+
+function _readAnnotColor(annot, colorType) {
+  const keyName = colorType === FPDFANNOT_COLORTYPE_INTERIORCOLOR ? 'IC' : 'C';
+  const keyPtr = StringUtils.allocateUTF8(keyName);
+  try {
+    if (!Pdfium.wasmExports.FPDFAnnot_HasKey(annot, keyPtr)) {
+      return null;
+    }
+  } finally {
+    StringUtils.freeUTF8(keyPtr);
+  }
+  const rgbaPtr = Pdfium.wasmExports.malloc(16);
+  try {
+    const ok = Pdfium.wasmExports.FPDFAnnot_GetColor(annot, colorType, rgbaPtr, rgbaPtr + 4, rgbaPtr + 8, rgbaPtr + 12);
+    if (!ok) return null;
+    const rgba = new Uint32Array(Pdfium.memory.buffer, rgbaPtr, 4);
+    const r = rgba[0] & 0xff;
+    const g = rgba[1] & 0xff;
+    const b = rgba[2] & 0xff;
+    const a = rgba[3] & 0xff;
+    return (((a << 24) | (r << 16) | (g << 8) | b) >>> 0);
+  } finally {
+    Pdfium.wasmExports.free(rgbaPtr);
+  }
+}
+
+function _writeAnnotColor(annot, colorType, color) {
+  const a = (color >>> 24) & 0xff;
+  const r = (color >>> 16) & 0xff;
+  const g = (color >>> 8) & 0xff;
+  const b = color & 0xff;
+  Pdfium.wasmExports.FPDFAnnot_SetColor(annot, colorType, r, g, b, a);
+}
+
+function _writeAnnotStringField(annot, key, value, clearIfNull) {
+  const keyPtr = StringUtils.allocateUTF8(key);
+  try {
+    if (value != null) {
+      const valuePtr = StringUtils.allocateUTF16(value);
+      try {
+        Pdfium.wasmExports.FPDFAnnot_SetStringValue(annot, keyPtr, valuePtr);
+      } finally {
+        StringUtils.freeUTF16(valuePtr);
+      }
+    } else if (clearIfNull && Pdfium.wasmExports.FPDFAnnot_HasKey(annot, keyPtr)) {
+      const emptyPtr = StringUtils.allocateUTF16('');
+      try {
+        Pdfium.wasmExports.FPDFAnnot_SetStringValue(annot, keyPtr, emptyPtr);
+      } finally {
+        StringUtils.freeUTF16(emptyPtr);
+      }
+    }
+  } finally {
+    StringUtils.freeUTF8(keyPtr);
+  }
+}
+
+function _getAnnotStringFieldRaw(fieldName, annot) {
+  const key = StringUtils.allocateUTF8(fieldName);
+  try {
+    const length = Pdfium.wasmExports.FPDFAnnot_GetStringValue(annot, key, null, 0);
+    if (length <= 0) return null;
+
+    const buffer = Pdfium.wasmExports.malloc(length);
+    try {
+      Pdfium.wasmExports.FPDFAnnot_GetStringValue(annot, key, buffer, length);
+      const value = StringUtils.utf16BytesToString(new Uint8Array(Pdfium.memory.buffer, buffer, length));
+      return value.length > 0 ? value : null;
+    } finally {
+      Pdfium.wasmExports.free(buffer);
+    }
+  } finally {
+    StringUtils.freeUTF8(key);
+  }
+}
+
+function _readEditableAnnotation(annot, index) {
+  const subtype = Pdfium.wasmExports.FPDFAnnot_GetSubtype(annot);
+  const rectPtr = Pdfium.wasmExports.malloc(16);
+  let rect = null;
+  try {
+    if (Pdfium.wasmExports.FPDFAnnot_GetRect(annot, rectPtr)) {
+      const [l, t, r, b] = new Float32Array(Pdfium.memory.buffer, rectPtr, 4);
+      rect = [l, Math.max(t, b), r, Math.min(t, b)];
+    }
+  } finally {
+    Pdfium.wasmExports.free(rectPtr);
+  }
+
+  const color = _readAnnotColor(annot, FPDFANNOT_COLORTYPE_COLOR);
+  const flags = Pdfium.wasmExports.FPDFAnnot_GetFlags(annot);
+  const title = _getAnnotStringFieldRaw('T', annot);
+  const content = _getAnnotStringFieldRaw('Contents', annot);
+  const subject = _getAnnotStringFieldRaw('Subj', annot);
+  const modificationDate = _getAnnotStringFieldRaw('M', annot);
+  const creationDate = _getAnnotStringFieldRaw('CreationDate', annot);
+
+  const result = {
+    index,
+    subtype,
+    rect,
+    color,
+    flags,
+    title,
+    content,
+    subject,
+    modificationDate,
+    creationDate,
+  };
+
+  if (
+    subtype === FPDF_ANNOT_HIGHLIGHT ||
+    subtype === FPDF_ANNOT_UNDERLINE ||
+    subtype === FPDF_ANNOT_SQUIGGLY ||
+    subtype === FPDF_ANNOT_STRIKEOUT
+  ) {
+    const rects = [];
+    if (Pdfium.wasmExports.FPDFAnnot_HasAttachmentPoints(annot)) {
+      const qCount = Pdfium.wasmExports.FPDFAnnot_CountAttachmentPoints(annot);
+      const quadPtr = Pdfium.wasmExports.malloc(32);
+      try {
+        for (let q = 0; q < qCount; q++) {
+          if (Pdfium.wasmExports.FPDFAnnot_GetAttachmentPoints(annot, q, quadPtr)) {
+            const qv = new Float32Array(Pdfium.memory.buffer, quadPtr, 8);
+            const minX = Math.min(qv[0], qv[2], qv[4], qv[6]);
+            const maxX = Math.max(qv[0], qv[2], qv[4], qv[6]);
+            const minY = Math.min(qv[1], qv[3], qv[5], qv[7]);
+            const maxY = Math.max(qv[1], qv[3], qv[5], qv[7]);
+            rects.push([minX, maxY, maxX, minY]);
+          }
+        }
+      } finally {
+        Pdfium.wasmExports.free(quadPtr);
+      }
+    }
+    result.rects = rects;
+  } else if (subtype === FPDF_ANNOT_TEXT) {
+    result.iconName = _getAnnotStringFieldRaw('Name', annot);
+  } else if (subtype === FPDF_ANNOT_SQUARE || subtype === FPDF_ANNOT_CIRCLE) {
+    const borderPtr = Pdfium.wasmExports.malloc(12);
+    try {
+      const ok = Pdfium.wasmExports.FPDFAnnot_GetBorder(annot, borderPtr, borderPtr + 4, borderPtr + 8);
+      result.borderWidth = ok ? new Float32Array(Pdfium.memory.buffer, borderPtr, 3)[2] : 1.0;
+    } finally {
+      Pdfium.wasmExports.free(borderPtr);
+    }
+    result.interiorColor = _readAnnotColor(annot, FPDFANNOT_COLORTYPE_INTERIORCOLOR);
+  } else if (subtype === FPDF_ANNOT_INK) {
+    const borderPtr = Pdfium.wasmExports.malloc(12);
+    try {
+      const ok = Pdfium.wasmExports.FPDFAnnot_GetBorder(annot, borderPtr, borderPtr + 4, borderPtr + 8);
+      result.borderWidth = ok ? new Float32Array(Pdfium.memory.buffer, borderPtr, 3)[2] : 1.0;
+    } finally {
+      Pdfium.wasmExports.free(borderPtr);
+    }
+    const strokeCount = Pdfium.wasmExports.FPDFAnnot_GetInkListCount(annot);
+    const strokes = [];
+    for (let s = 0; s < strokeCount; s++) {
+      const ptCount = Pdfium.wasmExports.FPDFAnnot_GetInkListPath(annot, s, 0, 0);
+      if (ptCount <= 0) continue;
+      const ptsPtr = Pdfium.wasmExports.malloc(ptCount * 8);
+      try {
+        const written = Pdfium.wasmExports.FPDFAnnot_GetInkListPath(annot, s, ptsPtr, ptCount);
+        const ptsView = new Float32Array(Pdfium.memory.buffer, ptsPtr, written * 2);
+        const points = [];
+        for (let k = 0; k < written; k++) {
+          points.push([ptsView[k * 2], ptsView[k * 2 + 1]]);
+        }
+        strokes.push(points);
+      } finally {
+        Pdfium.wasmExports.free(ptsPtr);
+      }
+    }
+    result.strokes = strokes;
+  }
+
+  return result;
+}
+
+function _applyEditableAnnotationProperties(annot, data, isUpdate) {
+  if (isUpdate) {
+    Pdfium.wasmExports.FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, 0);
+  }
+
+  const [rl, rt, rr, rb] = data.rect;
+  const rectPtr = Pdfium.wasmExports.malloc(16);
+  try {
+    const view = new Float32Array(Pdfium.memory.buffer, rectPtr, 4);
+    view[0] = Math.min(rl, rr);
+    view[1] = Math.max(rt, rb);
+    view[2] = Math.max(rl, rr);
+    view[3] = Math.min(rt, rb);
+    Pdfium.wasmExports.FPDFAnnot_SetRect(annot, rectPtr);
+  } finally {
+    Pdfium.wasmExports.free(rectPtr);
+  }
+
+  Pdfium.wasmExports.FPDFAnnot_SetFlags(annot, data.flags ?? 0);
+
+  if (data.color != null) {
+    _writeAnnotColor(annot, FPDFANNOT_COLORTYPE_COLOR, data.color);
+  }
+
+  _writeAnnotStringField(annot, 'T', data.title ?? null, isUpdate);
+  _writeAnnotStringField(annot, 'Contents', data.content ?? null, isUpdate);
+  _writeAnnotStringField(annot, 'Subj', data.subject ?? null, isUpdate);
+  _writeAnnotStringField(annot, 'M', data.modificationDate ?? null, isUpdate);
+  _writeAnnotStringField(annot, 'CreationDate', data.creationDate ?? null, isUpdate);
+
+  const subtype = data.subtype;
+  if (
+    subtype === FPDF_ANNOT_HIGHLIGHT ||
+    subtype === FPDF_ANNOT_UNDERLINE ||
+    subtype === FPDF_ANNOT_SQUIGGLY ||
+    subtype === FPDF_ANNOT_STRIKEOUT
+  ) {
+    const existingCount =
+      isUpdate && Pdfium.wasmExports.FPDFAnnot_HasAttachmentPoints(annot)
+        ? Pdfium.wasmExports.FPDFAnnot_CountAttachmentPoints(annot)
+        : 0;
+    const quadPtr = Pdfium.wasmExports.malloc(32);
+    try {
+      for (let i = 0; i < data.rects.length; i++) {
+        const [ql, qt, qr, qb] = data.rects[i];
+        const l = Math.min(ql, qr);
+        const r = Math.max(ql, qr);
+        const t = Math.max(qt, qb);
+        const b = Math.min(qt, qb);
+        const qv = new Float32Array(Pdfium.memory.buffer, quadPtr, 8);
+        qv[0] = l;
+        qv[1] = t;
+        qv[2] = r;
+        qv[3] = t;
+        qv[4] = l;
+        qv[5] = b;
+        qv[6] = r;
+        qv[7] = b;
+        if (i < existingCount) {
+          Pdfium.wasmExports.FPDFAnnot_SetAttachmentPoints(annot, i, quadPtr);
+        } else {
+          Pdfium.wasmExports.FPDFAnnot_AppendAttachmentPoints(annot, quadPtr);
+        }
+      }
+    } finally {
+      Pdfium.wasmExports.free(quadPtr);
+    }
+  } else if (subtype === FPDF_ANNOT_TEXT) {
+    _writeAnnotStringField(annot, 'Name', data.iconName ?? null, isUpdate);
+  } else if (subtype === FPDF_ANNOT_SQUARE || subtype === FPDF_ANNOT_CIRCLE) {
+    Pdfium.wasmExports.FPDFAnnot_SetBorder(annot, 0.0, 0.0, data.borderWidth ?? 1.0);
+    if (data.interiorColor != null) {
+      _writeAnnotColor(annot, FPDFANNOT_COLORTYPE_INTERIORCOLOR, data.interiorColor);
+    }
+  } else if (subtype === FPDF_ANNOT_INK) {
+    Pdfium.wasmExports.FPDFAnnot_SetBorder(annot, 0.0, 0.0, data.borderWidth ?? 2.0);
+    if (isUpdate) {
+      Pdfium.wasmExports.FPDFAnnot_RemoveInkList(annot);
+    }
+    for (const stroke of data.strokes) {
+      const ptsPtr = Pdfium.wasmExports.malloc(stroke.length * 8);
+      try {
+        const view = new Float32Array(Pdfium.memory.buffer, ptsPtr, stroke.length * 2);
+        for (let i = 0; i < stroke.length; i++) {
+          view[i * 2] = stroke[i][0];
+          view[i * 2 + 1] = stroke[i][1];
+        }
+        Pdfium.wasmExports.FPDFAnnot_AddInkStroke(annot, ptsPtr, stroke.length);
+      } finally {
+        Pdfium.wasmExports.free(ptsPtr);
+      }
+    }
+  }
+}
+
+function loadAnnotations(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      throw new Error('Failed to load page.');
+    }
+    try {
+      const count = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle);
+      const annotations = [];
+      for (let i = 0; i < count; i++) {
+        const annot = Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, i);
+        if (!annot) continue;
+        try {
+          annotations.push(_readEditableAnnotation(annot, i));
+        } finally {
+          Pdfium.wasmExports.FPDFPage_CloseAnnot(annot);
+        }
+      }
+      return { annotations };
+    } finally {
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function addAnnotation(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      throw new Error('Failed to load page.');
+    }
+    let annot = 0;
+    try {
+      annot = Pdfium.wasmExports.FPDFPage_CreateAnnot(pageHandle, params.annotation.subtype);
+      if (!annot) {
+        throw new Error('Failed to create annotation.');
+      }
+      _applyEditableAnnotationProperties(annot, params.annotation, false);
+      const index = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle) - 1;
+      return { annotation: _readEditableAnnotation(annot, index) };
+    } finally {
+      if (annot) Pdfium.wasmExports.FPDFPage_CloseAnnot(annot);
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function updateAnnotation(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      return { annotation: null, errorKind: 'loadFailed', message: 'Failed to load page.', count: 0 };
+    }
+    let annot = 0;
+    try {
+      const count = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle);
+      if (params.index < 0 || params.index >= count) {
+        return { annotation: null, errorKind: 'outOfRange', message: null, count };
+      }
+      annot = Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, params.index);
+      if (!annot) {
+        return {
+          annotation: null,
+          errorKind: 'loadFailed',
+          message: `Failed to load annotation at index ${params.index}.`,
+          count,
+        };
+      }
+      const existingSubtype = Pdfium.wasmExports.FPDFAnnot_GetSubtype(annot);
+      if (existingSubtype !== params.annotation.subtype) {
+        return {
+          annotation: null,
+          errorKind: 'subtypeMismatch',
+          message: `Cannot update annotation at index ${params.index} of subtype ${existingSubtype} with subtype ${params.annotation.subtype}.`,
+          count,
+        };
+      }
+      const subtype = params.annotation.subtype;
+      if (
+        subtype === FPDF_ANNOT_HIGHLIGHT ||
+        subtype === FPDF_ANNOT_UNDERLINE ||
+        subtype === FPDF_ANNOT_SQUIGGLY ||
+        subtype === FPDF_ANNOT_STRIKEOUT
+      ) {
+        const existingQuads = Pdfium.wasmExports.FPDFAnnot_HasAttachmentPoints(annot)
+          ? Pdfium.wasmExports.FPDFAnnot_CountAttachmentPoints(annot)
+          : 0;
+        if (params.annotation.rects.length < existingQuads) {
+          return {
+            annotation: null,
+            errorKind: 'quadShrink',
+            message: `Updating a text markup annotation with fewer rects (${existingQuads} -> ${params.annotation.rects.length}) is not supported in place; remove and re-add the annotation instead.`,
+            count,
+          };
+        }
+      }
+      _applyEditableAnnotationProperties(annot, params.annotation, true);
+      return {
+        annotation: _readEditableAnnotation(annot, params.index),
+        errorKind: 'none',
+        message: null,
+        count,
+      };
+    } finally {
+      if (annot) Pdfium.wasmExports.FPDFPage_CloseAnnot(annot);
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function removeAnnotation(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      throw new Error('Failed to load page.');
+    }
+    try {
+      const count = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle);
+      if (params.index < 0 || params.index >= count) {
+        return { removed: false };
+      }
+      return { removed: Boolean(Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, params.index)) };
+    } finally {
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
 /**
  *
  * @param {number} annot
@@ -4229,6 +4650,10 @@ const functions = {
   loadText,
   loadStructTree,
   loadLinks,
+  loadAnnotations,
+  addAnnotation,
+  updateAnnotation,
+  removeAnnotation,
   listPageImages,
   decodePageImage,
   reloadFonts,
@@ -4522,5 +4947,27 @@ class StringUtils {
    */
   static freeUTF8(ptr) {
     Pdfium.wasmExports.free(ptr);
+  }
+  /**
+   * Allocate memory for a null-terminated UTF-16LE string
+   * @param {string} str
+   * @returns {number} Pointer to allocated buffer. Release with [freeUTF16].
+   */
+  static allocateUTF16(str) {
+    if (str == null) return 0;
+    const ptr = Pdfium.wasmExports.malloc((str.length + 1) * 2);
+    const view = new Uint16Array(Pdfium.memory.buffer, ptr, str.length + 1);
+    for (let i = 0; i < str.length; i++) {
+      view[i] = str.charCodeAt(i);
+    }
+    view[str.length] = 0;
+    return ptr;
+  }
+  /**
+   * Release memory allocated for UTF-16LE string
+   * @param {number} ptr Pointer to allocated buffer
+   */
+  static freeUTF16(ptr) {
+    if (ptr) Pdfium.wasmExports.free(ptr);
   }
 }
