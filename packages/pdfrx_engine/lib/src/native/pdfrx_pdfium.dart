@@ -404,6 +404,17 @@ class _PdfFontMapper {
     _aliases.clear();
   }
 
+  /// Returns the raw font bytes for [face] if registered via [addFontData], [addFontFile], or [addFontFiles].
+  Uint8List? getFontDataForFace(String face) {
+    final cachedFont = _cachedFonts[face] ?? _cachedFonts[_aliases[face]];
+    if (cachedFont == null) return null;
+    try {
+      return cachedFont.source.fullData;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static final _fontNamesToIgnore = {'Symbol', 'ZapfDingbats'};
 
   Pointer<Void> _mapFontCallback(
@@ -1771,6 +1782,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
         pdfium.FPDFDOC_ExitFormFillEnvironment(pdfium_bindings.FPDF_FORMHANDLE.fromAddress(params.formHandle));
       }
     } finally {
+      _closeFreeTextFonts(params.document);
       calloc.free(Pointer<pdfium_bindings.FPDF_FORMFILLINFO>.fromAddress(params.formInfo));
       pdfium.FPDF_CloseDocument(pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document));
     }

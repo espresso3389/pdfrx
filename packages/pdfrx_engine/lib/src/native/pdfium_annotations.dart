@@ -36,6 +36,7 @@ PdfAnnotationSubtype _subtypeFromPdfium(int subtype) => switch (subtype) {
 /// Maps a supported editable [PdfAnnotationSubtype] to its PDFium `FPDF_ANNOT_*` constant.
 int _subtypeToPdfium(PdfAnnotationSubtype subtype) => switch (subtype) {
   PdfAnnotationSubtype.text => pdfium_bindings.FPDF_ANNOT_TEXT,
+  PdfAnnotationSubtype.freeText => pdfium_bindings.FPDF_ANNOT_FREETEXT,
   PdfAnnotationSubtype.square => pdfium_bindings.FPDF_ANNOT_SQUARE,
   PdfAnnotationSubtype.circle => pdfium_bindings.FPDF_ANNOT_CIRCLE,
   PdfAnnotationSubtype.highlight => pdfium_bindings.FPDF_ANNOT_HIGHLIGHT,
@@ -45,6 +46,157 @@ int _subtypeToPdfium(PdfAnnotationSubtype subtype) => switch (subtype) {
   PdfAnnotationSubtype.ink => pdfium_bindings.FPDF_ANNOT_INK,
   _ => throw UnsupportedError('Annotation subtype ${subtype.name} is not supported for editing.'),
 };
+
+const _freeTextAppearanceKey = 'pdfrx:FreeTextAppearance';
+const _freeTextFlagsKey = 'pdfrx:Flags';
+const _freeTextColorKey = 'pdfrx:Color';
+const _freeTextInteriorColorKey = 'pdfrx:InteriorColor';
+const _freeTextTextColorKey = 'pdfrx:TextColor';
+const _freeTextFontSizeKey = 'pdfrx:FontSize';
+const _freeTextFontFaceKey = 'pdfrx:FontFace';
+const _freeTextAlignKey = 'pdfrx:TextAlign';
+const _freeTextVerticalAlignKey = 'pdfrx:TextVerticalAlign';
+const _freeTextRunsKey = 'pdfrx:FreeTextRuns';
+
+var _freeTextIdSeq = 0;
+
+/// Per-document cache of `FPDF_FONT` handles loaded for FreeText appearances (worker isolate only).
+final _freeTextFontsByDocument = <int, Map<String, pdfium_bindings.FPDF_FONT>>{};
+
+pdfium_bindings.FPDF_FONT _loadFreeTextFont(pdfium_bindings.FPDF_DOCUMENT doc, String? face) {
+  if (face == null || face.isEmpty) return nullptr;
+  final docAddr = doc.address;
+  final fonts = _freeTextFontsByDocument.putIfAbsent(docAddr, () => <String, pdfium_bindings.FPDF_FONT>{});
+  final existing = fonts[face];
+  if (existing != null) return existing;
+
+  final data = _fontMapper?.getFontDataForFace(face);
+  if (data == null || data.isEmpty) return nullptr;
+
+  final ptr = calloc<Uint8>(data.length);
+  try {
+    ptr.asTypedList(data.length).setAll(0, data);
+    final isOtf =
+        data.length >= 4 && data[0] == 0x4F && data[1] == 0x54 && data[2] == 0x54 && data[3] == 0x4F; // 'OTTO'
+    final primaryType = isOtf ? pdfium_bindings.FPDF_FONT_TYPE1 : pdfium_bindings.FPDF_FONT_TRUETYPE;
+    final fallbackType = isOtf ? pdfium_bindings.FPDF_FONT_TRUETYPE : pdfium_bindings.FPDF_FONT_TYPE1;
+    var font = pdfium.FPDFText_LoadFont(doc, ptr, data.length, primaryType, 1);
+    if (font == nullptr) {
+      font = pdfium.FPDFText_LoadFont(doc, ptr, data.length, fallbackType, 1);
+    }
+    if (font != nullptr) {
+      fonts[face] = font;
+    }
+    return font;
+  } finally {
+    calloc.free(ptr);
+  }
+}
+
+void _closeFreeTextFonts(int docAddr) {
+  final fonts = _freeTextFontsByDocument.remove(docAddr);
+  if (fonts == null) return;
+  for (final font in fonts.values) {
+    pdfium.FPDFFont_Close(font);
+  }
+}
+
+String _argbToHex(int color) => '#${(color & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0')}';
+
+int? _hexToArgb(String? value) {
+  if (value == null || !value.startsWith('#')) return null;
+  final hex = value.substring(1);
+  if (hex.length == 8) return int.tryParse(hex, radix: 16);
+  if (hex.length == 6) {
+    final rgb = int.tryParse(hex, radix: 16);
+    return rgb == null ? null : (0xFF000000 | rgb);
+  }
+  return null;
+}
+
+({double? fontSize, int? textColor, String? fontFace}) _parseDefaultAppearance(String? da) {
+  if (da == null || da.isEmpty) return (fontSize: null, textColor: null, fontFace: null);
+  double? fontSize;
+  String? fontFace;
+  int? textColor;
+
+  final tfMatch = RegExp(r'/([^\s/]+)\s+([0-9]+(?:\.[0-9]+)?)\s+Tf').firstMatch(da);
+  if (tfMatch != null) {
+    final rawFace = tfMatch.group(1);
+    if (rawFace != null && rawFace.isNotEmpty) fontFace = rawFace;
+    final parsedSize = double.tryParse(tfMatch.group(2)!);
+    if (parsedSize != null && parsedSize > 0) fontSize = parsedSize;
+  }
+
+  final rgbMatch = RegExp(r'([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+rg\b').firstMatch(da);
+  if (rgbMatch != null) {
+    final r = ((double.tryParse(rgbMatch.group(1)!) ?? 0).clamp(0.0, 1.0) * 255).round();
+    final g = ((double.tryParse(rgbMatch.group(2)!) ?? 0).clamp(0.0, 1.0) * 255).round();
+    final b = ((double.tryParse(rgbMatch.group(3)!) ?? 0).clamp(0.0, 1.0) * 255).round();
+    textColor = (0xFF << 24) | (r << 16) | (g << 8) | b;
+  } else {
+    final grayMatch = RegExp(r'([0-9]*\.?[0-9]+)\s+g\b').firstMatch(da);
+    if (grayMatch != null) {
+      final v = ((double.tryParse(grayMatch.group(1)!) ?? 0).clamp(0.0, 1.0) * 255).round();
+      textColor = (0xFF << 24) | (v << 16) | (v << 8) | v;
+    }
+  }
+  return (fontSize: fontSize, textColor: textColor, fontFace: fontFace);
+}
+
+String _formatDefaultAppearance(PdfFreeTextAnnotation annotation) {
+  final fontSize = annotation.fontSize > 0 ? annotation.fontSize : 12.0;
+  final tc = annotation.textColor ?? 0xFF000000;
+  final r = (((tc >>> 16) & 0xFF) / 255.0).toStringAsFixed(4);
+  final g = (((tc >>> 8) & 0xFF) / 255.0).toStringAsFixed(4);
+  final b = ((tc & 0xFF) / 255.0).toStringAsFixed(4);
+  return '/Helv ${fontSize.toStringAsFixed(2)} Tf $r $g $b rg';
+}
+
+PdfTextAlignment _parseTextAlignment(String? value) => switch (value) {
+  'center' => PdfTextAlignment.center,
+  'right' => PdfTextAlignment.right,
+  _ => PdfTextAlignment.left,
+};
+
+PdfTextVerticalAlignment _parseTextVerticalAlignment(String? value) => switch (value) {
+  'middle' => PdfTextVerticalAlignment.middle,
+  'bottom' => PdfTextVerticalAlignment.bottom,
+  _ => PdfTextVerticalAlignment.top,
+};
+
+List<List<PdfFreeTextRun>>? _parseAppearanceRunsJson(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return null;
+    final lines = <List<PdfFreeTextRun>>[];
+    for (final line in decoded) {
+      if (line is! List) return null;
+      final runs = <PdfFreeTextRun>[];
+      for (final item in line) {
+        if (item is! Map) return null;
+        final text = item['t'] as String? ?? '';
+        final fontFace = item['f'] as String?;
+        final x = (item['x'] as num?)?.toDouble() ?? 0.0;
+        runs.add(PdfFreeTextRun(text: text, x: x, fontFace: fontFace));
+      }
+      lines.add(runs);
+    }
+    return lines;
+  } catch (_) {
+    return null;
+  }
+}
+
+String _encodeAppearanceRunsJson(List<List<PdfFreeTextRun>> runs) {
+  return jsonEncode([
+    for (final line in runs)
+      [
+        for (final run in line) {'t': run.text, if (run.fontFace != null) 'f': run.fontFace, 'x': run.x},
+      ],
+  ]);
+}
 
 int? _readAnnotColor(
   pdfium_bindings.FPDF_ANNOTATION annot,
@@ -169,6 +321,60 @@ PdfAnnotation _readAnnotation(
         iconName: iconName,
         color: color,
         flags: flags,
+        title: title,
+        content: content,
+        subject: subject,
+        modificationDate: modDate,
+        creationDate: creationDate,
+      );
+
+    case PdfAnnotationSubtype.freeText:
+      final storedFlagsStr = _PdfPagePdfium._getAnnotField(_freeTextFlagsKey, annot, arena);
+      final effectiveFlags = storedFlagsStr != null ? (int.tryParse(storedFlagsStr) ?? flags) : flags;
+      final da = _parseDefaultAppearance(_PdfPagePdfium._getAnnotField('DA', annot, arena));
+      final storedColor = _hexToArgb(_PdfPagePdfium._getAnnotField(_freeTextColorKey, annot, arena)) ?? color;
+      final storedInterior =
+          _hexToArgb(_PdfPagePdfium._getAnnotField(_freeTextInteriorColorKey, annot, arena)) ??
+          _readAnnotColor(annot, pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_InteriorColor, arena);
+      final textColor = _hexToArgb(_PdfPagePdfium._getAnnotField(_freeTextTextColorKey, annot, arena)) ?? da.textColor;
+      final storedFontSize = double.tryParse(_PdfPagePdfium._getAnnotField(_freeTextFontSizeKey, annot, arena) ?? '');
+      final fontSize = (storedFontSize != null && storedFontSize > 0) ? storedFontSize : (da.fontSize ?? 12.0);
+      final storedFontFace = _PdfPagePdfium._getAnnotField(_freeTextFontFaceKey, annot, arena);
+      final fontFace = (storedFontFace != null && storedFontFace.isNotEmpty) ? storedFontFace : da.fontFace;
+      final storedAlign = _PdfPagePdfium._getAnnotField(_freeTextAlignKey, annot, arena);
+      final PdfTextAlignment textAlign;
+      if (storedAlign != null && storedAlign.isNotEmpty) {
+        textAlign = _parseTextAlignment(storedAlign);
+      } else {
+        final qVal = arena<Float>();
+        final hasQ = pdfium.FPDFAnnot_GetNumberValue(annot, 'Q'.toNativeUtf8(allocator: arena).cast<Char>(), qVal) != 0;
+        textAlign = switch (hasQ ? qVal.value.round() : 0) {
+          1 => PdfTextAlignment.center,
+          2 => PdfTextAlignment.right,
+          _ => PdfTextAlignment.left,
+        };
+      }
+      final textVerticalAlign = _parseTextVerticalAlignment(
+        _PdfPagePdfium._getAnnotField(_freeTextVerticalAlignKey, annot, arena),
+      );
+      final hr = arena<Float>();
+      final vr = arena<Float>();
+      final bw = arena<Float>();
+      final borderWidth = pdfium.FPDFAnnot_GetBorder(annot, hr, vr, bw) != 0 ? bw.value.toDouble() : 0.0;
+      final appearanceRuns = _parseAppearanceRunsJson(_PdfPagePdfium._getAnnotField(_freeTextRunsKey, annot, arena));
+      return PdfFreeTextAnnotation(
+        index: index,
+        rect: rect,
+        textColor: textColor,
+        interiorColor: storedInterior,
+        borderWidth: borderWidth,
+        fontSize: fontSize,
+        fontFace: fontFace,
+        textAlign: textAlign,
+        textVerticalAlign: textVerticalAlign,
+        appearanceRuns: appearanceRuns,
+        color: storedColor,
+        flags: effectiveFlags,
         title: title,
         content: content,
         subject: subject,
@@ -320,6 +526,56 @@ void _applyAnnotationProperties(
     case PdfTextAnnotation():
       _writeAnnotStringField(annot, 'Name', annotation.iconName, arena, clearIfNull: isUpdate);
 
+    case PdfFreeTextAnnotation():
+      // Keep the semantic FreeText annotation hidden from view because PDFium
+      // cannot append custom page objects to a FreeText /AP; its deterministic
+      // appearance is painted by a managed companion Stamp annotation.
+      pdfium.FPDFAnnot_SetFlags(annot, annotation.flags | PdfAnnotationFlags.noView);
+      pdfium.FPDFAnnot_SetBorder(annot, 0.0, 0.0, annotation.borderWidth);
+      if (annotation.interiorColor case final ic?) {
+        _writeAnnotColor(annot, pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_InteriorColor, ic);
+      }
+      _writeAnnotStringField(annot, 'DA', _formatDefaultAppearance(annotation), arena, clearIfNull: false);
+      _writeAnnotStringField(annot, _freeTextFlagsKey, '${annotation.flags}', arena, clearIfNull: false);
+      _writeAnnotStringField(
+        annot,
+        _freeTextColorKey,
+        annotation.color != null ? _argbToHex(annotation.color!) : null,
+        arena,
+        clearIfNull: isUpdate,
+      );
+      _writeAnnotStringField(
+        annot,
+        _freeTextInteriorColorKey,
+        annotation.interiorColor != null ? _argbToHex(annotation.interiorColor!) : null,
+        arena,
+        clearIfNull: isUpdate,
+      );
+      _writeAnnotStringField(
+        annot,
+        _freeTextTextColorKey,
+        annotation.textColor != null ? _argbToHex(annotation.textColor!) : null,
+        arena,
+        clearIfNull: isUpdate,
+      );
+      _writeAnnotStringField(annot, _freeTextFontSizeKey, '${annotation.fontSize}', arena, clearIfNull: false);
+      _writeAnnotStringField(annot, _freeTextFontFaceKey, annotation.fontFace, arena, clearIfNull: isUpdate);
+      _writeAnnotStringField(annot, _freeTextAlignKey, annotation.textAlign.name, arena, clearIfNull: false);
+      _writeAnnotStringField(
+        annot,
+        _freeTextVerticalAlignKey,
+        annotation.textVerticalAlign.name,
+        arena,
+        clearIfNull: false,
+      );
+      _writeAnnotStringField(
+        annot,
+        _freeTextRunsKey,
+        annotation.appearanceRuns != null ? _encodeAppearanceRunsJson(annotation.appearanceRuns!) : null,
+        arena,
+        clearIfNull: isUpdate,
+      );
+
     case PdfShapeAnnotation():
       pdfium.FPDFAnnot_SetBorder(annot, 0.0, 0.0, annotation.borderWidth);
       if (annotation.interiorColor case final ic?) {
@@ -363,8 +619,235 @@ void _validateEditableAnnotation(PdfAnnotation annotation) {
     case PdfTextAnnotation():
     case PdfShapeAnnotation():
       break;
+    case PdfFreeTextAnnotation():
+      if (!annotation.fontSize.isFinite || annotation.fontSize <= 0) {
+        throw ArgumentError.value(annotation.fontSize, 'annotation.fontSize', 'Font size must be positive and finite.');
+      }
+      if (!annotation.borderWidth.isFinite || annotation.borderWidth < 0) {
+        throw ArgumentError.value(
+          annotation.borderWidth,
+          'annotation.borderWidth',
+          'Border width must be non-negative and finite.',
+        );
+      }
     case PdfUnknownAnnotation():
       throw UnsupportedError('Annotation subtype ${annotation.subtype.name} is not supported for editing.');
+  }
+}
+
+int _findCompanionStampIndex(pdfium_bindings.FPDF_PAGE page, String freeTextNm, Arena arena) {
+  final count = pdfium.FPDFPage_GetAnnotCount(page);
+  for (var i = 0; i < count; i++) {
+    final candidate = pdfium.FPDFPage_GetAnnot(page, i);
+    if (candidate == nullptr) continue;
+    try {
+      if (_PdfPagePdfium._getAnnotField(_freeTextAppearanceKey, candidate, arena) == freeTextNm) {
+        return i;
+      }
+    } finally {
+      pdfium.FPDFPage_CloseAnnot(candidate);
+    }
+  }
+  return -1;
+}
+
+void _forceAnnotAppearances(pdfium_bindings.FPDF_PAGE page) {
+  final buf = calloc<Uint8>(4);
+  try {
+    final bmp = pdfium.FPDFBitmap_CreateEx(1, 1, pdfium_bindings.FPDFBitmap_BGRA, buf.cast<Void>(), 4);
+    if (bmp != nullptr) {
+      pdfium.FPDF_RenderPageBitmap(bmp, page, 0, 0, 1, 1, 0, pdfium_bindings.FPDF_ANNOT);
+      pdfium.FPDFBitmap_Destroy(bmp);
+    }
+  } finally {
+    calloc.free(buf);
+  }
+}
+
+void _populateFreeTextCompanionStamp(
+  pdfium_bindings.FPDF_DOCUMENT doc,
+  pdfium_bindings.FPDF_PAGE page,
+  pdfium_bindings.FPDF_ANNOTATION stamp,
+  PdfFreeTextAnnotation annotation,
+  String freeTextNm,
+  double bbLeft,
+  double bbBottom,
+  Arena arena,
+  List<pdfium_bindings.FPDF_BITMAP> pendingBitmaps,
+) {
+  // Clear any existing objects and appearance stream when updating in place.
+  pdfium.FPDFAnnot_SetAP(stamp, pdfium_bindings.FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr);
+  while (pdfium.FPDFAnnot_GetObjectCount(stamp) > 0) {
+    if (pdfium.FPDFAnnot_RemoveObject(stamp, 0) == 0) break;
+  }
+
+  final rect = _normalizePdfRect(annotation.rect);
+  final left = rect.left + bbLeft;
+  final top = rect.top + bbBottom;
+  final right = rect.right + bbLeft;
+  final bottom = rect.bottom + bbBottom;
+
+  final rectPtr = arena<pdfium_bindings.FS_RECTF>();
+  rectPtr.ref
+    ..left = left
+    ..top = top
+    ..right = right
+    ..bottom = bottom;
+  pdfium.FPDFAnnot_SetRect(stamp, rectPtr);
+  pdfium.FPDFAnnot_SetFlags(stamp, annotation.flags);
+  _writeAnnotStringField(stamp, 'NM', '$freeTextNm:appearance', arena, clearIfNull: false);
+  _writeAnnotStringField(stamp, _freeTextAppearanceKey, freeTextNm, arena, clearIfNull: false);
+
+  final width = max(0.0, right - left);
+  final height = max(0.0, top - bottom);
+  final borderWidth = max(0.0, annotation.borderWidth);
+  final fill = annotation.interiorColor;
+  final stroke = annotation.color;
+
+  if (fill != null || (stroke != null && borderWidth > 0)) {
+    final path = pdfium.FPDFPageObj_CreateNewRect(left, bottom, width, height);
+    if (path != nullptr) {
+      if (fill != null) {
+        pdfium.FPDFPageObj_SetFillColor(
+          path,
+          (fill >>> 16) & 0xFF,
+          (fill >>> 8) & 0xFF,
+          fill & 0xFF,
+          (fill >>> 24) & 0xFF,
+        );
+      }
+      if (stroke != null && borderWidth > 0) {
+        pdfium.FPDFPageObj_SetStrokeColor(
+          path,
+          (stroke >>> 16) & 0xFF,
+          (stroke >>> 8) & 0xFF,
+          stroke & 0xFF,
+          (stroke >>> 24) & 0xFF,
+        );
+        pdfium.FPDFPageObj_SetStrokeWidth(path, borderWidth);
+      }
+      pdfium.FPDFPath_SetDrawMode(
+        path,
+        fill != null ? pdfium_bindings.FPDF_FILLMODE_ALTERNATE : pdfium_bindings.FPDF_FILLMODE_NONE,
+        (stroke != null && borderWidth > 0) ? 1 : 0,
+      );
+      if (pdfium.FPDFAnnot_AppendObject(stamp, path) == 0) {
+        pdfium.FPDFPageObj_Destroy(path);
+      }
+    }
+  }
+
+  final content = annotation.content;
+  final prelaidRuns = annotation.appearanceRuns;
+  if ((content != null && content.isNotEmpty) || (prelaidRuns != null && prelaidRuns.isNotEmpty)) {
+    final fontSize = max(1.0, annotation.fontSize);
+    final textColor = annotation.textColor ?? 0xFF000000;
+    final lineHeight = fontSize * 1.2;
+    const padding = 3.0;
+    final linesRuns =
+        prelaidRuns ??
+        [
+          for (final line in (content ?? '').replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n'))
+            line.isEmpty ? const <PdfFreeTextRun>[] : [PdfFreeTextRun(text: line, fontFace: annotation.fontFace)],
+        ];
+
+    final descent = fontSize * 0.15;
+    final contentHeight = linesRuns.isNotEmpty ? fontSize + (linesRuns.length - 1) * lineHeight + descent : 0.0;
+    final availableHeight = max(0.0, top - bottom - borderWidth * 2 - padding * 2);
+    final verticalOffset = switch (annotation.textVerticalAlign) {
+      PdfTextVerticalAlignment.bottom => max(0.0, availableHeight - contentHeight),
+      PdfTextVerticalAlignment.middle => max(0.0, (availableHeight - contentHeight) / 2),
+      PdfTextVerticalAlignment.top => 0.0,
+    };
+
+    final pageArray = arena<pdfium_bindings.FPDF_PAGE>(1);
+    pageArray[0] = page;
+    final matrix = arena<pdfium_bindings.FS_MATRIX>();
+
+    for (var lineIndex = 0; lineIndex < linesRuns.length; lineIndex++) {
+      final runs = linesRuns[lineIndex];
+      for (final run in runs) {
+        if (run.image case final img?) {
+          final stride = img.width * 4;
+          final bgra = arena<Uint8>(stride * img.height);
+          final dst = bgra.asTypedList(stride * img.height);
+          final src = img.pixels;
+          for (var i = 0; i + 3 < dst.length; i += 4) {
+            dst[i] = src[i + 2]; // B
+            dst[i + 1] = src[i + 1]; // G
+            dst[i + 2] = src[i]; // R
+            dst[i + 3] = src[i + 3]; // A
+          }
+          final bmp = pdfium.FPDFBitmap_CreateEx(
+            img.width,
+            img.height,
+            pdfium_bindings.FPDFBitmap_BGRA,
+            bgra.cast<Void>(),
+            stride,
+          );
+          if (bmp == nullptr) continue;
+          final imgObj = pdfium.FPDFPageObj_NewImageObj(doc);
+          if (imgObj == nullptr || pdfium.FPDFImageObj_SetBitmap(pageArray, 1, imgObj, bmp) == 0) {
+            if (imgObj != nullptr) pdfium.FPDFPageObj_Destroy(imgObj);
+            pdfium.FPDFBitmap_Destroy(bmp);
+            continue;
+          }
+          final imgW = img.width / img.scale;
+          final imgH = img.height / img.scale;
+          final x = left + borderWidth + padding + run.x;
+          final lineTop = top - borderWidth - padding - verticalOffset - lineIndex * lineHeight;
+          matrix.ref
+            ..a = imgW
+            ..b = 0
+            ..c = 0
+            ..d = imgH
+            ..e = x
+            ..f = lineTop - imgH;
+          pdfium.FPDFPageObj_SetMatrix(imgObj, matrix);
+          if (pdfium.FPDFAnnot_AppendObject(stamp, imgObj) != 0) {
+            pendingBitmaps.add(bmp);
+          } else {
+            pdfium.FPDFPageObj_Destroy(imgObj);
+            pdfium.FPDFBitmap_Destroy(bmp);
+          }
+          continue;
+        }
+
+        if (run.text.isEmpty) continue;
+        final face = run.fontFace ?? annotation.fontFace;
+        final loadedFont = _loadFreeTextFont(doc, face);
+        final pdfium_bindings.FPDF_PAGEOBJECT textObj;
+        if (loadedFont != nullptr) {
+          textObj = pdfium.FPDFPageObj_CreateTextObj(doc, loadedFont, fontSize);
+        } else {
+          final fallbackName = (face != null && face.isNotEmpty) ? face : 'Helvetica';
+          textObj = pdfium.FPDFPageObj_NewTextObj(
+            doc,
+            fallbackName.toNativeUtf8(allocator: arena).cast<Char>(),
+            fontSize,
+          );
+        }
+        if (textObj == nullptr) continue;
+        final wideText = run.text.toNativeUtf16(allocator: arena).cast<UnsignedShort>();
+        if (pdfium.FPDFText_SetText(textObj, wideText) == 0) {
+          pdfium.FPDFPageObj_Destroy(textObj);
+          continue;
+        }
+        pdfium.FPDFPageObj_SetFillColor(
+          textObj,
+          (textColor >>> 16) & 0xFF,
+          (textColor >>> 8) & 0xFF,
+          textColor & 0xFF,
+          (textColor >>> 24) & 0xFF,
+        );
+        final tx = left + borderWidth + padding + run.x;
+        final ty = top - borderWidth - padding - verticalOffset - fontSize - lineIndex * lineHeight;
+        pdfium.FPDFPageObj_Transform(textObj, 1, 0, 0, 1, tx, ty);
+        if (pdfium.FPDFAnnot_AppendObject(stamp, textObj) == 0) {
+          pdfium.FPDFPageObj_Destroy(textObj);
+        }
+      }
+    }
   }
 }
 
@@ -382,6 +865,8 @@ List<PdfAnnotation> _loadPageAnnotations(
       final annot = pdfium.FPDFPage_GetAnnot(page, i);
       if (annot == nullptr) continue;
       try {
+        // Hide internal companion appearance stamps created for FreeText annotations.
+        if (_PdfPagePdfium._getAnnotField(_freeTextAppearanceKey, annot, arena) != null) continue;
         result.add(_readAnnotation(annot, i, params.bbLeft, params.bbBottom, arena));
       } finally {
         pdfium.FPDFPage_CloseAnnot(annot);
@@ -401,6 +886,8 @@ PdfAnnotation _addPageAnnotation(
   final page = _loadPageForFontReport(doc, params.pageNumber - 1);
   if (page == nullptr) throw const PdfException('Failed to load page.');
   pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+  pdfium_bindings.FPDF_ANNOTATION stamp = nullptr;
+  final pendingBitmaps = <pdfium_bindings.FPDF_BITMAP>[];
   try {
     final pdfiumSubtype = _subtypeToPdfium(params.annotation.subtype);
     annot = pdfium.FPDFPage_CreateAnnot(page, pdfiumSubtype);
@@ -409,8 +896,32 @@ PdfAnnotation _addPageAnnotation(
     }
     _applyAnnotationProperties(annot, params.annotation, params.bbLeft, params.bbBottom, arena, isUpdate: false);
     final index = pdfium.FPDFPage_GetAnnotCount(page) - 1;
+    if (params.annotation case final PdfFreeTextAnnotation freeText) {
+      final nm = 'pdfrx-ft-${++_freeTextIdSeq}';
+      _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
+      stamp = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+      if (stamp != nullptr) {
+        _populateFreeTextCompanionStamp(
+          doc,
+          page,
+          stamp,
+          freeText,
+          nm,
+          params.bbLeft,
+          params.bbBottom,
+          arena,
+          pendingBitmaps,
+        );
+      }
+      _forceAnnotAppearances(page);
+      pdfium.FPDFPage_GenerateContent(page);
+    }
     return _readAnnotation(annot, index, params.bbLeft, params.bbBottom, arena);
   } finally {
+    for (final bmp in pendingBitmaps) {
+      pdfium.FPDFBitmap_Destroy(bmp);
+    }
+    if (stamp != nullptr) pdfium.FPDFPage_CloseAnnot(stamp);
     if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
     pdfium.FPDF_ClosePage(page);
   }
@@ -428,6 +939,8 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
     return (annotation: null, errorKind: _AnnotUpdateErrorKind.loadFailed, message: 'Failed to load page.', count: 0);
   }
   pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+  pdfium_bindings.FPDF_ANNOTATION stamp = nullptr;
+  final pendingBitmaps = <pdfium_bindings.FPDF_BITMAP>[];
   try {
     final count = pdfium.FPDFPage_GetAnnotCount(page);
     if (params.index < 0 || params.index >= count) {
@@ -469,6 +982,32 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
       }
     }
     _applyAnnotationProperties(annot, params.annotation, params.bbLeft, params.bbBottom, arena, isUpdate: true);
+    if (params.annotation case final PdfFreeTextAnnotation freeText) {
+      var nm = _PdfPagePdfium._getAnnotField('NM', annot, arena);
+      if (nm == null || nm.isEmpty) {
+        nm = 'pdfrx-ft-${++_freeTextIdSeq}';
+        _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
+      }
+      final existingStampIndex = _findCompanionStampIndex(page, nm, arena);
+      stamp = existingStampIndex >= 0
+          ? pdfium.FPDFPage_GetAnnot(page, existingStampIndex)
+          : pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+      if (stamp != nullptr) {
+        _populateFreeTextCompanionStamp(
+          doc,
+          page,
+          stamp,
+          freeText,
+          nm,
+          params.bbLeft,
+          params.bbBottom,
+          arena,
+          pendingBitmaps,
+        );
+      }
+      _forceAnnotAppearances(page);
+      pdfium.FPDFPage_GenerateContent(page);
+    }
     return (
       annotation: _readAnnotation(annot, params.index, params.bbLeft, params.bbBottom, arena),
       errorKind: _AnnotUpdateErrorKind.none,
@@ -476,6 +1015,10 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
       count: count,
     );
   } finally {
+    for (final bmp in pendingBitmaps) {
+      pdfium.FPDFBitmap_Destroy(bmp);
+    }
+    if (stamp != nullptr) pdfium.FPDFPage_CloseAnnot(stamp);
     if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
     pdfium.FPDF_ClosePage(page);
   }
@@ -488,6 +1031,33 @@ bool _removePageAnnotation(Arena arena, ({int document, int pageNumber, int inde
   try {
     final count = pdfium.FPDFPage_GetAnnotCount(page);
     if (params.index < 0 || params.index >= count) return false;
+    var companionIndex = -1;
+    final annot = pdfium.FPDFPage_GetAnnot(page, params.index);
+    if (annot != nullptr) {
+      try {
+        if (_subtypeFromPdfium(pdfium.FPDFAnnot_GetSubtype(annot)) == PdfAnnotationSubtype.freeText) {
+          final nm = _PdfPagePdfium._getAnnotField('NM', annot, arena);
+          if (nm != null && nm.isNotEmpty) {
+            companionIndex = _findCompanionStampIndex(page, nm, arena);
+          }
+        }
+      } finally {
+        pdfium.FPDFPage_CloseAnnot(annot);
+      }
+    }
+    if (companionIndex >= 0 && companionIndex != params.index) {
+      if (companionIndex > params.index) {
+        pdfium.FPDFPage_RemoveAnnot(page, companionIndex);
+        final ok = pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0;
+        pdfium.FPDFPage_GenerateContent(page);
+        return ok;
+      } else {
+        final ok = pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0;
+        pdfium.FPDFPage_RemoveAnnot(page, companionIndex);
+        pdfium.FPDFPage_GenerateContent(page);
+        return ok;
+      }
+    }
     return pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0;
   } finally {
     pdfium.FPDF_ClosePage(page);

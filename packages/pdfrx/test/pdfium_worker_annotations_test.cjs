@@ -259,3 +259,119 @@ test('updates, invalidates appearance stream on render, validates errors, and re
   assert.equal(result.removeOk.removed, true);
   assert.equal(result.remaining.length, 0);
 });
+
+test('adds, renders, updates in place, round-trips, and removes FreeText with emoji image runs in WASM', async () => {
+  const result = await withWasm(`
+    const doc = createDoc();
+    const emojiPixels = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < emojiPixels.length; i += 4) {
+      emojiPixels[i] = 0;
+      emojiPixels[i + 1] = 255;
+      emojiPixels[i + 2] = 0;
+      emojiPixels[i + 3] = 255;
+    }
+
+    const addedFt = await addAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      annotation: {
+        subtype: FPDF_ANNOT_FREETEXT,
+        rect: [20, 260, 180, 180],
+        content: 'Hello 😀',
+        fontSize: 16.0,
+        textColor: 0xff112233,
+        interiorColor: 0xfffff2cc,
+        color: 0xffcc0000,
+        borderWidth: 2.0,
+        textAlign: 'left',
+        textVerticalAlign: 'top',
+        flags: 4,
+        appearanceRuns: [[
+          { text: 'Hello ', x: 0, fontFace: null },
+          { text: '😀', x: 50, fontFace: null, image: { width: 4, height: 4, scale: 0.25, pixels: emojiPixels } },
+        ]],
+      },
+    });
+    const addedSquare = await addAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      annotation: {
+        subtype: FPDF_ANNOT_SQUARE,
+        rect: [20, 120, 80, 60],
+        color: 0xff0000ff,
+        borderWidth: 2.0,
+        flags: 4,
+      },
+    });
+
+    const saved = await encodePdf({ docHandle: doc.docHandle, incremental: false, removeSecurity: false });
+    const reopened = await loadDocumentFromData({ data: saved.result.data });
+    const loaded = (await loadAnnotations({ docHandle: reopened.docHandle, pageIndex: 0 })).annotations;
+
+    const updated = await updateAnnotation({
+      docHandle: reopened.docHandle,
+      pageIndex: 0,
+      index: loaded[0].index,
+      annotation: {
+        subtype: FPDF_ANNOT_FREETEXT,
+        rect: [20, 260, 180, 180],
+        content: 'Updated',
+        fontSize: 16.0,
+        textColor: 0xffffffff,
+        interiorColor: 0xff0000ff,
+        borderWidth: 0.0,
+        textAlign: 'left',
+        textVerticalAlign: 'top',
+        flags: 4,
+      },
+    });
+    const afterUpdate = (await loadAnnotations({ docHandle: reopened.docHandle, pageIndex: 0 })).annotations;
+    const afterRender = await renderPage({
+      docHandle: reopened.docHandle,
+      pageIndex: 0,
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 300,
+      fullWidth: 200,
+      fullHeight: 300,
+      backgroundColor: 0xffffffff,
+      rotation: 0,
+      annotationRenderingMode: 2,
+      flags: 0,
+      formHandle: 0,
+    });
+    const pixels = new Uint8Array(afterRender.result.imageData);
+    const px = (100 * 200 + 150) * 4;
+    const blueBGRA = [pixels[px], pixels[px + 1], pixels[px + 2], pixels[px + 3]];
+
+    const removed = await removeAnnotation({ docHandle: reopened.docHandle, pageIndex: 0, index: loaded[0].index });
+    const afterRemove = (await loadAnnotations({ docHandle: reopened.docHandle, pageIndex: 0 })).annotations;
+    return {
+      addedFtIndex: addedFt.annotation.index,
+      addedSquareIndex: addedSquare.annotation.index,
+      loaded,
+      updated,
+      afterUpdate,
+      blueBGRA,
+      removed,
+      afterRemove,
+    };
+  `);
+
+  assert.equal(result.addedFtIndex, 0);
+  assert.equal(result.loaded.length, 2);
+  assert.equal(result.loaded[0].subtype, 3);
+  assert.equal(result.loaded[0].content, 'Hello 😀');
+  assert.equal(result.loaded[0].textColor, 0xff112233);
+  assert.equal(result.loaded[0].interiorColor, 0xfffff2cc);
+  assert.equal(result.loaded[0].flags, 4);
+  assert.equal(result.loaded[1].subtype, 5);
+  assert.equal(result.updated.errorKind, 'none');
+  assert.equal(result.afterUpdate.length, 2);
+  assert.equal(result.afterUpdate[1].index, result.loaded[1].index);
+  assert.ok(result.blueBGRA[0] > 200 && result.blueBGRA[2] < 50);
+  assert.equal(result.removed.removed, true);
+  assert.equal(result.afterRemove.length, 1);
+  assert.equal(result.afterRemove[0].subtype, 5);
+});

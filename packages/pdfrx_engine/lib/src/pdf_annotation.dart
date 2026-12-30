@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'pdf_datetime.dart';
 import 'pdf_point.dart';
@@ -44,6 +45,111 @@ enum PdfTextMarkupType { highlight, underline, squiggly, strikeOut }
 /// Geometric shape annotation subtypes.
 enum PdfShapeAnnotationType { square, circle }
 
+/// Horizontal text alignment for [PdfFreeTextAnnotation].
+enum PdfTextAlignment { left, center, right }
+
+/// Vertical text alignment for [PdfFreeTextAnnotation].
+enum PdfTextVerticalAlignment { top, middle, bottom }
+
+/// RGBA8888 bitmap image used for a rasterized glyph or emoji run in a [PdfFreeTextAnnotation].
+final class PdfFreeTextRunImage {
+  /// Creates an RGBA8888 image for a [PdfFreeTextRun].
+  PdfFreeTextRunImage({
+    required this.width,
+    required this.height,
+    required this.scale,
+    required Uint8List pixels,
+    this.advance,
+  }) : pixels = Uint8List.fromList(pixels).asUnmodifiableView() {
+    if (width <= 0 || height <= 0) {
+      throw ArgumentError('Image width and height must be positive.');
+    }
+    if (!scale.isFinite || scale <= 0) {
+      throw ArgumentError.value(scale, 'scale', 'Scale must be a positive finite number.');
+    }
+    if (pixels.length < width * height * 4) {
+      throw ArgumentError('RGBA pixel buffer length (${pixels.length}) is smaller than width * height * 4.');
+    }
+    if (advance != null && (!advance!.isFinite || advance! < 0)) {
+      throw ArgumentError.value(advance, 'advance', 'Advance must be a non-negative finite number.');
+    }
+  }
+
+  /// Image width in pixels.
+  final int width;
+
+  /// Image height in pixels.
+  final int height;
+
+  /// Raster scale in pixels per PDF point.
+  final double scale;
+
+  /// Unmodifiable RGBA8888 pixel buffer (`width * height * 4` bytes).
+  final Uint8List pixels;
+
+  /// Optional logical horizontal advance in PDF points. Defaults to `width / scale`.
+  final double? advance;
+
+  /// Effective logical advance in PDF points.
+  double get effectiveAdvance => advance ?? (width / scale);
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PdfFreeTextRunImage ||
+        other.width != width ||
+        other.height != height ||
+        other.scale != scale ||
+        other.advance != advance ||
+        other.pixels.length != pixels.length) {
+      return false;
+    }
+    for (var i = 0; i < pixels.length; i++) {
+      if (other.pixels[i] != pixels[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(width, height, scale, advance, pixels.length, Object.hashAll(pixels));
+}
+
+/// A single positioned text or image run within a line of a [PdfFreeTextAnnotation] appearance.
+final class PdfFreeTextRun {
+  /// Creates a FreeText appearance run.
+  const PdfFreeTextRun({required this.text, this.x = 0.0, this.fontFace, this.image});
+
+  /// Text content of this run.
+  final String text;
+
+  /// Horizontal offset in PDF points from the left text origin of the annotation box.
+  final double x;
+
+  /// Optional registered font face name to embed for this run.
+  ///
+  /// When `null`, the backend falls back to a default font.
+  final String? fontFace;
+
+  /// Optional RGBA image used instead of a font glyph (for example, color emoji).
+  final PdfFreeTextRunImage? image;
+
+  @override
+  String toString() => 'PdfFreeTextRun(text: "$text", x: $x, fontFace: $fontFace, hasImage: ${image != null})';
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PdfFreeTextRun &&
+        other.text == text &&
+        other.x == x &&
+        other.fontFace == fontFace &&
+        other.image == image;
+  }
+
+  @override
+  int get hashCode => Object.hash(text, x, fontFace, image);
+}
+
 /// Bit flags for PDF annotations (ISO 32000-1, Table 165).
 abstract final class PdfAnnotationFlags {
   /// No flags set.
@@ -83,9 +189,9 @@ abstract final class PdfAnnotationFlags {
 /// Base class for PDF annotations on a page or attached to a link.
 ///
 /// Use the concrete subclasses ([PdfTextMarkupAnnotation], [PdfTextAnnotation],
-/// [PdfShapeAnnotation], [PdfInkAnnotation], or [PdfUnknownAnnotation]) to
-/// represent specific PDF annotation subtypes, or call [PdfAnnotation.new] to
-/// construct metadata-only annotation info.
+/// [PdfFreeTextAnnotation], [PdfShapeAnnotation], [PdfInkAnnotation], or
+/// [PdfUnknownAnnotation]) to represent specific PDF annotation subtypes, or
+/// call [PdfAnnotation.new] to construct metadata-only annotation info.
 sealed class PdfAnnotation {
   /// Creates a metadata-only [PdfAnnotation] (for example, attached to a link).
   const factory PdfAnnotation({
@@ -254,6 +360,158 @@ final class PdfTextAnnotation extends PdfAnnotation {
   @override
   int get hashCode => Object.hash(_commonHashCode, iconName);
 }
+
+/// Free text (`FreeText`) annotation rendered directly on the page.
+///
+/// For multilingual text, custom embedded fonts, word wrapping, or color emoji
+/// image runs, pass the annotation through `prepareFreeTextAppearance` before
+/// calling `addAnnotation` or `updateAnnotation`.
+final class PdfFreeTextAnnotation extends PdfAnnotation {
+  /// Creates a `FreeText` annotation bounded by [rect] in PDF page coordinates.
+  PdfFreeTextAnnotation({
+    required this.rect,
+    this.textColor,
+    this.interiorColor,
+    this.borderWidth = 0.0,
+    this.fontSize = 12.0,
+    this.fontFace,
+    this.textAlign = PdfTextAlignment.left,
+    this.textVerticalAlign = PdfTextVerticalAlignment.top,
+    Iterable<Iterable<PdfFreeTextRun>>? appearanceRuns,
+    super.index,
+    super.color,
+    super.flags = PdfAnnotationFlags.print,
+    super.title,
+    super.content,
+    super.subject,
+    super.modificationDate,
+    super.creationDate,
+  }) : appearanceRuns = appearanceRuns == null
+           ? null
+           : List<List<PdfFreeTextRun>>.unmodifiable([
+               for (final line in appearanceRuns) List<PdfFreeTextRun>.unmodifiable(line),
+             ]),
+       super._();
+
+  @override
+  final PdfRect rect;
+
+  /// Text glyph color in `0xAARRGGBB` format, or `null` for opaque black (`0xFF000000`).
+  final int? textColor;
+
+  /// Background fill color in `0xAARRGGBB` format, or `null` for a transparent background.
+  final int? interiorColor;
+
+  /// Border stroke width in points. Defaults to `0.0` (no border).
+  final double borderWidth;
+
+  /// Font size in points. Defaults to `12.0`.
+  final double fontSize;
+
+  /// Primary font face name registered with `Pdfrx.entries.addFontData` / `addFontFile`,
+  /// or `null` to use the backend's default font.
+  final String? fontFace;
+
+  /// Horizontal text alignment within [rect]. Defaults to [PdfTextAlignment.left].
+  final PdfTextAlignment textAlign;
+
+  /// Vertical text alignment within [rect]. Defaults to [PdfTextVerticalAlignment.top].
+  final PdfTextVerticalAlignment textVerticalAlign;
+
+  /// Optional pre-laid-out lines of positioned text/image runs.
+  ///
+  /// Typically populated by `prepareFreeTextAppearance`. Each inner list represents
+  /// one visual line; an empty inner list represents a blank line.
+  final List<List<PdfFreeTextRun>>? appearanceRuns;
+
+  @override
+  PdfAnnotationSubtype get subtype => PdfAnnotationSubtype.freeText;
+
+  /// Returns a copy of this annotation with selected fields replaced.
+  PdfFreeTextAnnotation copyWith({
+    PdfRect? rect,
+    Object? textColor = _unset,
+    Object? interiorColor = _unset,
+    double? borderWidth,
+    double? fontSize,
+    Object? fontFace = _unset,
+    PdfTextAlignment? textAlign,
+    PdfTextVerticalAlignment? textVerticalAlign,
+    Object? appearanceRuns = _unset,
+    Object? index = _unset,
+    Object? color = _unset,
+    int? flags,
+    Object? title = _unset,
+    Object? content = _unset,
+    Object? subject = _unset,
+    Object? modificationDate = _unset,
+    Object? creationDate = _unset,
+  }) => PdfFreeTextAnnotation(
+    rect: rect ?? this.rect,
+    textColor: identical(textColor, _unset) ? this.textColor : textColor as int?,
+    interiorColor: identical(interiorColor, _unset) ? this.interiorColor : interiorColor as int?,
+    borderWidth: borderWidth ?? this.borderWidth,
+    fontSize: fontSize ?? this.fontSize,
+    fontFace: identical(fontFace, _unset) ? this.fontFace : fontFace as String?,
+    textAlign: textAlign ?? this.textAlign,
+    textVerticalAlign: textVerticalAlign ?? this.textVerticalAlign,
+    appearanceRuns: identical(appearanceRuns, _unset)
+        ? this.appearanceRuns
+        : appearanceRuns as Iterable<Iterable<PdfFreeTextRun>>?,
+    index: identical(index, _unset) ? this.index : index as int?,
+    color: identical(color, _unset) ? this.color : color as int?,
+    flags: flags ?? this.flags,
+    title: identical(title, _unset) ? this.title : title as String?,
+    content: identical(content, _unset) ? this.content : content as String?,
+    subject: identical(subject, _unset) ? this.subject : subject as String?,
+    modificationDate: identical(modificationDate, _unset) ? this.modificationDate : modificationDate as PdfDateTime?,
+    creationDate: identical(creationDate, _unset) ? this.creationDate : creationDate as PdfDateTime?,
+  );
+
+  @override
+  String toString() =>
+      'PdfFreeTextAnnotation(index: $index, rect: $rect, fontSize: $fontSize, fontFace: $fontFace, '
+      'textColor: $textColor, interiorColor: $interiorColor, content: $content)';
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PdfFreeTextAnnotation ||
+        !_commonEquals(other) ||
+        other.textColor != textColor ||
+        other.interiorColor != interiorColor ||
+        other.borderWidth != borderWidth ||
+        other.fontSize != fontSize ||
+        other.fontFace != fontFace ||
+        other.textAlign != textAlign ||
+        other.textVerticalAlign != textVerticalAlign) {
+      return false;
+    }
+    final a = appearanceRuns;
+    final b = other.appearanceRuns;
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!listEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    _commonHashCode,
+    textColor,
+    interiorColor,
+    borderWidth,
+    fontSize,
+    fontFace,
+    textAlign,
+    textVerticalAlign,
+    appearanceRuns == null ? null : Object.hashAll([for (final line in appearanceRuns!) Object.hashAll(line)]),
+  );
+}
+
+const _unset = Object();
 
 /// Geometric shape (`Square` or `Circle`) annotation.
 final class PdfShapeAnnotation extends PdfAnnotation {

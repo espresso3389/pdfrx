@@ -4,10 +4,12 @@ import PDFKit
 import UIKit
 private typealias AnnotationColor = UIColor
 private typealias AnnotationPath = UIBezierPath
+private typealias AnnotationFont = UIFont
 #else
 import AppKit
 private typealias AnnotationColor = NSColor
 private typealias AnnotationPath = NSBezierPath
+private typealias AnnotationFont = NSFont
 #endif
 
 /// Converts between the engine's MediaBox-relative coordinates and PDFKit page space.
@@ -26,7 +28,7 @@ enum PdfAnnotationEditing {
     "trapNet": "TrapNet", "watermark": "Watermark", "threeD": "3D", "richMedia": "RichMedia",
     "xfaWidget": "XFAWidget", "redact": "Redact"
   ]
-  private static let editable: Set<String> = ["text", "square", "circle", "highlight", "underline", "strikeOut", "ink"]
+  private static let editable: Set<String> = ["text", "freeText", "square", "circle", "highlight", "underline", "strikeOut", "ink"]
   private static let metadata = ["title": "/T", "content": "/Contents", "subject": "/Subj",
                                  "modificationDate": "/M", "creationDate": "/CreationDate"]
 
@@ -38,14 +40,35 @@ enum PdfAnnotationEditing {
   static func read(_ annotation: PDFAnnotation, index: Int, page: PDFPage) -> [String: Any] {
     let origin = page.bounds(for: .mediaBox).origin
     let bounds = annotation.bounds
+    let kind = subtype(annotation)
     var result: [String: Any] = [
-      "index": index, "subtype": subtype(annotation), "rect": rectArray(bounds, origin: origin),
+      "index": index, "subtype": kind, "rect": rectArray(bounds, origin: origin),
       "flags": (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0,
-      "borderWidth": annotation.border?.lineWidth ?? 1
+      "borderWidth": annotation.border?.lineWidth ?? (kind == "freeText" ? 0 : 1)
     ]
-    if annotation.value(forAnnotationKey: .color) != nil { result["color"] = argb(annotation.color) }
-    if annotation.value(forAnnotationKey: .interiorColor) != nil, let color = annotation.interiorColor {
-      result["interiorColor"] = argb(color)
+    if kind == "freeText" {
+      if annotation.value(forAnnotationKey: .color) != nil {
+        let bg = argb(annotation.color)
+        if ((bg >> 24) & 255) > 0 { result["interiorColor"] = bg }
+      }
+      if let font = annotation.font {
+        result["fontSize"] = Double(font.pointSize)
+        result["fontFace"] = font.fontName
+      }
+      if let fontColor = annotation.fontColor {
+        result["textColor"] = argb(fontColor)
+      }
+      switch annotation.alignment {
+      case .center: result["textAlign"] = "center"
+      case .right: result["textAlign"] = "right"
+      default: result["textAlign"] = "left"
+      }
+      result["textVerticalAlign"] = "top"
+    } else {
+      if annotation.value(forAnnotationKey: .color) != nil { result["color"] = argb(annotation.color) }
+      if annotation.value(forAnnotationKey: .interiorColor) != nil, let color = annotation.interiorColor {
+        result["interiorColor"] = argb(color)
+      }
     }
     for (field, key) in metadata {
       let value = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: key))
@@ -85,7 +108,7 @@ enum PdfAnnotationEditing {
     if raw["subject"] as? String != nil || raw["creationDate"] as? String != nil {
       throw Failure(code: "annotation-unsupported", message: "PDFKit does not preserve subject or creationDate when saving.")
     }
-    for field in ["color", "interiorColor"] {
+    for field in ["color", "interiorColor", "textColor"] {
       if let color = raw[field] as? NSNumber, color.uint32Value >> 24 != 255 {
         throw Failure(code: "annotation-unsupported", message: "PDFKit does not preserve annotation color opacity when saving.")
       }
@@ -105,7 +128,7 @@ enum PdfAnnotationEditing {
     // Build and validate the replacement before touching the existing page. Preserve
     // unmodeled keys, but discard the old appearance so PDFKit regenerates it.
     var properties = old?.annotationKeyValues ?? [:]
-    for key in ["/AP", "/AS", "/Rect", "/C", "/CA", "/IC", "/BS", "/Border", "/QuadPoints", "/InkList", "/Name"] + Array(metadata.values) {
+    for key in ["/AP", "/AS", "/Rect", "/C", "/CA", "/IC", "/BS", "/Border", "/QuadPoints", "/InkList", "/Name", "/DA", "/Q"] + Array(metadata.values) {
       properties.removeValue(forKey: key)
     }
     let annotation = PDFAnnotation(bounds: bounds, forType: PDFAnnotationSubtype(rawValue: name), withProperties: properties)
@@ -120,8 +143,40 @@ enum PdfAnnotationEditing {
     } else {
       annotation.modificationDate = nil
     }
-    if let color = raw["color"] as? NSNumber { annotation.color = makeColor(color.uint32Value) }
-    else { annotation.removeValue(forAnnotationKey: .color) }
+    if kind == "freeText" {
+      let fontSize = (raw["fontSize"] as? NSNumber)?.doubleValue ?? 12
+      guard fontSize.isFinite && fontSize > 0 else {
+        throw Failure(code: "annotation-argument", message: "Invalid font size.")
+      }
+      let width = (raw["borderWidth"] as? NSNumber)?.doubleValue ?? 0
+      guard width.isFinite && width >= 0 else {
+        throw Failure(code: "annotation-argument", message: "Invalid border width.")
+      }
+      let fontFace = raw["fontFace"] as? String
+      if let fontFace = fontFace, !fontFace.isEmpty, let named = AnnotationFont(name: fontFace, size: CGFloat(fontSize)) {
+        annotation.font = named
+      } else {
+        annotation.font = AnnotationFont.systemFont(ofSize: CGFloat(fontSize))
+      }
+      let textColorValue = (raw["textColor"] as? NSNumber)?.uint32Value ?? 0xFF000000
+      annotation.fontColor = makeColor(textColorValue)
+      switch raw["textAlign"] as? String {
+      case "center": annotation.alignment = .center
+      case "right": annotation.alignment = .right
+      default: annotation.alignment = .left
+      }
+      if let bg = raw["interiorColor"] as? NSNumber {
+        annotation.color = makeColor(bg.uint32Value)
+      } else {
+        annotation.color = AnnotationColor.clear
+      }
+      let border = PDFBorder()
+      border.lineWidth = width
+      annotation.border = border
+    } else {
+      if let color = raw["color"] as? NSNumber { annotation.color = makeColor(color.uint32Value) }
+      else { annotation.removeValue(forAnnotationKey: .color) }
+    }
     if kind == "square" || kind == "circle" || kind == "ink" {
       let width = (raw["borderWidth"] as? NSNumber)?.doubleValue ?? 1
       guard width.isFinite && width >= 0 else { throw Failure(code: "annotation-argument", message: "Invalid border width.") }

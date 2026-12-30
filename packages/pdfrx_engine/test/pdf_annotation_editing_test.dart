@@ -411,6 +411,211 @@ void main() {
       );
       await expectLater(page.addAnnotation(PdfInkAnnotation(strokes: const [])), throwsArgumentError);
       await expectLater(page.addAnnotation(PdfInkAnnotation(strokes: const [[]])), throwsArgumentError);
+      await expectLater(
+        page.addAnnotation(PdfFreeTextAnnotation(rect: const PdfRect(10, 80, 120, 20), fontSize: 0)),
+        throwsArgumentError,
+      );
+      await expectLater(
+        page.addAnnotation(PdfFreeTextAnnotation(rect: const PdfRect(10, 80, 120, 20), borderWidth: -1)),
+        throwsArgumentError,
+      );
+    });
+
+    test('adds, renders, updates in place, round-trips, and removes FreeText with emoji image runs', () async {
+      final doc = await open(_buildSinglePagePdf());
+      final page = doc.pages.single;
+
+      // 4x4 opaque bright green RGBA image representing a rasterized emoji.
+      final emojiPixels = Uint8List(4 * 4 * 4);
+      for (var i = 0; i < emojiPixels.length; i += 4) {
+        emojiPixels[i] = 0; // R
+        emojiPixels[i + 1] = 255; // G
+        emojiPixels[i + 2] = 0; // B
+        emojiPixels[i + 3] = 255; // A
+      }
+
+      final base = PdfFreeTextAnnotation(
+        rect: const PdfRect(20, 260, 180, 180),
+        content: 'Hello 😀',
+        fontSize: 16.0,
+        textColor: 0xFF112233,
+        interiorColor: 0xFFFFF2CC,
+        color: 0xFFCC0000,
+        borderWidth: 2.0,
+        textAlign: PdfTextAlignment.left,
+        textVerticalAlign: PdfTextVerticalAlignment.top,
+        title: 'Author',
+      );
+      final prepared = await prepareFreeTextAppearance(
+        base,
+        options: PdfFreeTextAppearanceOptions(
+          renderEmoji: (grapheme, fontSize) =>
+              PdfFreeTextRunImage(width: 4, height: 4, scale: 4 / fontSize, pixels: emojiPixels, advance: fontSize),
+        ),
+      );
+
+      final addedFt = await page.addAnnotation(prepared) as PdfFreeTextAnnotation;
+      expect(addedFt.index, 0);
+      expect(addedFt.content, 'Hello 😀');
+      expect(addedFt.textColor, 0xFF112233);
+      expect(addedFt.interiorColor, 0xFFFFF2CC);
+      expect(addedFt.color, 0xFFCC0000);
+      expect(addedFt.borderWidth, closeTo(2.0, 0.05));
+      expect(addedFt.fontSize, closeTo(16.0, 0.05));
+      expect(addedFt.appearanceRuns, isNotNull);
+      expect(addedFt.appearanceRuns!.single.length, 2);
+
+      // Add a second annotation after FreeText to verify companion-stamp hiding and index stability on update.
+      final trailingShape = await page.addAnnotation(
+        const PdfShapeAnnotation(
+          shapeType: PdfShapeAnnotationType.square,
+          rect: PdfRect(20, 120, 80, 60),
+          color: 0xFF0000FF,
+        ),
+      );
+
+      final listed = await page.loadAnnotations();
+      // Companion stamp must be hidden; only FreeText + trailing Shape are returned.
+      expect(listed, hasLength(2));
+      expect(listed[0], isA<PdfFreeTextAnnotation>());
+      expect(listed[1], isA<PdfShapeAnnotation>());
+      expect(listed[1].index, trailingShape.index);
+
+      // Round-trip through encodePdf() and verify rendered appearance.
+      final reloaded = await open(await doc.encodePdf());
+      final reloadedPage = reloaded.pages.single;
+      final reloadedList = await reloadedPage.loadAnnotations();
+      expect(reloadedList, hasLength(2));
+      final reloadedFt = reloadedList[0] as PdfFreeTextAnnotation;
+      expect(reloadedFt.content, 'Hello 😀');
+      expect(reloadedFt.textColor, 0xFF112233);
+      expect(reloadedFt.interiorColor, 0xFFFFF2CC);
+      expect(reloadedFt.flags, PdfAnnotationFlags.print);
+
+      final renderedBefore = (await reloadedPage.render())!;
+      addTearDown(renderedBefore.dispose);
+      // FreeText box at PDF y=180..260 -> image y=40..120, x=20..180.
+      expect(_hasNonWhitePixelInRegion(renderedBefore, 20, 40, 180, 120), isTrue);
+
+      // Update FreeText in place: trailing shape index must remain unchanged, and fill color must update.
+      final updatedFt = await reloadedPage.updateAnnotation(
+        reloadedFt.index!,
+        reloadedFt.copyWith(content: 'Updated', interiorColor: 0xFF0000FF, textColor: 0xFFFFFFFF, appearanceRuns: null),
+      ) as PdfFreeTextAnnotation;
+      expect(updatedFt.content, 'Updated');
+      expect(updatedFt.interiorColor, 0xFF0000FF);
+
+      final afterUpdateList = await reloadedPage.loadAnnotations();
+      expect(afterUpdateList, hasLength(2));
+      expect(afterUpdateList[1].index, reloadedList[1].index);
+
+      final renderedAfter = (await reloadedPage.render())!;
+      addTearDown(renderedAfter.dispose);
+      // Check interior blue pixel near bottom-right of FreeText box (image x=150, y=100).
+      final px = (100 * renderedAfter.width + 150) * 4;
+      expect(renderedAfter.pixels[px], greaterThan(200)); // B
+      expect(renderedAfter.pixels[px + 2], lessThan(50)); // R
+
+      // Remove FreeText: both FreeText and its companion stamp must be removed.
+      expect(await reloadedPage.removeAnnotation(reloadedFt.index!), isTrue);
+      final afterRemoveList = await reloadedPage.loadAnnotations();
+      expect(afterRemoveList, hasLength(1));
+      expect(afterRemoveList.single, isA<PdfShapeAnnotation>());
+
+      final renderedRemoved = (await reloadedPage.render())!;
+      addTearDown(renderedRemoved.dispose);
+      expect(_hasNonWhitePixelInRegion(renderedRemoved, 20, 40, 180, 120), isFalse);
+    });
+  });
+
+  group('prepareFreeTextAppearance', () {
+    test('segments scripts, disambiguates CJK by Kana/Hangul/language hints, and keeps emoji atomic', () async {
+      final requestedCharsets = <PdfFontCharset>[];
+      final renderedEmojis = <String>[];
+
+      final jaPrepared = await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(rect: const PdfRect(0, 100, 300, 0), content: 'Hello 日本語かな 👨‍👩‍👧 🇯🇵', fontSize: 12),
+        options: PdfFreeTextAppearanceOptions(
+          resolveFont: (charset) {
+            requestedCharsets.add(charset);
+            return 'Font-${charset.name}';
+          },
+          renderEmoji: (grapheme, fontSize) {
+            renderedEmojis.add(grapheme);
+            return PdfFreeTextRunImage(
+              width: 2,
+              height: 2,
+              scale: 2 / fontSize,
+              pixels: Uint8List(16),
+              advance: fontSize,
+            );
+          },
+        ),
+      );
+
+      expect(requestedCharsets, [PdfFontCharset.shiftJis]);
+      expect(renderedEmojis, ['👨‍👩‍👧', '🇯🇵']);
+      expect(jaPrepared.fontFace, 'Font-shiftJis');
+      final runs = jaPrepared.appearanceRuns!.single;
+      expect(runs.any((r) => r.text.contains('日本語かな') && r.fontFace == 'Font-shiftJis'), isTrue);
+      expect(runs.where((r) => r.image != null).map((r) => r.text).toList(), ['👨‍👩‍👧', '🇯🇵']);
+
+      // Han-only text without hint falls back to Simplified Chinese (gb2312).
+      final defaultHanCharsets = <PdfFontCharset>[];
+      await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(rect: const PdfRect(0, 100, 200, 0), content: '日本語'),
+        options: PdfFreeTextAppearanceOptions(
+          resolveFont: (c) {
+            defaultHanCharsets.add(c);
+            return null;
+          },
+        ),
+      );
+      expect(defaultHanCharsets, [PdfFontCharset.gb2312]);
+
+      // Han-only text uses language hint to pick Traditional Chinese (chineseBig5) vs Korean (hangul).
+      final tcCharsets = <PdfFontCharset>[];
+      await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(rect: const PdfRect(0, 100, 200, 0), content: '繁體中文'),
+        options: PdfFreeTextAppearanceOptions(
+          languages: const ['en-US', 'zh-Hant-TW'],
+          resolveFont: (c) {
+            tcCharsets.add(c);
+            return null;
+          },
+        ),
+      );
+      expect(tcCharsets, [PdfFontCharset.chineseBig5]);
+
+      final koCharsets = <PdfFontCharset>[];
+      await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(rect: const PdfRect(0, 100, 200, 0), content: '漢字'),
+        options: PdfFreeTextAppearanceOptions(
+          languages: const ['ko-KR'],
+          resolveFont: (c) {
+            koCharsets.add(c);
+            return null;
+          },
+        ),
+      );
+      expect(koCharsets, [PdfFontCharset.hangul]);
+    });
+
+    test('wraps long lines and applies horizontal alignment offsets', () async {
+      final prepared = await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(
+          rect: const PdfRect(0, 100, 66, 0), // innerWidth = 66 - 6 = 60pt
+          content: 'hello world',
+          fontSize: 12,
+          textAlign: PdfTextAlignment.right,
+        ),
+      );
+      // 'hello' = 5 * 7.2 = 36pt; 'hello world' = 11 * 7.2 = 79.2pt > 60pt -> wraps to 2 lines.
+      expect(prepared.appearanceRuns, hasLength(2));
+      expect(prepared.appearanceRuns![0].single.text, 'hello');
+      expect(prepared.appearanceRuns![1].single.text, 'world');
+      // Right-aligned offset = 60 - 36 = 24pt.
+      expect(prepared.appearanceRuns![0].single.x, closeTo(24.0, 0.01));
     });
   });
 }

@@ -9,6 +9,10 @@ void _validateEditableCoreGraphicsAnnotation(PdfAnnotation annotation) {
   final colors = [
     annotation.color,
     if (annotation is PdfShapeAnnotation) annotation.interiorColor,
+    if (annotation is PdfFreeTextAnnotation) ...[
+      annotation.interiorColor,
+      annotation.textColor,
+    ],
   ];
   if (colors.any((color) => color != null && (color >> 24) & 255 != 255)) {
     throw UnsupportedError(
@@ -36,6 +40,21 @@ void _validateEditableCoreGraphicsAnnotation(PdfAnnotation annotation) {
           annotation.strokes,
           'annotation.strokes',
           'Must contain at least one non-empty stroke.',
+        );
+      }
+    case PdfFreeTextAnnotation():
+      if (!annotation.fontSize.isFinite || annotation.fontSize <= 0) {
+        throw ArgumentError.value(
+          annotation.fontSize,
+          'annotation.fontSize',
+          'Font size must be positive and finite.',
+        );
+      }
+      if (!annotation.borderWidth.isFinite || annotation.borderWidth < 0) {
+        throw ArgumentError.value(
+          annotation.borderWidth,
+          'annotation.borderWidth',
+          'Border width must be non-negative and finite.',
         );
       }
     case PdfTextAnnotation():
@@ -74,6 +93,14 @@ Map<String, Object?> _annotationToCoreGraphicsMap(PdfAnnotation annotation) {
       ];
     case PdfTextAnnotation():
       map['iconName'] = annotation.iconName;
+    case PdfFreeTextAnnotation():
+      map['textColor'] = annotation.textColor;
+      map['interiorColor'] = annotation.interiorColor;
+      map['borderWidth'] = annotation.borderWidth;
+      map['fontSize'] = annotation.fontSize;
+      map['fontFace'] = annotation.fontFace;
+      map['textAlign'] = annotation.textAlign.name;
+      map['textVerticalAlign'] = annotation.textVerticalAlign.name;
     case PdfShapeAnnotation():
       map['borderWidth'] = annotation.borderWidth;
       map['interiorColor'] = annotation.interiorColor;
@@ -161,6 +188,36 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
         index: index,
         rect: rect ?? PdfRect.empty,
         iconName: raw['iconName'] as String?,
+        color: color,
+        flags: flags,
+        title: title,
+        content: content,
+        subject: subject,
+        modificationDate: modificationDate,
+        creationDate: creationDate,
+      );
+
+    case PdfAnnotationSubtype.freeText:
+      final textAlign = switch (raw['textAlign'] as String?) {
+        'center' => PdfTextAlignment.center,
+        'right' => PdfTextAlignment.right,
+        _ => PdfTextAlignment.left,
+      };
+      final textVerticalAlign = switch (raw['textVerticalAlign'] as String?) {
+        'middle' => PdfTextVerticalAlignment.middle,
+        'bottom' => PdfTextVerticalAlignment.bottom,
+        _ => PdfTextVerticalAlignment.top,
+      };
+      return PdfFreeTextAnnotation(
+        index: index,
+        rect: rect ?? PdfRect.empty,
+        textColor: (raw['textColor'] as num?)?.toInt(),
+        interiorColor: (raw['interiorColor'] as num?)?.toInt(),
+        borderWidth: (raw['borderWidth'] as num?)?.toDouble() ?? 0.0,
+        fontSize: (raw['fontSize'] as num?)?.toDouble() ?? 12.0,
+        fontFace: raw['fontFace'] as String?,
+        textAlign: textAlign,
+        textVerticalAlign: textVerticalAlign,
         color: color,
         flags: flags,
         title: title,

@@ -10,12 +10,13 @@
 | Web PDFium WASM (`pdfrx`) | `true` | Full support |
 | CoreGraphics (`pdfrx_coregraphics`) | `true` | PDFKit annotation editing; full PDF save with the limitations below |
 
-The CoreGraphics backend supports Highlight, Underline, StrikeOut, Text, Square,
+The CoreGraphics backend supports Highlight, Underline, StrikeOut, Text, FreeText, Square,
 Circle, and Ink. PDFKit drops Squiggly geometry when saving, so adding/updating
 Squiggly annotations and encoding documents containing them throw `UnsupportedError`.
 Setting `subject`, `creationDate`, or translucent colors is also rejected because
 PDFKit does not preserve those values when saving. Author/title, contents,
 modification date, opaque colors, borders and supported geometry can be edited.
+For `PdfFreeTextAnnotation`, PDFKit renders text natively using CoreText (`font`, `fontColor`, `alignment`, background `interiorColor`, and `borderWidth`).
 PDFKit saves are not a lossless rewrite of arbitrary PDF metadata.
 Annotation operations run on its
 serial native worker and emit the same content-change events as PDFium. PDFKit may
@@ -35,9 +36,10 @@ Check `page.supportsAnnotationEditing` before invoking annotation editing method
 
 - `PdfTextMarkupAnnotation` — `Highlight`, `Underline`, `Squiggly`, and `StrikeOut` (`PdfTextMarkupType`)
 - `PdfTextAnnotation` — sticky note (`Text`) annotations with optional `iconName` (e.g., `'Note'`, `'Comment'`)
+- `PdfFreeTextAnnotation` — free-text (`FreeText`) boxes with `fontSize`, `fontFace`, `textColor`, `interiorColor`, `borderWidth`, `textAlign`, `textVerticalAlign`, and optional pre-laid-out `appearanceRuns` (for multilingual embedded fonts and rasterized emoji runs)
 - `PdfShapeAnnotation` — `Square` and `Circle` (`PdfShapeAnnotationType`) with `borderWidth` and optional `interiorColor`
 - `PdfInkAnnotation` — freehand `Ink` annotations with one or more `strokes` and `borderWidth`
-- `PdfUnknownAnnotation` — existing annotations of other subtypes (such as `Link`, `Widget`, `FreeText`, `Stamp`) returned by `loadAnnotations()`, as well as metadata-only `PdfAnnotation(...)` instances attached to `PdfLink`
+- `PdfUnknownAnnotation` — existing annotations of other subtypes (such as `Link`, `Widget`, `Stamp`) returned by `loadAnnotations()`, as well as metadata-only `PdfAnnotation(...)` instances attached to `PdfLink`
 
 Colors use `0xAARRGGBB` integers (matching `PdfPage.render(backgroundColor: ...)`). Coordinates use standard PDF page coordinates (origin at bottom-left, same as `PdfLink.rects` and `PdfPageRawText`).
 
@@ -97,6 +99,39 @@ await page.addAnnotation(
 );
 ```
 
+## FreeText, Custom Fonts, and Multilingual / Emoji Appearances
+
+`PdfFreeTextAnnotation` supports custom TrueType/OpenType fonts registered via `Pdfrx.entries.addFontData(...)` or `Pdfrx.entries.addFontFile(...)` (including fonts resolved by `PdfFontManager`).
+
+For wrapped, multilingual (CJK / Arabic / Hebrew / Thai / Cyrillic / Greek), or emoji-containing FreeText annotations, pass the annotation through `prepareFreeTextAppearance(...)` before calling `addAnnotation` or `updateAnnotation`:
+
+```dart
+// Optional: resolve script fonts via an existing PdfFontManager
+final resolveFont = createFreeTextFontResolverFromManager(fontManager);
+
+final freeText = await prepareFreeTextAppearance(
+  PdfFreeTextAnnotation(
+    rect: const PdfRect(72, 560, 320, 480),
+    content: 'Hello 日本語 😀',
+    fontSize: 14,
+    textColor: 0xFF111827,
+    interiorColor: 0xFFFFFBEB,
+    color: 0xFFD97706,
+    borderWidth: 1.0,
+    textAlign: PdfTextAlignment.left,
+  ),
+  options: PdfFreeTextAppearanceOptions(
+    languages: const ['ja-JP', 'en'],
+    resolveFont: resolveFont,
+    // Optional: supply a PdfEmojiRenderer to rasterize emoji graphemes into RGBA image runs.
+  ),
+);
+
+await page.addAnnotation(freeText);
+```
+
+On PDFium (native and Web WASM), `FPDF_ANNOT_FREETEXT` does not accept custom page objects directly in its `/AP` stream, so `pdfrx_engine` stores the semantic `FreeText` annotation alongside a managed companion `Stamp` appearance (hidden from `loadAnnotations()`, updated in place on `updateAnnotation()`, and removed automatically on `removeAnnotation()`). Fonts referenced by `fontFace` or `PdfFreeTextRun.fontFace` are loaded from the registered font cache and embedded into the PDF via `FPDFText_LoadFont`.
+
 ## Loading, Updating, and Removing Annotations
 
 ```dart
@@ -108,6 +143,8 @@ for (final annot in annotations) {
       print('#${annot.index} ${annot.markupType.name}: ${annot.rects}');
     case PdfTextAnnotation():
       print('#${annot.index} note: ${annot.content}');
+    case PdfFreeTextAnnotation():
+      print('#${annot.index} freeText: ${annot.content}');
     case PdfShapeAnnotation():
       print('#${annot.index} ${annot.shapeType.name}: ${annot.rect}');
     case PdfInkAnnotation():

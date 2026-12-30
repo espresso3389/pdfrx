@@ -1480,6 +1480,7 @@ PdfAnnotationSubtype _wasmSubtypeFromPdfium(int subtype) => switch (subtype) {
 
 int _wasmSubtypeToPdfium(PdfAnnotationSubtype subtype) => switch (subtype) {
   PdfAnnotationSubtype.text => _wasmAnnotText,
+  PdfAnnotationSubtype.freeText => 3,
   PdfAnnotationSubtype.square => _wasmAnnotSquare,
   PdfAnnotationSubtype.circle => _wasmAnnotCircle,
   PdfAnnotationSubtype.highlight => _wasmAnnotHighlight,
@@ -1502,6 +1503,17 @@ void _validateEditableWasmAnnotation(PdfAnnotation annotation) {
           annotation.strokes,
           'annotation.strokes',
           'Must contain at least one non-empty stroke.',
+        );
+      }
+    case PdfFreeTextAnnotation():
+      if (!annotation.fontSize.isFinite || annotation.fontSize <= 0) {
+        throw ArgumentError.value(annotation.fontSize, 'annotation.fontSize', 'Font size must be positive and finite.');
+      }
+      if (!annotation.borderWidth.isFinite || annotation.borderWidth < 0) {
+        throw ArgumentError.value(
+          annotation.borderWidth,
+          'annotation.borderWidth',
+          'Border width must be non-negative and finite.',
         );
       }
     case PdfTextAnnotation():
@@ -1532,6 +1544,29 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
       ];
     case PdfTextAnnotation():
       map['iconName'] = annotation.iconName;
+    case PdfFreeTextAnnotation():
+      map['textColor'] = annotation.textColor;
+      map['interiorColor'] = annotation.interiorColor;
+      map['borderWidth'] = annotation.borderWidth;
+      map['fontSize'] = annotation.fontSize;
+      map['fontFace'] = annotation.fontFace;
+      map['textAlign'] = annotation.textAlign.name;
+      map['textVerticalAlign'] = annotation.textVerticalAlign.name;
+      if (annotation.appearanceRuns case final runs?) {
+        map['appearanceRuns'] = [
+          for (final line in runs)
+            [
+              for (final run in line)
+                {
+                  'text': run.text,
+                  'x': run.x,
+                  'fontFace': run.fontFace,
+                  if (run.image case final img?)
+                    'image': {'width': img.width, 'height': img.height, 'scale': img.scale, 'pixels': img.pixels},
+                },
+            ],
+        ];
+      }
     case PdfShapeAnnotation():
       map['borderWidth'] = annotation.borderWidth;
       map['interiorColor'] = annotation.interiorColor;
@@ -1610,6 +1645,51 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
         index: index,
         rect: rect ?? PdfRect.empty,
         iconName: raw['iconName'] as String?,
+        color: color,
+        flags: flags,
+        title: title,
+        content: content,
+        subject: subject,
+        modificationDate: modificationDate,
+        creationDate: creationDate,
+      );
+
+    case PdfAnnotationSubtype.freeText:
+      final rawRuns = raw['appearanceRuns'] as List?;
+      final appearanceRuns = rawRuns == null
+          ? null
+          : [
+              for (final line in rawRuns)
+                [
+                  for (final item in (line as List))
+                    PdfFreeTextRun(
+                      text: ((item as Map)['text'] as String?) ?? '',
+                      x: ((item['x'] as num?)?.toDouble()) ?? 0.0,
+                      fontFace: item['fontFace'] as String?,
+                    ),
+                ],
+            ];
+      final textAlign = switch (raw['textAlign'] as String?) {
+        'center' => PdfTextAlignment.center,
+        'right' => PdfTextAlignment.right,
+        _ => PdfTextAlignment.left,
+      };
+      final textVerticalAlign = switch (raw['textVerticalAlign'] as String?) {
+        'middle' => PdfTextVerticalAlignment.middle,
+        'bottom' => PdfTextVerticalAlignment.bottom,
+        _ => PdfTextVerticalAlignment.top,
+      };
+      return PdfFreeTextAnnotation(
+        index: index,
+        rect: rect ?? PdfRect.empty,
+        textColor: (raw['textColor'] as num?)?.toInt(),
+        interiorColor: (raw['interiorColor'] as num?)?.toInt(),
+        borderWidth: (raw['borderWidth'] as num?)?.toDouble() ?? 0.0,
+        fontSize: (raw['fontSize'] as num?)?.toDouble() ?? 12.0,
+        fontFace: raw['fontFace'] as String?,
+        textAlign: textAlign,
+        textVerticalAlign: textVerticalAlign,
+        appearanceRuns: appearanceRuns,
         color: color,
         flags: flags,
         title: title,

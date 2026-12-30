@@ -15,6 +15,7 @@ export 'src/pdf_document_save.dart';
 export 'src/pdf_exception.dart';
 export 'src/pdf_font_query.dart';
 export 'src/pdf_font_resolver.dart';
+export 'src/pdf_free_text_appearance.dart';
 export 'src/pdf_hebrew_text_normalizer.dart';
 export 'src/pdf_image.dart';
 export 'src/pdf_link.dart';

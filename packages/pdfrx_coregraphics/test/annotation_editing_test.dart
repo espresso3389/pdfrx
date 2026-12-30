@@ -113,6 +113,16 @@ void main() {
           rect: PdfRect(1, 20, 10, 2),
           iconName: 'Comment',
         ),
+        PdfFreeTextAnnotation(
+          rect: const PdfRect(10, 120, 200, 80),
+          content: 'Free text',
+          fontSize: 14,
+          fontFace: 'Helvetica',
+          textColor: 0xff112233,
+          interiorColor: 0xfffff2cc,
+          borderWidth: 1,
+          textAlign: PdfTextAlignment.center,
+        ),
         shape,
         PdfInkAnnotation(
           strokes: [
@@ -172,9 +182,23 @@ void main() {
         rect: PdfRect(0, 20, 20, 0),
         creationDate: PdfDateTime('D:20261230'),
       ),
+      PdfFreeTextAnnotation(
+        rect: const PdfRect(0, 40, 100, 0),
+        textColor: 0x80000000,
+      ),
+      PdfFreeTextAnnotation(
+        rect: const PdfRect(0, 40, 100, 0),
+        interiorColor: 0x80ffff00,
+      ),
     ]) {
       await expectLater(page.addAnnotation(annotation), throwsUnsupportedError);
     }
+    await expectLater(
+      page.addAnnotation(
+        PdfFreeTextAnnotation(rect: const PdfRect(0, 40, 100, 0), fontSize: 0),
+      ),
+      throwsArgumentError,
+    );
     error = PlatformException(code: 'annotation-index', message: 'bad index');
     await expectLater(page.updateAnnotation(4, shape), throwsRangeError);
     error = PlatformException(
