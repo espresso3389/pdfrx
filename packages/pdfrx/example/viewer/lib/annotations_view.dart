@@ -73,66 +73,69 @@ class AnnotationsView extends StatelessWidget {
                         ),
                       ),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1, indent: 12, endIndent: 12),
-                      itemBuilder: (context, i) {
-                        final item = items[i];
-                        final a = item.annotation;
-                        final selected =
-                            controller.selectionPageNumber == pageNumber &&
-                            controller.selectedObjectIds.contains(item.objectId);
-                        final swatch = a.color != null ? Color(a.color!) : cs.outline;
-                        return ListTile(
-                          dense: true,
-                          selected: selected,
-                          selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
-                          leading: Container(
-                            width: 26,
-                            height: 26,
-                            decoration: BoxDecoration(
-                              color: swatch.withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: swatch),
+                  : Material(
+                      type: MaterialType.transparency,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1, indent: 12, endIndent: 12),
+                        itemBuilder: (context, i) {
+                          final item = items[i];
+                          final a = item.annotation;
+                          final selected =
+                              controller.selectionPageNumber == pageNumber &&
+                              controller.selectedObjectIds.contains(item.objectId);
+                          final swatch = a.color != null ? Color(a.color!) : cs.outline;
+                          return ListTile(
+                            dense: true,
+                            selected: selected,
+                            selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
+                            leading: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: swatch.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: swatch),
+                              ),
+                              child: Icon(_iconFor(a), size: 15, color: swatch),
                             ),
-                            child: Icon(_iconFor(a), size: 15, color: swatch),
-                          ),
-                          title: Text(
-                            _labelFor(a),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: (a.content != null && a.content!.isNotEmpty)
-                              ? Text(
-                                  a.content!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11),
-                                )
-                              : null,
-                          trailing: a is PdfUnknownAnnotation
-                              ? null
-                              : IconButton(
-                                  tooltip: 'Delete',
-                                  icon: Icon(Icons.delete_outline, size: 17, color: cs.error),
-                                  onPressed: () => unawaited(controller.deleteObjects(pageNumber, {item.objectId})),
-                                ),
-                          onTap: () {
-                            if (a is! PdfUnknownAnnotation) {
-                              if (!controller.toolbarOpen) controller.setToolbarOpen(true);
-                              controller.selectSingle(pageNumber, item.objectId);
-                            }
-                            if (a.rect != null && viewerController.isReady) {
-                              final page = controller.document!.pages[pageNumber - 1];
-                              final pageLayout = viewerController.layout.pageLayouts[pageNumber - 1];
-                              final docRect = a.rect!.toRectInDocument(page: page, pageRect: pageLayout);
-                              unawaited(viewerController.ensureVisible(docRect, margin: 40));
-                            }
-                          },
-                        );
-                      },
+                            title: Text(
+                              _labelFor(a),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: (a.content != null && a.content!.isNotEmpty)
+                                ? Text(
+                                    a.content!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11),
+                                  )
+                                : null,
+                            trailing: a is PdfUnknownAnnotation
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Delete',
+                                    icon: Icon(Icons.delete_outline, size: 17, color: cs.error),
+                                    onPressed: () => unawaited(controller.deleteObjects(pageNumber, {item.objectId})),
+                                  ),
+                            onTap: () {
+                              if (a is! PdfUnknownAnnotation) {
+                                if (!controller.toolbarOpen) controller.setToolbarOpen(true);
+                                controller.selectSingle(pageNumber, item.objectId);
+                              }
+                              if (a.rect != null && viewerController.isReady) {
+                                final page = controller.document!.pages[pageNumber - 1];
+                                final pageLayout = viewerController.layout.pageLayouts[pageNumber - 1];
+                                final docRect = a.rect!.toRectInDocument(page: page, pageRect: pageLayout);
+                                unawaited(viewerController.ensureVisible(docRect, margin: 40));
+                              }
+                            },
+                          );
+                        },
+                      ),
                     ),
             ),
           ],
