@@ -26,7 +26,7 @@ if [[ -z "$framework_dir" ]]; then
 fi
 framework_parent="$(dirname "$framework_dir")"
 source_dir="$package_dir/darwin/pdfrx_coregraphics/Sources"
-sources=("$source_dir/CoreGraphicsWorkQueue.swift" "$source_dir/PdfrxCoregraphicsPlugin.swift" "$source_dir/EmbeddedPageImages.swift")
+sources=("$source_dir/CoreGraphicsWorkQueue.swift" "$source_dir/PdfrxCoregraphicsPlugin.swift" "$source_dir/EmbeddedPageImages.swift" "$source_dir/PdfAnnotationEditing.swift")
 swift_flags=(-D PDFRX_CANDIDATE)
 if [[ -n "${PDFRX_BASELINE_REF:-}" ]]; then
   git -C "$repo_dir" show "$PDFRX_BASELINE_REF:packages/pdfrx_coregraphics/darwin/pdfrx_coregraphics/Sources/PdfrxCoregraphicsPlugin.swift" > "$build_dir/BaselinePlugin.swift"
@@ -49,6 +49,10 @@ run_native() {
 }
 if [[ "$apple_platform" == ios-simulator ]]; then
   codesign --force --sign - "$build_dir/coregraphics-tests"
+fi
+if [[ "${PDFRX_ANNOTATIONS_ONLY:-0}" == 1 ]]; then
+  run_native --annotations
+  exit 0
 fi
 run_native "$repo_dir/packages/pdfrx_engine/test/assets/encrypted.pdf"
 if [[ -z "${PDFRX_BASELINE_REF:-}" ]]; then

@@ -1,6 +1,6 @@
 # PDF Annotation Editing
 
-`pdfrx_engine` provides standard PDF annotation inspection and editing APIs on [PdfPage](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfPage-class.html) via the `PdfPageAnnotationEditing` extension, backed by PDFium on native platforms (Android, iOS, Windows, macOS, Linux) and Web (PDFium WASM).
+`pdfrx_engine` provides standard PDF annotation inspection and editing APIs on [PdfPage](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfPage-class.html) via the `PdfPageAnnotationEditing` extension, backed by PDFium on native platforms (Android, iOS, Windows, macOS, Linux) and Web (PDFium WASM), and by PDFKit on Apple platforms (`pdfrx_coregraphics`).
 
 ## Backend Support
 
@@ -8,7 +8,24 @@
 |---|---|---|
 | Native PDFium (`pdfrx_engine` / `pdfrx`) | `true` | Full support |
 | Web PDFium WASM (`pdfrx`) | `true` | Full support |
-| CoreGraphics (`pdfrx_coregraphics`) | `false` | Throws `UnsupportedError` |
+| CoreGraphics (`pdfrx_coregraphics`) | `true` | PDFKit annotation editing; full PDF save with the limitations below |
+
+The CoreGraphics backend supports Highlight, Underline, StrikeOut, Text, Square,
+Circle, and Ink. PDFKit drops Squiggly geometry when saving, so adding/updating
+Squiggly annotations and encoding documents containing them throw `UnsupportedError`.
+Setting `subject`, `creationDate`, or translucent colors is also rejected because
+PDFKit does not preserve those values when saving. Author/title, contents,
+modification date, opaque colors, borders and supported geometry can be edited.
+PDFKit saves are not a lossless rewrite of arbitrary PDF metadata.
+Annotation operations run on its
+serial native worker and emit the same content-change events as PDFium. PDFKit may
+create associated popup annotations and normalize sticky-note icon bounds; reload
+annotations before reusing indices or bounds after editing or saving.
+
+CoreGraphics `encodePdf()` supports full saves of unencrypted documents with their
+original page order and rotation. Incremental encoding, encrypted-document encoding
+(including `removeSecurity: true`), and saving a rearranged page list throw
+`UnsupportedError`. `assemble()` remains unimplemented.
 
 Check `page.supportsAnnotationEditing` before invoking annotation editing methods when targeting backends that may not support editing.
 

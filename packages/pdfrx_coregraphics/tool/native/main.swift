@@ -397,6 +397,130 @@ func benchmark(_ url: URL) {
   print("COREGRAPHICS_BENCHMARK \(String(data: data, encoding: .utf8)!)")
 }
 
+#if PDFRX_CANDIDATE
+func annotationTests(_ fixture: URL) {
+  let plugin = PdfrxCoregraphicsPlugin()
+  let handle = open(plugin, fixture)
+  let base: [String: Any] = ["handle": handle, "pageIndex": 0]
+  func invoke(_ method: String, _ extra: [String: Any] = [:]) -> Any? {
+    let reply = call(plugin, method, base.merging(extra) { _, new in new })
+    wait([reply])
+    return reply.value
+  }
+  func rows() -> [[String: Any]] { invoke("loadAnnotations") as! [[String: Any]] }
+  let existing = rows().count
+  check(rows().first?["subtype"] as? String == "link", "Existing link must be inspectable")
+  let before = call(plugin, "renderPage", renderArguments(handle))
+  wait([before])
+  let originalPixels = pixelData(before)
+  var shape: [String: Any] = ["subtype": "square", "rect": [100.0, 300.0, 250.0, 150.0],
+                            "color": 0xFFFF0000, "interiorColor": 0xFF00FF00, "borderWidth": 3.0,
+                            "flags": 4, "title": "Author", "content": "日本語 note", "modificationDateSeconds": 1798632000.0]
+  let added = invoke("addAnnotation", ["annotation": shape]) as! [String: Any]
+  check(added["index"] as? Int == existing, "Assigned annotation index")
+  check(added["content"] as? String == "日本語 note", "Unicode annotation metadata")
+  let after = call(plugin, "renderPage", renderArguments(handle))
+  wait([after])
+  check(pixelData(after) != originalPixels, "New annotation must render")
+  var noAnnotations = renderArguments(handle)
+  noAnnotations["renderAnnotations"] = false
+  let hidden = call(plugin, "renderPage", noAnnotations)
+  wait([hidden])
+  check(pixelData(hidden) == originalPixels, "Annotation rendering can be disabled")
+
+  for kind in ["highlight", "underline", "strikeOut", "circle", "text", "ink"] {
+    var annotation: [String: Any] = ["subtype": kind, "rect": [20.0, 100.0, 150.0, 40.0],
+                                   "color": 0xFF0000FF, "flags": 4, "borderWidth": 2.0]
+    annotation["rects"] = [[25.0, 90.0, 70.0, 70.0], [80.0, 65.0, 145.0, 45.0]]
+    annotation["strokes"] = [[[25.0, 50.0], [70.0, 80.0]], [[80.0, 55.0], [140.0, 90.0]]]
+    annotation["iconName"] = "Comment"
+    guard let row = invoke("addAnnotation", ["annotation": annotation]) as? [String: Any] else {
+      fatalError("Failed adding \(kind)")
+    }
+    check(row["subtype"] as? String == kind, "Added subtype \(kind)")
+    if kind == "ink" { check((row["strokes"] as? [[[Double]]]) == annotation["strokes"] as? [[[Double]]], "Ink coordinates before saving: \(row)") }
+    if kind == "highlight" { check(row["rects"] as? [[Double]] == annotation["rects"] as? [[Double]], "Markup coordinates before saving") }
+  }
+  let data = (invoke("encodePdf") as! FlutterStandardTypedData).data
+  if let output = ProcessInfo.processInfo.environment["PDFRX_ANNOTATION_OUTPUT"] {
+    try! data.write(to: URL(fileURLWithPath: output))
+  }
+  let serializedShape = PDFDocument(data: data)!.page(at: 0)!.annotations[existing]
+  check(serializedShape.modificationDate?.timeIntervalSince1970 == 1798632000, "Modification date survives saving")
+  check(serializedShape.border?.lineWidth == 3, "Border width survives saving")
+  let saved = fixture.deletingLastPathComponent().appendingPathComponent("annotations.pdf")
+  try! data.write(to: saved)
+  let reopened = open(plugin, saved)
+  let loaded = call(plugin, "loadAnnotations", ["handle": reopened, "pageIndex": 0])
+  wait([loaded])
+  let loadedRows = loaded.value as! [[String: Any]]
+  check(loadedRows.filter { $0["subtype"] as? String != "popup" }.count == existing + 7, "Round-trip annotation count: \(loadedRows)")
+  let ink = loadedRows.first { $0["subtype"] as? String == "ink" }!
+  check(ink["strokes"] as? [[[Double]]] == [[[25, 50], [70, 80]], [[80, 55], [140, 90]]], "Round-trip ink coordinates: \(ink)")
+  let markup = loadedRows.first { $0["subtype"] as? String == "highlight" }!
+  check(markup["rects"] as? [[Double]] == [[25, 90, 70, 70], [80, 65, 145, 45]], "Round-trip markup coordinates: \(markup)")
+  let renderedSaved = call(plugin, "renderPage", renderArguments(reopened))
+  wait([renderedSaved])
+  shape["color"] = 0xFF0000FF
+  shape["interiorColor"] = NSNull()
+  shape["content"] = NSNull()
+  let update = call(plugin, "updateAnnotation", ["handle": reopened, "pageIndex": 0, "index": existing, "annotation": shape])
+  wait([update])
+  check(update.value is [String: Any], "Update saved appearance: \(String(describing: update.value))")
+  let updatedImage = call(plugin, "renderPage", renderArguments(reopened))
+  wait([updatedImage])
+  check(pixelData(updatedImage) != pixelData(renderedSaved), "Updating saved annotation must invalidate its appearance")
+  let updatedRow = update.value as! [String: Any]
+  check(updatedRow["content"] == nil && updatedRow["interiorColor"] == nil, "Update clears optional fields")
+  let updateSave = call(plugin, "encodePdf", ["handle": reopened])
+  wait([updateSave])
+  let updatedDocument = PDFDocument(data: (updateSave.value as! FlutterStandardTypedData).data)!
+  check(updatedDocument.page(at: 0)!.annotations[existing].contents == nil, "Cleared content stays cleared after save")
+  check(updatedDocument.page(at: 0)!.annotations[existing + 1].type == "Highlight", "Update preserves annotation ordering")
+
+  check(invoke("removeAnnotation", ["index": -1]) as? Bool == false, "Negative removal is false")
+  check(invoke("removeAnnotation", ["index": 999]) as? Bool == false, "Out-of-range removal is false")
+  check((invoke("updateAnnotation", ["index": 999, "annotation": shape]) as? FlutterError)?.code == "annotation-index", "Invalid update index")
+  check((invoke("updateAnnotation", ["index": 0, "annotation": shape]) as? FlutterError)?.code == "annotation-argument", "Subtype mismatch")
+  var unsupportedColor = shape
+  unsupportedColor["color"] = 0x80FF0000
+  check((invoke("addAnnotation", ["annotation": unsupportedColor]) as? FlutterError)?.code == "annotation-unsupported", "Translucent color fails explicitly")
+  var unsupportedSubject = shape
+  unsupportedSubject["subject"] = "Subject"
+  check((invoke("addAnnotation", ["annotation": unsupportedSubject]) as? FlutterError)?.code == "annotation-unsupported", "Unsupported metadata fails explicitly")
+  let countBeforeRemoval = rows().count
+  check(invoke("removeAnnotation", ["index": existing]) as? Bool == true, "Removal succeeds")
+  check(rows().count == countBeforeRemoval - 1, "Removal decreases count: \(countBeforeRemoval) -> \(rows().count)")
+  wait([call(plugin, "closeDocument", ["handle": handle]), call(plugin, "closeDocument", ["handle": reopened])])
+
+  // Nonzero MediaBox origin and rotation must not leak into engine annotation coordinates.
+  let offsetDocument = PDFDocument(url: fixture)!
+  offsetDocument.page(at: 0)!.setBounds(CGRect(x: 40, y: -30, width: 600, height: 800), for: .mediaBox)
+  offsetDocument.page(at: 0)!.rotation = 90
+  let offsetURL = fixture.deletingLastPathComponent().appendingPathComponent("offset.pdf")
+  check(offsetDocument.write(to: offsetURL), "Write offset fixture")
+  let offsetHandle = open(plugin, offsetURL)
+  let offsetAdd = call(plugin, "addAnnotation", ["handle": offsetHandle, "pageIndex": 0, "annotation": shape])
+  wait([offsetAdd])
+  check((offsetAdd.value as? [String: Any])?["rect"] as? [Double] == shape["rect"] as? [Double], "Offset round trip")
+  let offsetSave = call(plugin, "encodePdf", ["handle": offsetHandle])
+  wait([offsetSave])
+  let offsetSaved = PDFDocument(data: (offsetSave.value as! FlutterStandardTypedData).data)!
+  let savedOrigin = offsetSaved.page(at: 0)!.bounds(for: .mediaBox).origin
+  check(offsetSaved.page(at: 0)!.annotations.first(where: { $0.type == "Square" })!.bounds == CGRect(x: 100 + savedOrigin.x, y: 150 + savedOrigin.y, width: 150, height: 150), "PDF coordinates relative to saved MediaBox")
+  wait([call(plugin, "closeDocument", ["handle": offsetHandle])])
+  let unsupportedPage = PDFPage()
+  do {
+    _ = try PdfAnnotationEditing.write(["subtype": "squiggly", "rect": [20, 60, 150, 40],
+                                        "rects": [[20, 60, 150, 40]]], page: unsupportedPage)
+    fatalError("Squiggly creation must fail rather than lose geometry")
+  } catch let failure as PdfAnnotationEditing.Failure {
+    check(failure.code == "annotation-unsupported", "Explicit unsupported subtype error")
+  } catch { fatalError("Unexpected Squiggly error") }
+  print("ANNOTATION EDITING NATIVE TESTS PASSED")
+}
+#endif
+
 let arguments = CommandLine.arguments
 if arguments.dropFirst().first == "--make-benchmark-fixture" {
   check(arguments.count == 3, "Supply an output path for --make-benchmark-fixture")
@@ -433,6 +557,9 @@ if arguments.dropFirst().first == "--make-benchmark-fixture" {
   let fixture = directory.appendingPathComponent("fixture.pdf")
   autoreleasepool { makeFixture(fixture, pages: 3, lines: 12) }
   let encrypted = arguments.dropFirst().first.map { URL(fileURLWithPath: $0) }
-  nativeTests(fixture, encrypted: encrypted)
-  print("ALL COREGRAPHICS NATIVE TESTS PASSED")
+  if arguments.dropFirst().first != "--annotations" { nativeTests(fixture, encrypted: encrypted) }
+  #if PDFRX_CANDIDATE
+  annotationTests(fixture)
+  #endif
+  if arguments.dropFirst().first != "--annotations" { print("ALL COREGRAPHICS NATIVE TESTS PASSED") }
 }
