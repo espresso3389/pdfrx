@@ -33,6 +33,7 @@ import 'internals/widget_size_sniffer.dart';
 import 'layout/pdf_fit_mode.dart';
 import 'layout/pdf_page_layout_strategy.dart';
 import 'layout/pdf_page_range.dart';
+import 'page_curl/pdf_page_curl_overlay.dart';
 import 'pdf_page_links_overlay.dart';
 import 'pdf_image_cache_budget.dart';
 import 'pdf_paging.dart';
@@ -904,9 +905,17 @@ class _PdfViewerState extends State<PdfViewer>
         _imageCache.cancelPendingRenderings(change.key);
         _magnifierImageCache.cancelPendingRenderings(change.key);
         final status = change.value;
-        final metadataOnly = status is PdfPageStatusModified && !status.isContentChanged;
-        _imageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
-        _magnifierImageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
+        final modified = status is PdfPageStatusModified ? status : null;
+        _imageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceContentDirty: modified?.isContentChanged ?? false,
+        );
+        _magnifierImageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceContentDirty: modified?.isContentChanged ?? false,
+        );
         _canvasLinkPainter.releaseLinksForPage(change.key);
         _textCache?.invalidate(change.key);
         _textSelectionIndexes.invalidate(change.key);
@@ -984,6 +993,18 @@ class _PdfViewerState extends State<PdfViewer>
     _loadState.completeInitialPageImageWaiter();
   }
 
+  bool get _isPageCurlMode => widget.params.paging?.transition == PdfPagingTransition.pageCurl;
+
+  bool get _isPageCurlZoomedIn {
+    if (_document == null || _layout == null || _viewSize == null || _layout!.pageLayouts.isEmpty) {
+      return false;
+    }
+    final pageIndex = ((_controller?.pageNumber ?? 1) - 1).clamp(0, _layout!.pageLayouts.length - 1);
+    final pageRect = _layout!.pageLayouts[pageIndex];
+    return pageRect.width * _currentZoom > _viewSize!.width + 2.0 ||
+        pageRect.height * _currentZoom > _viewSize!.height + 2.0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final listenable = widget.documentRef.resolveListenable();
@@ -1046,14 +1067,14 @@ class _PdfViewerState extends State<PdfViewer>
                             boundaryMargin: widget.params.scrollPhysics == null
                                 ? const EdgeInsets.all(double.infinity) // NOTE: boundaryMargin is handled manually
                                 : (widget.params.boundaryMargin ?? EdgeInsets.zero),
-                            onTrackpadScroll: _onTrackpadScroll,
+                            onTrackpadScroll: (_isPageCurlMode && !_isPageCurlZoomedIn) ? null : _onTrackpadScroll,
                             boundaryRectProvider: widget.params.scrollPhysics == null
                                 ? null
                                 : _scrollPhysicsBoundaryRect,
                             maxScale: _layoutMetrics.maxScale,
                             minScale: _layoutMetrics.minScale,
                             panAxis: widget.params.panAxis,
-                            panEnabled: widget.params.panEnabled,
+                            panEnabled: widget.params.panEnabled && (!_isPageCurlMode || _isPageCurlZoomedIn),
                             scaleEnabled: widget.params.scaleEnabled,
                             scaleGestureSensitivity: widget.params.scaleGestureSensitivity,
                             onInteractionEnd: _onInteractionEnd,
@@ -1142,6 +1163,19 @@ class _PdfViewerState extends State<PdfViewer>
                           ExcludeSemantics(child: _canvasLinkPainter.linkHandlingOverlay(viewSize)),
                         if (_initialized && widget.params.viewerOverlayBuilder != null)
                           ...widget.params.viewerOverlayBuilder!(context, viewSize, _canvasLinkPainter._handleLinkTap),
+                        if (_initialized &&
+                            widget.params.paging?.transition == PdfPagingTransition.pageCurl &&
+                            _document != null &&
+                            _controller != null)
+                          PdfPageCurlOverlay(
+                            controller: _controller!,
+                            document: _document!,
+                            backgroundColor: widget.params.backgroundColor,
+                            tapToTurn: widget.params.paging!.pageCurlTapToTurn,
+                            edgeFraction: widget.params.paging!.pageCurlEdgeFraction,
+                            showBookEdge: widget.params.paging!.pageCurlShowBookEdge,
+                            darkMode: widget.params.darkMode,
+                          ),
                         if (_initialized) ..._placeTextSelectionWidgets(context, viewSize, isCopyTextEnabled),
                       ],
                     ),

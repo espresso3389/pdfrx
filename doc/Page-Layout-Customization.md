@@ -56,6 +56,31 @@ params: const PdfViewerParams(
 
 [`PdfPaging`](https://pub.dev/documentation/pdfrx/latest/pdfrx/PdfPaging-class.html) also tunes page turning, e.g. [`PdfPaging(duration: Duration(milliseconds: 150), flingVelocity: 500)`](https://pub.dev/documentation/pdfrx/latest/pdfrx/PdfPaging/PdfPaging.html). Without [`paging`](https://pub.dev/documentation/pdfrx/latest/pdfrx/PdfViewerParams/paging.html) (the default), the viewer scrolls continuously and does not snap.
 
+### Page-Curl (Flipbook) Transition
+
+Set `transition: PdfPagingTransition.pageCurl` on `PdfPaging` to enable an interactive 2D page-curl (flipbook) transition instead of the default slide transition:
+
+```dart
+params: const PdfViewerParams(
+  layoutStrategy: SequentialPagesLayout(
+    scrollDirection: Axis.horizontal,
+    fitMode: PdfFitMode.fit,
+  ),
+  paging: PdfPaging(
+    transition: PdfPagingTransition.pageCurl,
+    pageCurlTapToTurn: true,
+    pageCurlEdgeFraction: 0.30,
+    pageCurlShowBookEdge: true,
+  ),
+),
+```
+
+- `transition`: `PdfPagingTransition.slide` (default) or `PdfPagingTransition.pageCurl`.
+- `pageCurlTapToTurn`: when `true`, tapping the left or right edge zone turns to the previous or next page.
+- `pageCurlEdgeFraction`: fraction of the viewport width on each side that responds to page-curl drag/tap gestures (defaults to `0.30`).
+- `pageCurlShowBookEdge`: renders a subtle book-spine/edge shadow along the page boundary (defaults to `true`).
+- When zoomed in past the minimum zoom, normal panning and pinch-to-zoom remain active; when zoomed back out to fit, edge dragging resumes page curling.
+
 ## Facing Pages
 
 [FacingPagesLayout](https://pub.dev/documentation/pdfrx/latest/pdfrx/FacingPagesLayout-class.html) shows pages two by two, like a book:
