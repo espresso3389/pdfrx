@@ -23,8 +23,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "PDFium",
-            url: "https://github.com/espresso3389/pdfium-xcframework/releases/download/v158.0.8125.0-20261029-150241/PDFium-chromium-8125-20261029-150241.xcframework.zip",
-            checksum: "4e83df9e096b98963070a91e1c8fe7252d5c3a80d505e8acfda3f18ac904230d"
+            url: "https://github.com/espresso3389/pdfium-xcframework/releases/download/v144.0.8244.0-20261229-195720/PDFium-chromium-8244-20261229-195720.xcframework.zip",
+            checksum: "9fa009b29299fa1b5ef1fad60bc1c78ffb343450b5e23ecdcf6a643572f6dada"
         ),
     ]
 )

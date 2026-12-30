@@ -60,6 +60,6 @@ PDFium XCFramework is downloaded via Swift Package Manager (or legacy CocoaPods)
 
 The native-assets link hooks coordinate this behavior at build time so the Flutter app links the XCFramework once and does not also bundle the native asset dylib from `pdfium_dart`.
 
-The packaged Darwin XCFramework uses [PDFium chromium/8125, build 20261029-150241](https://github.com/espresso3389/pdfium-xcframework/releases/tag/v158.0.8125.0-20261029-150241).
+The packaged Darwin XCFramework uses [PDFium chromium/8244, build 20261229-195720](https://github.com/espresso3389/pdfium-xcframework/releases/tag/v144.0.8244.0-20261229-195720).
 
 **Implementation note:** `pdfium_flutter` re-exports the lower-level `pdfium_dart` bindings. Flutter apps should normally import `pdfium_flutter` so all native platform packaging is included.

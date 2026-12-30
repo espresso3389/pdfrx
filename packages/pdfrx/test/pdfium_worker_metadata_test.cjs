@@ -92,7 +92,11 @@ test('#776: bundled WASM saves a new PDF with the current local creation date', 
   );
   const date = new Date(now);
   const parts = [date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()];
-  const expected = `D:${date.getFullYear()}${parts.map((part) => String(part).padStart(2, '0')).join('')}`;
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absOffset = Math.abs(offsetMinutes);
+  const tz = `${sign}${String(Math.floor(absOffset / 60)).padStart(2, '0')}'${String(absOffset % 60).padStart(2, '0')}'`;
+  const expected = `D:${date.getFullYear()}${parts.map((part) => String(part).padStart(2, '0')).join('')}${tz}`;
   const actual = /\/CreationDate\s*\(([^)]*)\)/.exec(Buffer.from(data).toString('latin1'))?.[1];
   assert.equal(actual, expected);
 });
