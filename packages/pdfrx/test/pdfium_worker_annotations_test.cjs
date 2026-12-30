@@ -478,3 +478,85 @@ test('handles /AP colors, clearing interiorColor, /BS /W, FreeText image preserv
   assert.equal(result.rawSemanticFlags & 4, 0);
   assert.equal(result.imageRunCountAfterTitleUpdate, 1);
 });
+
+test('persists /NM name and atomically replaces annotations across subtypes in WASM', async () => {
+  const result = await withWasm(`
+    const doc = createDoc();
+    const added = await addAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      annotation: {
+        name: 'wasm-annot-1',
+        subtype: FPDF_ANNOT_SQUARE,
+        rect: [20, 260, 160, 200],
+        color: 0xffff0000,
+        borderWidth: 2.0,
+        flags: 4,
+      },
+    });
+    const replacedFt = await replaceAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      index: added.annotation.index,
+      annotation: {
+        name: 'wasm-annot-1',
+        subtype: FPDF_ANNOT_FREETEXT,
+        rect: [20, 260, 160, 200],
+        content: 'Converted to FreeText',
+        fontSize: 14,
+        color: 0xffff0000,
+        borderWidth: 2.0,
+        flags: 4,
+      },
+    });
+    const afterFt = (await loadAnnotations({ docHandle: doc.docHandle, pageIndex: 0 })).annotations;
+    const replacedCircle = await replaceAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      index: replacedFt.annotation.index,
+      annotation: {
+        name: 'wasm-annot-1',
+        subtype: FPDF_ANNOT_CIRCLE,
+        rect: [20, 260, 160, 200],
+        color: 0xff0000ff,
+        borderWidth: 2.0,
+        flags: 4,
+      },
+    });
+    const afterCircle = (await loadAnnotations({ docHandle: doc.docHandle, pageIndex: 0 })).annotations;
+    const p = Pdfium.wasmExports.FPDF_LoadPage(doc.docHandle, 0);
+    const rawCountAfterCircle = Pdfium.wasmExports.FPDFPage_GetAnnotCount(p);
+    Pdfium.wasmExports.FPDF_ClosePage(p);
+    const outOfRange = await replaceAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      index: 99,
+      annotation: {
+        subtype: FPDF_ANNOT_SQUARE,
+        rect: [10, 20, 30, 10],
+        flags: 4,
+      },
+    });
+    return {
+      addedName: added.annotation.name,
+      replacedFt,
+      afterFtCount: afterFt.length,
+      replacedCircle,
+      afterCircleCount: afterCircle.length,
+      rawCountAfterCircle,
+      outOfRange,
+    };
+  `);
+
+  assert.equal(result.addedName, 'wasm-annot-1');
+  assert.equal(result.replacedFt.errorKind, 'none');
+  assert.equal(result.replacedFt.annotation.name, 'wasm-annot-1');
+  assert.equal(result.replacedFt.annotation.subtype, 3); // FPDF_ANNOT_FREETEXT
+  assert.equal(result.afterFtCount, 1);
+  assert.equal(result.replacedCircle.errorKind, 'none');
+  assert.equal(result.replacedCircle.annotation.name, 'wasm-annot-1');
+  assert.equal(result.replacedCircle.annotation.subtype, 6); // FPDF_ANNOT_CIRCLE
+  assert.equal(result.afterCircleCount, 1);
+  assert.equal(result.rawCountAfterCircle, 1); // companion stamp was also removed
+  assert.equal(result.outOfRange.errorKind, 'outOfRange');
+});

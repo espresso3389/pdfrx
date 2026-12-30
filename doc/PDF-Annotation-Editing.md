@@ -157,11 +157,23 @@ for (final annot in annotations) {
 await page.updateAnnotation(
   0,
   const PdfShapeAnnotation(
+    name: 'annot-1',
     shapeType: PdfShapeAnnotationType.square,
     rect: PdfRect(100, 700, 240, 620),
     borderWidth: 2.0,
     color: 0xFF007AFF,
     content: 'Updated figure',
+  ),
+);
+
+// Atomically replace an annotation with a different subtype (e.g. Square -> FreeText)
+await page.replaceAnnotation(
+  0,
+  PdfFreeTextAnnotation(
+    name: 'annot-1',
+    rect: const PdfRect(100, 700, 240, 620),
+    content: 'Converted to text box',
+    fontSize: 14,
   ),
 );
 
@@ -171,7 +183,7 @@ await page.removeAnnotation(0);
 
 ## Viewer Refresh and Saving Changes
 
-Mutations (`addAnnotation`, `updateAnnotation`, `removeAnnotation`) automatically emit a `PdfDocumentPageStatusChangedEvent` with `isContentChanged: true`, invalidating rendered tiles in `PdfViewer` / `PdfPageView` and cached links.
+Mutations (`addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnnotation`) set `document.hasUnsavedChanges` to `true` and automatically emit a `PdfDocumentPageStatusChangedEvent` with `isContentChanged: true`, invalidating rendered tiles in `PdfViewer` / `PdfPageView` and cached links. `PdfViewerController.associateFontManager(...)` checks `hasUnsavedChanges` and refreshes in place via `invalidate()` instead of reloading from disk when unsaved edits exist.
 
 Persist the modified PDF using `document.encodePdf()` or `document.saveTo(...)`:
 

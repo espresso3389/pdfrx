@@ -836,5 +836,77 @@ void main() {
       // Right-aligned offset = 60 - 36 = 24pt.
       expect(prepared.appearanceRuns![0].single.x, closeTo(24.0, 0.01));
     });
+
+    test('persists annotation name (/NM), tracks hasUnsavedChanges, and replaces annotations atomically', () async {
+      final loaded = await open(_buildSinglePagePdf());
+      expect(loaded.hasUnsavedChanges, isFalse);
+      final page = loaded.pages.first;
+
+      final added = await page.addAnnotation(
+        const PdfShapeAnnotation(
+          name: 'shape-uuid-1',
+          shapeType: PdfShapeAnnotationType.square,
+          rect: PdfRect(20, 260, 160, 200),
+          color: 0xFFFF0000,
+          interiorColor: 0xFFFFFF00,
+          borderWidth: 2.0,
+        ),
+      );
+      expect(loaded.hasUnsavedChanges, isTrue);
+      expect(added.name, 'shape-uuid-1');
+
+      // Replace Square -> FreeText atomically while preserving the same /NM name.
+      final replacedFt = await page.replaceAnnotation(
+        added.index!,
+        PdfFreeTextAnnotation(
+          name: 'shape-uuid-1',
+          rect: const PdfRect(20, 260, 160, 200),
+          content: 'Hello replaced',
+          fontSize: 14,
+          color: 0xFFFF0000,
+          interiorColor: 0xFFFFFF00,
+          borderWidth: 2.0,
+        ),
+      );
+      expect(replacedFt, isA<PdfFreeTextAnnotation>());
+      expect(replacedFt.name, 'shape-uuid-1');
+      expect(replacedFt.content, 'Hello replaced');
+      expect(await page.loadAnnotations(), hasLength(1));
+
+      // Save and reopen to verify /NM and companion stamp survive round-trip.
+      final savedBytes = await loaded.encodePdf();
+      final reopened = await open(savedBytes);
+      expect(reopened.hasUnsavedChanges, isFalse);
+      final reopenedPage = reopened.pages.first;
+      final list = await reopenedPage.loadAnnotations();
+      expect(list, hasLength(1));
+      expect(list.single, isA<PdfFreeTextAnnotation>());
+      expect(list.single.name, 'shape-uuid-1');
+
+      // Invalid replacement must fail without removing the existing FreeText.
+      await expectLater(
+        reopenedPage.replaceAnnotation(list.single.index!, const PdfUnknownAnnotation()),
+        throwsUnsupportedError,
+      );
+      expect(await reopenedPage.loadAnnotations(), hasLength(1));
+
+      // Replace FreeText -> Circle atomically (must also clean up companion stamp).
+      final replacedCircle = await reopenedPage.replaceAnnotation(
+        list.single.index!,
+        const PdfShapeAnnotation(
+          name: 'shape-uuid-1',
+          shapeType: PdfShapeAnnotationType.circle,
+          rect: PdfRect(20, 260, 160, 200),
+          color: 0xFF0000FF,
+          borderWidth: 2.0,
+        ),
+      );
+      expect(replacedCircle, isA<PdfShapeAnnotation>());
+      expect((replacedCircle as PdfShapeAnnotation).shapeType, PdfShapeAnnotationType.circle);
+      expect(replacedCircle.name, 'shape-uuid-1');
+      final finalList = await reopenedPage.loadAnnotations();
+      expect(finalList, hasLength(1));
+      expect(finalList.single, isA<PdfShapeAnnotation>());
+    });
   });
 }

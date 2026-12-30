@@ -61,7 +61,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     }
     let methods = ["openDocument", "createNewDocument", "createDocumentFromJpegData", "renderPage",
                    "loadPageText", "loadOutline", "loadPageLinks", "listPageImages", "decodePageImage", "loadAnnotations", "addAnnotation",
-                   "updateAnnotation", "removeAnnotation", "encodePdf"]
+                   "updateAnnotation", "replaceAnnotation", "removeAnnotation", "encodePdf"]
     guard methods.contains(call.method) else {
       result(FlutterMethodNotImplemented)
       return
@@ -128,7 +128,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "encode-failed", message: "PDFKit failed to encode the document.", details: nil)); return
       }
       result(FlutterStandardTypedData(bytes: data))
-    case "loadAnnotations", "addAnnotation", "updateAnnotation", "removeAnnotation":
+    case "loadAnnotations", "addAnnotation", "updateAnnotation", "replaceAnnotation", "removeAnnotation":
       guard let args = call.arguments as? [String: Any], let handle = args["handle"] as? NSNumber,
             let pageIndex = args["pageIndex"] as? Int, let page = documents[handle.int64Value]?.page(at: pageIndex) else {
         result(FlutterError(code: "unknown-page", message: "Page is unavailable.", details: nil)); return
@@ -145,10 +145,16 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
           guard let raw = args["annotation"] as? [String: Any] else {
             throw PdfAnnotationEditing.Failure(code: "annotation-argument", message: "Missing annotation.")
           }
-          if call.method == "updateAnnotation", args["index"] as? Int == nil {
+          let isIndexed = call.method == "updateAnnotation" || call.method == "replaceAnnotation"
+          if isIndexed, args["index"] as? Int == nil {
             throw PdfAnnotationEditing.Failure(code: "annotation-index", message: "Missing annotation index.")
           }
-          result(try PdfAnnotationEditing.write(raw, page: page, index: call.method == "updateAnnotation" ? args["index"] as? Int : nil))
+          result(try PdfAnnotationEditing.write(
+            raw,
+            page: page,
+            index: isIndexed ? args["index"] as? Int : nil,
+            allowSubtypeChange: call.method == "replaceAnnotation"
+          ))
         }
       } catch let failure as PdfAnnotationEditing.Failure {
         result(FlutterError(code: failure.code, message: failure.message, details: nil))

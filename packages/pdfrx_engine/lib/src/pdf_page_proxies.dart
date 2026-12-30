@@ -67,6 +67,10 @@ class PdfPageRenumbered
       basePage.updateAnnotation(index, annotation);
 
   @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) =>
+      basePage.replaceAnnotation(index, annotation);
+
+  @override
   Future<bool> removeAnnotation(int index) => basePage.removeAnnotation(index);
 
   @override
@@ -165,6 +169,10 @@ class PdfPageRotated
   @override
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) =>
       basePage.updateAnnotation(index, annotation);
+
+  @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) =>
+      basePage.replaceAnnotation(index, annotation);
 
   @override
   Future<bool> removeAnnotation(int index) => basePage.removeAnnotation(index);

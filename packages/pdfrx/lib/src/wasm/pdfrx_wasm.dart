@@ -711,6 +711,11 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
   ///
   /// [pages] automatically keeps consistency and also notifies page changes.
   late List<PdfPage> _pages;
+  var _hasPageEdits = false;
+  var _hasAnnotationEdits = false;
+
+  @override
+  bool get hasUnsavedChanges => _hasPageEdits || _hasAnnotationEdits;
 
   @override
   List<PdfPage> get pages => _pages;
@@ -720,6 +725,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
     if (_assembling) {
       throw StateError('Cannot change pages while assembly is in progress');
     }
+    _hasPageEdits = true;
     _setPages(newPages);
   }
 
@@ -778,6 +784,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
   }
 
   void _notifyPageContentChanged(_PdfPageWasm page) {
+    _hasAnnotationEdits = true;
     for (final doc in _openDocuments.toList()) {
       doc._notifyOwnPageContentChanged(page);
     }
@@ -792,6 +799,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
       }
     }
     if (changes.isNotEmpty) {
+      _hasAnnotationEdits = true;
       subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
     }
   }
@@ -1259,6 +1267,41 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
   }
 
   @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (index < 0) throw RangeError.value(index, 'index', 'Must be non-negative.');
+    _validateEditableWasmAnnotation(annotation, isAdd: true);
+    final result = await document._runIfOpen(
+      () => _sendCommand(
+        'replaceAnnotation',
+        parameters: {
+          ...document._workerParameters,
+          'pageIndex': pageNumber - 1,
+          'index': index,
+          'annotation': _annotationToWasmMap(annotation, bbLeft, bbBottom),
+        },
+      ),
+    );
+    if (result == null) throw StateError('Page is no longer available.');
+    final errorKind = result['errorKind'] as String?;
+    switch (errorKind) {
+      case 'none':
+        document._notifyPageContentChanged(this);
+        return _annotationFromWasmMap(result['annotation'] as Map<Object?, dynamic>, bbLeft, bbBottom);
+      case 'outOfRange':
+        final count = (result['count'] as num).toInt();
+        throw RangeError.range(index, 0, count - 1, 'index');
+      case 'subtypeMismatch':
+      case 'quadShrink':
+        throw ArgumentError(result['message'] as String?);
+      case 'unsupported':
+        throw UnsupportedError((result['message'] as String?) ?? 'Unsupported annotation replacement.');
+      default:
+        throw PdfException((result['message'] as String?) ?? 'Failed to replace annotation.');
+    }
+  }
+
+  @override
   Future<bool> removeAnnotation(int index) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
     if (index < 0) return false;
@@ -1547,6 +1590,7 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
   final map = <String, Object?>{
     'subtype': _wasmSubtypeToPdfium(annotation.subtype),
     'rect': [rect.left + bbLeft, rect.top + bbBottom, rect.right + bbLeft, rect.bottom + bbBottom],
+    'name': annotation.name,
     'color': annotation.color,
     'flags': annotation.flags,
     'title': annotation.title,
@@ -1610,6 +1654,7 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
 
 PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, double bbBottom) {
   final index = (raw['index'] as num).toInt();
+  final name = raw['name'] as String?;
   final subtype = _wasmSubtypeFromPdfium((raw['subtype'] as num).toInt());
   final rawRect = raw['rect'] as List?;
   final rect = rawRect == null
@@ -1652,6 +1697,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
       ];
       return PdfTextMarkupAnnotation(
         index: index,
+        name: name,
         markupType: markupType,
         rects: rects,
         rect: rect ?? PdfRect.empty,
@@ -1667,6 +1713,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
     case PdfAnnotationSubtype.text:
       return PdfTextAnnotation(
         index: index,
+        name: name,
         rect: rect ?? PdfRect.empty,
         iconName: raw['iconName'] as String?,
         color: color,
@@ -1706,6 +1753,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
       };
       return PdfFreeTextAnnotation(
         index: index,
+        name: name,
         rect: rect ?? PdfRect.empty,
         textColor: (raw['textColor'] as num?)?.toInt(),
         interiorColor: (raw['interiorColor'] as num?)?.toInt(),
@@ -1728,6 +1776,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
     case PdfAnnotationSubtype.circle:
       return PdfShapeAnnotation(
         index: index,
+        name: name,
         shapeType: subtype == PdfAnnotationSubtype.square
             ? PdfShapeAnnotationType.square
             : PdfShapeAnnotationType.circle,
@@ -1754,6 +1803,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
       ];
       return PdfInkAnnotation(
         index: index,
+        name: name,
         strokes: strokes,
         borderWidth: (raw['borderWidth'] as num?)?.toDouble() ?? 1.0,
         rect: rect ?? PdfRect.empty,
@@ -1769,6 +1819,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
     default:
       return PdfUnknownAnnotation(
         index: index,
+        name: name,
         subtype: subtype,
         rect: rect,
         color: color,

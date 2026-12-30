@@ -46,6 +46,9 @@ enum PdfAnnotationEditing {
       "flags": (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0,
       "borderWidth": annotation.border?.lineWidth ?? (kind == "freeText" ? 0 : 1)
     ]
+    if let nm = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) as? String, !nm.isEmpty {
+      result["name"] = nm
+    }
     if kind == "freeText" {
       if annotation.value(forAnnotationKey: .color) != nil {
         let bg = argb(annotation.color)
@@ -101,7 +104,7 @@ enum PdfAnnotationEditing {
     return result
   }
 
-  static func write(_ raw: [String: Any], page: PDFPage, index: Int? = nil) throws -> [String: Any] {
+  static func write(_ raw: [String: Any], page: PDFPage, index: Int? = nil, allowSubtypeChange: Bool = false) throws -> [String: Any] {
     guard let kind = raw["subtype"] as? String, editable.contains(kind), let name = subtypes[kind] else {
       throw Failure(code: "annotation-unsupported", message: "Unsupported annotation subtype.")
     }
@@ -119,19 +122,24 @@ enum PdfAnnotationEditing {
         throw Failure(code: "annotation-index", message: "Annotation index is out of range.")
       }
       old = page.annotations[index]
-      guard subtype(old!) == kind else {
-        throw Failure(code: "annotation-argument", message: "Annotation subtypes must match.")
+      if !allowSubtypeChange {
+        guard subtype(old!) == kind else {
+          throw Failure(code: "annotation-argument", message: "Annotation subtypes must match.")
+        }
       }
     } else { old = nil }
     let origin = page.bounds(for: .mediaBox).origin
     let bounds = try rect(raw["rect"], origin: origin)
     // Build and validate the replacement before touching the existing page. Preserve
-    // unmodeled keys, but discard the old appearance so PDFKit regenerates it.
-    var properties = old?.annotationKeyValues ?? [:]
+    // unmodeled keys on in-place update, but discard the old appearance so PDFKit regenerates it.
+    var properties = allowSubtypeChange ? [:] : (old?.annotationKeyValues ?? [:])
     for key in ["/AP", "/AS", "/Rect", "/C", "/CA", "/IC", "/BS", "/Border", "/QuadPoints", "/InkList", "/Name", "/DA", "/Q"] + Array(metadata.values) {
       properties.removeValue(forKey: key)
     }
     let annotation = PDFAnnotation(bounds: bounds, forType: PDFAnnotationSubtype(rawValue: name), withProperties: properties)
+    if let nm = raw["name"] as? String, !nm.isEmpty {
+      annotation.setValue(nm, forAnnotationKey: PDFAnnotationKey(rawValue: "/NM"))
+    }
     annotation.setValue(raw["flags"] as? Int ?? 4, forAnnotationKey: .flags)
     for (field, key) in metadata {
       let annotationKey = PDFAnnotationKey(rawValue: key)

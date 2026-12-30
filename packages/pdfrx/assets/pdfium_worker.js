@@ -3729,6 +3729,7 @@ function _readEditableAnnotation(pageHandle, annot, index) {
     Pdfium.wasmExports.free(rectPtr);
   }
 
+  const name = _getAnnotStringFieldRaw('NM', annot);
   const color = _readAnnotColor(annot, FPDFANNOT_COLORTYPE_COLOR, subtype);
   const flags = Pdfium.wasmExports.FPDFAnnot_GetFlags(annot);
   const title = _getAnnotStringFieldRaw('T', annot);
@@ -3739,6 +3740,7 @@ function _readEditableAnnotation(pageHandle, annot, index) {
 
   const result = {
     index,
+    name,
     subtype,
     rect,
     color,
@@ -3926,6 +3928,9 @@ function _applyEditableAnnotationProperties(annot, data, isUpdate) {
     _writeAnnotColor(annot, FPDFANNOT_COLORTYPE_COLOR, data.color);
   }
 
+  if (typeof data.name === 'string' && data.name.length > 0) {
+    _writeAnnotStringField(annot, 'NM', data.name, false);
+  }
   _writeAnnotStringField(annot, 'T', data.title ?? null, isUpdate);
   _writeAnnotStringField(annot, 'Contents', data.content ?? null, isUpdate);
   _writeAnnotStringField(annot, 'Subj', data.subject ?? null, isUpdate);
@@ -4100,8 +4105,11 @@ function addAnnotation(params) {
       _applyEditableAnnotationProperties(annot, params.annotation, false);
       const index = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle) - 1;
       if (params.annotation.subtype === FPDF_ANNOT_FREETEXT) {
-        const nm = _generateUniqueFreeTextNm(pageHandle);
-        _writeAnnotStringField(annot, 'NM', nm, false);
+        let nm = typeof params.annotation.name === 'string' && params.annotation.name.length > 0 ? params.annotation.name : null;
+        if (!nm) {
+          nm = _generateUniqueFreeTextNm(pageHandle);
+          _writeAnnotStringField(annot, 'NM', nm, false);
+        }
         stamp = Pdfium.wasmExports.FPDFPage_CreateAnnot(pageHandle, FPDF_ANNOT_STAMP);
         if (stamp) {
           _populateFreeTextCompanionStamp(params.docHandle, pageHandle, stamp, params.annotation, nm, pendingBitmaps);
@@ -4187,6 +4195,7 @@ function updateAnnotation(params) {
           };
         }
       }
+      const existingNm = _getAnnotStringFieldRaw('NM', annot);
       const needsRecreate =
         ((subtype === FPDF_ANNOT_SQUARE || subtype === FPDF_ANNOT_CIRCLE) &&
           params.annotation.interiorColor == null &&
@@ -4214,6 +4223,9 @@ function updateAnnotation(params) {
             count,
           };
         }
+        if (existingNm && !(typeof params.annotation.name === 'string' && params.annotation.name.length > 0)) {
+          _writeAnnotStringField(annot, 'NM', existingNm, false);
+        }
         _applyEditableAnnotationProperties(annot, params.annotation, false);
         resultIndex = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle) - 1;
       } else {
@@ -4225,7 +4237,8 @@ function updateAnnotation(params) {
           nm = _generateUniqueFreeTextNm(pageHandle);
           _writeAnnotStringField(annot, 'NM', nm, false);
         }
-        const existingStampIndex = _findCompanionStampIndex(pageHandle, nm);
+        const lookupNm = existingNm || nm;
+        const existingStampIndex = _findCompanionStampIndex(pageHandle, lookupNm);
         stamp =
           existingStampIndex >= 0
             ? Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, existingStampIndex)
@@ -4249,6 +4262,130 @@ function updateAnnotation(params) {
       }
       if (stamp) Pdfium.wasmExports.FPDFPage_CloseAnnot(stamp);
       if (annot) Pdfium.wasmExports.FPDFPage_CloseAnnot(annot);
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function replaceAnnotation(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      return { annotation: null, errorKind: 'loadFailed', message: 'Failed to load page.', count: 0 };
+    }
+    let newAnnot = 0;
+    let newStamp = 0;
+    let reloaded = 0;
+    const pendingBitmaps = [];
+    try {
+      const initialCount = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle);
+      if (params.index < 0 || params.index >= initialCount) {
+        return { annotation: null, errorKind: 'outOfRange', message: null, count: initialCount };
+      }
+      if (params.annotation.subtype === FPDF_ANNOT_TEXT && params.annotation.iconName != null) {
+        return {
+          annotation: null,
+          errorKind: 'unsupported',
+          message:
+            'PDFium does not provide an API to write sticky-note iconName as a PDF name object; omit iconName or use the CoreGraphics backend.',
+          count: initialCount,
+        };
+      }
+      let oldCompanionIndex = -1;
+      const oldAnnot = Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, params.index);
+      if (!oldAnnot) {
+        return {
+          annotation: null,
+          errorKind: 'loadFailed',
+          message: `Failed to load annotation at index ${params.index}.`,
+          count: initialCount,
+        };
+      }
+      try {
+        if (Pdfium.wasmExports.FPDFAnnot_GetSubtype(oldAnnot) === FPDF_ANNOT_FREETEXT) {
+          const oldNm = _getAnnotStringFieldRaw('NM', oldAnnot);
+          if (oldNm) oldCompanionIndex = _findCompanionStampIndex(pageHandle, oldNm);
+        }
+      } finally {
+        Pdfium.wasmExports.FPDFPage_CloseAnnot(oldAnnot);
+      }
+
+      newAnnot = Pdfium.wasmExports.FPDFPage_CreateAnnot(pageHandle, params.annotation.subtype);
+      if (!newAnnot) {
+        return {
+          annotation: null,
+          errorKind: 'loadFailed',
+          message: 'Failed to create replacement annotation.',
+          count: initialCount,
+        };
+      }
+      _applyEditableAnnotationProperties(newAnnot, params.annotation, false);
+      if (params.annotation.subtype === FPDF_ANNOT_FREETEXT) {
+        let nm =
+          typeof params.annotation.name === 'string' && params.annotation.name.length > 0
+            ? params.annotation.name
+            : null;
+        if (!nm) {
+          nm = _generateUniqueFreeTextNm(pageHandle);
+          _writeAnnotStringField(newAnnot, 'NM', nm, false);
+        }
+        newStamp = Pdfium.wasmExports.FPDFPage_CreateAnnot(pageHandle, FPDF_ANNOT_STAMP);
+        if (newStamp) {
+          _populateFreeTextCompanionStamp(params.docHandle, pageHandle, newStamp, params.annotation, nm, pendingBitmaps);
+        }
+      }
+
+      if (newStamp) {
+        Pdfium.wasmExports.FPDFPage_CloseAnnot(newStamp);
+        newStamp = 0;
+      }
+      Pdfium.wasmExports.FPDFPage_CloseAnnot(newAnnot);
+      newAnnot = 0;
+
+      let removedCount = 0;
+      if (oldCompanionIndex >= 0 && oldCompanionIndex !== params.index) {
+        if (oldCompanionIndex > params.index) {
+          if (Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, oldCompanionIndex)) removedCount++;
+          if (Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, params.index)) removedCount++;
+        } else {
+          if (Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, params.index)) removedCount++;
+          if (Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, oldCompanionIndex)) removedCount++;
+        }
+      } else {
+        if (Pdfium.wasmExports.FPDFPage_RemoveAnnot(pageHandle, params.index)) removedCount++;
+      }
+
+      if (params.annotation.subtype === FPDF_ANNOT_FREETEXT || oldCompanionIndex >= 0) {
+        _forceAnnotAppearances(pageHandle);
+        Pdfium.wasmExports.FPDFPage_GenerateContent(pageHandle);
+      }
+
+      const resultIndex = initialCount - removedCount;
+      reloaded = Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, resultIndex);
+      if (!reloaded) {
+        return {
+          annotation: null,
+          errorKind: 'loadFailed',
+          message: `Failed to reload replacement annotation at index ${resultIndex}.`,
+          count: initialCount,
+        };
+      }
+      return {
+        annotation: _readEditableAnnotation(pageHandle, reloaded, resultIndex),
+        errorKind: 'none',
+        message: null,
+        count: initialCount,
+      };
+    } finally {
+      for (const item of pendingBitmaps) {
+        Pdfium.wasmExports.FPDFBitmap_Destroy(item.bmp);
+        Pdfium.wasmExports.free(item.buf);
+      }
+      if (reloaded) Pdfium.wasmExports.FPDFPage_CloseAnnot(reloaded);
+      if (newStamp) Pdfium.wasmExports.FPDFPage_CloseAnnot(newStamp);
+      if (newAnnot) Pdfium.wasmExports.FPDFPage_CloseAnnot(newAnnot);
       Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
     }
   });
@@ -5423,6 +5560,7 @@ const functions = {
   loadAnnotations,
   addAnnotation,
   updateAnnotation,
+  replaceAnnotation,
   removeAnnotation,
   listPageImages,
   decodePageImage,

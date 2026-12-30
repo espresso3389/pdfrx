@@ -19,6 +19,15 @@ abstract interface class PdfPageAnnotationEditor {
   /// The existing annotation's subtype must match [PdfAnnotation.subtype] of [annotation].
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation);
 
+  /// Atomically replaces the existing annotation at zero-based [index] with [annotation].
+  ///
+  /// Unlike [updateAnnotation], [annotation] may have a different [PdfAnnotation.subtype]
+  /// (for example, converting a [PdfShapeAnnotation] into a [PdfFreeTextAnnotation]).
+  /// If validation or creation of [annotation] fails, the existing annotation is left intact.
+  ///
+  /// Returns the stored annotation with its assigned [PdfAnnotation.index].
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation);
+
   /// Removes the annotation at zero-based [index] from this page.
   ///
   /// Returns `true` if an annotation was removed.
@@ -58,6 +67,21 @@ extension PdfPageAnnotationEditing on PdfPage {
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) async {
     if (supportsAnnotationEditing && this is PdfPageAnnotationEditor) {
       return (this as PdfPageAnnotationEditor).updateAnnotation(index, annotation);
+    }
+    throw UnsupportedError('This backend does not support annotation editing.');
+  }
+
+  /// Atomically replaces the existing annotation at zero-based [index] with [annotation].
+  ///
+  /// Unlike [updateAnnotation], [annotation] may have a different [PdfAnnotation.subtype]
+  /// (for example, converting a [PdfShapeAnnotation] into a [PdfFreeTextAnnotation]).
+  /// If validation or creation of [annotation] fails, the existing annotation is left intact.
+  ///
+  /// Emits a [PdfDocumentPageStatusChangedEvent] with `isContentChanged: true` on success.
+  /// Throws [UnsupportedError] on backends that do not support annotation editing or for unsupported subtypes.
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) async {
+    if (supportsAnnotationEditing && this is PdfPageAnnotationEditor) {
+      return (this as PdfPageAnnotationEditor).replaceAnnotation(index, annotation);
     }
     throw UnsupportedError('This backend does not support annotation editing.');
   }

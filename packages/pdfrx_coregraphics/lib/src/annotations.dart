@@ -75,6 +75,7 @@ Map<String, Object?> _annotationToCoreGraphicsMap(PdfAnnotation annotation) {
   final map = <String, Object?>{
     'subtype': annotation.subtype.name,
     'rect': [rect.left, rect.top, rect.right, rect.bottom],
+    'name': annotation.name,
     'color': annotation.color,
     'flags': annotation.flags,
     'title': annotation.title,
@@ -122,6 +123,7 @@ Map<String, Object?> _annotationToCoreGraphicsMap(PdfAnnotation annotation) {
 
 PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
   final index = (raw['index'] as num).toInt();
+  final name = raw['name'] as String?;
   final subtype = PdfAnnotationSubtype.values.firstWhere(
     (s) => s.name == raw['subtype'],
     orElse: () => PdfAnnotationSubtype.unknown,
@@ -171,6 +173,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       ];
       return PdfTextMarkupAnnotation(
         index: index,
+        name: name,
         markupType: markupType,
         rects: rects,
         rect: rect ?? PdfRect.empty,
@@ -186,6 +189,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
     case PdfAnnotationSubtype.text:
       return PdfTextAnnotation(
         index: index,
+        name: name,
         rect: rect ?? PdfRect.empty,
         iconName: raw['iconName'] as String?,
         color: color,
@@ -210,6 +214,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       };
       return PdfFreeTextAnnotation(
         index: index,
+        name: name,
         rect: rect ?? PdfRect.empty,
         textColor: (raw['textColor'] as num?)?.toInt(),
         interiorColor: (raw['interiorColor'] as num?)?.toInt(),
@@ -231,6 +236,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
     case PdfAnnotationSubtype.circle:
       return PdfShapeAnnotation(
         index: index,
+        name: name,
         shapeType: subtype == PdfAnnotationSubtype.square
             ? PdfShapeAnnotationType.square
             : PdfShapeAnnotationType.circle,
@@ -260,6 +266,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       ];
       return PdfInkAnnotation(
         index: index,
+        name: name,
         strokes: strokes,
         borderWidth: (raw['borderWidth'] as num?)?.toDouble() ?? 1.0,
         rect: rect ?? PdfRect.empty,
@@ -275,6 +282,7 @@ PdfAnnotation _annotationFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
     default:
       return PdfUnknownAnnotation(
         index: index,
+        name: name,
         subtype: subtype,
         rect: rect,
         color: color,

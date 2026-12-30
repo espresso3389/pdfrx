@@ -33,6 +33,7 @@ void main() {
               };
             case 'addAnnotation':
             case 'updateAnnotation':
+            case 'replaceAnnotation':
               if (error != null) throw error!;
               if (pending != null) return pending!.future;
               stored = {...args!['annotation'] as Map, 'index': 0};
@@ -70,6 +71,7 @@ void main() {
     () async {
       final page = document.pages.single;
       expect(page.supportsAnnotationEditing, isTrue);
+      expect(document.hasUnsavedChanges, isFalse);
       final events = <PdfDocumentPageStatusChangedEvent>[];
       final subscription = document.events
           .where((e) => e is PdfDocumentPageStatusChangedEvent)
@@ -77,16 +79,27 @@ void main() {
           .listen(events.add);
       addTearDown(subscription.cancel);
       final added = await page.addAnnotation(shape);
+      expect(document.hasUnsavedChanges, isTrue);
       expect(added.index, 0);
       expect(added.rect, shape.rect);
       expect((added as PdfShapeAnnotation).interiorColor, shape.interiorColor);
       expect(added.content, shape.content);
       expect(await page.loadAnnotations(), [added]);
       await page.updateAnnotation(0, shape);
+      final replaced = await page.replaceAnnotation(
+        0,
+        PdfFreeTextAnnotation(
+          name: 'cg-annot-1',
+          rect: shape.rect,
+          content: 'Converted',
+        ),
+      );
+      expect(replaced, isA<PdfFreeTextAnnotation>());
+      expect(replaced.name, 'cg-annot-1');
       expect(await page.removeAnnotation(-1), isFalse);
       expect(await page.removeAnnotation(0), isTrue);
       await Future<void>.delayed(Duration.zero);
-      expect(events, hasLength(3));
+      expect(events, hasLength(4));
       expect(
         events.every(
           (e) => (e.changes[1]! as PdfPageStatusModified).isContentChanged,

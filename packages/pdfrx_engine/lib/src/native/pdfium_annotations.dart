@@ -502,6 +502,7 @@ PdfAnnotation _readAnnotation(
         )
       : PdfRect.empty;
 
+  final name = _PdfPagePdfium._getAnnotField('NM', annot, arena);
   final color = _readAnnotColor(annot, pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color, subtype, arena);
   final flags = pdfium.FPDFAnnot_GetFlags(annot);
   final title = _PdfPagePdfium._getAnnotField('T', annot, arena);
@@ -539,6 +540,7 @@ PdfAnnotation _readAnnotation(
       }
       return PdfTextMarkupAnnotation(
         index: index,
+        name: name,
         markupType: markupType,
         rects: quadRects,
         rect: rect,
@@ -555,6 +557,7 @@ PdfAnnotation _readAnnotation(
       final iconName = _PdfPagePdfium._getAnnotField('Name', annot, arena);
       return PdfTextAnnotation(
         index: index,
+        name: name,
         rect: rect,
         iconName: iconName,
         color: color,
@@ -596,15 +599,15 @@ PdfAnnotation _readAnnotation(
         _PdfPagePdfium._getAnnotField(_freeTextVerticalAlignKey, annot, arena),
       );
       final borderWidth = _readAnnotBorderWidth(page, annot, arena, defaultWidth: 0.0);
-      final freeTextNm = _PdfPagePdfium._getAnnotField('NM', annot, arena);
       final appearanceRuns = _parseAppearanceRunsJson(
         _PdfPagePdfium._getAnnotField(_freeTextRunsKey, annot, arena),
         page,
-        freeTextNm,
+        name,
         arena,
       );
       return PdfFreeTextAnnotation(
         index: index,
+        name: name,
         rect: rect,
         textColor: textColor,
         interiorColor: storedInterior,
@@ -634,6 +637,7 @@ PdfAnnotation _readAnnotation(
       );
       return PdfShapeAnnotation(
         index: index,
+        name: name,
         shapeType: subtype == PdfAnnotationSubtype.square
             ? PdfShapeAnnotationType.square
             : PdfShapeAnnotationType.circle,
@@ -666,6 +670,7 @@ PdfAnnotation _readAnnotation(
       }
       return PdfInkAnnotation(
         index: index,
+        name: name,
         strokes: strokes,
         borderWidth: borderWidth,
         rect: rect,
@@ -681,6 +686,7 @@ PdfAnnotation _readAnnotation(
     default:
       return PdfUnknownAnnotation(
         index: index,
+        name: name,
         subtype: subtype,
         rect: hasRect ? rect : null,
         color: color,
@@ -725,6 +731,9 @@ void _applyAnnotationProperties(
     _writeAnnotColor(annot, pdfium_bindings.FPDFANNOT_COLORTYPE.FPDFANNOT_COLORTYPE_Color, c);
   }
 
+  if (annotation.name case final nm? when nm.isNotEmpty) {
+    _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
+  }
   _writeAnnotStringField(annot, 'T', annotation.title, arena, clearIfNull: isUpdate);
   _writeAnnotStringField(annot, 'Contents', annotation.content, arena, clearIfNull: isUpdate);
   _writeAnnotStringField(annot, 'Subj', annotation.subject, arena, clearIfNull: isUpdate);
@@ -1140,8 +1149,11 @@ PdfAnnotation _addPageAnnotation(
     _applyAnnotationProperties(annot, params.annotation, params.bbLeft, params.bbBottom, arena, isUpdate: false);
     final index = pdfium.FPDFPage_GetAnnotCount(page) - 1;
     if (params.annotation case final PdfFreeTextAnnotation freeText) {
-      final nm = _generateUniqueFreeTextNm(page, arena);
-      _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
+      var nm = freeText.name;
+      if (nm == null || nm.isEmpty) {
+        nm = _generateUniqueFreeTextNm(page, arena);
+        _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
+      }
       stamp = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
       if (stamp != nullptr) {
         _populateFreeTextCompanionStamp(
@@ -1237,6 +1249,7 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
         );
       }
     }
+    final existingNm = _PdfPagePdfium._getAnnotField('NM', annot, arena);
     final needsRecreate =
         (params.annotation is PdfShapeAnnotation &&
             (params.annotation as PdfShapeAnnotation).interiorColor == null &&
@@ -1264,6 +1277,11 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
           count: count,
         );
       }
+      if (existingNm != null &&
+          existingNm.isNotEmpty &&
+          (params.annotation.name == null || params.annotation.name!.isEmpty)) {
+        _writeAnnotStringField(annot, 'NM', existingNm, arena, clearIfNull: false);
+      }
       _applyAnnotationProperties(annot, params.annotation, params.bbLeft, params.bbBottom, arena, isUpdate: false);
       resultIndex = pdfium.FPDFPage_GetAnnotCount(page) - 1;
     } else {
@@ -1275,7 +1293,8 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
         nm = _generateUniqueFreeTextNm(page, arena);
         _writeAnnotStringField(annot, 'NM', nm, arena, clearIfNull: false);
       }
-      final existingStampIndex = _findCompanionStampIndex(page, nm, arena);
+      final lookupNm = (existingNm != null && existingNm.isNotEmpty) ? existingNm : nm;
+      final existingStampIndex = _findCompanionStampIndex(page, lookupNm, arena);
       stamp = existingStampIndex >= 0
           ? pdfium.FPDFPage_GetAnnot(page, existingStampIndex)
           : pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
@@ -1307,6 +1326,133 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
     }
     if (stamp != nullptr) pdfium.FPDFPage_CloseAnnot(stamp);
     if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+    pdfium.FPDF_ClosePage(page);
+  }
+}
+
+({PdfAnnotation? annotation, _AnnotUpdateErrorKind errorKind, String? message, int count}) _replacePageAnnotation(
+  Arena arena,
+  ({int document, int pageNumber, double bbLeft, double bbBottom, int index, PdfAnnotation annotation}) params,
+) {
+  final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+  final page = _loadPageForFontReport(doc, params.pageNumber - 1);
+  if (page == nullptr) {
+    return (annotation: null, errorKind: _AnnotUpdateErrorKind.loadFailed, message: 'Failed to load page.', count: 0);
+  }
+  pdfium_bindings.FPDF_ANNOTATION newAnnot = nullptr;
+  pdfium_bindings.FPDF_ANNOTATION newStamp = nullptr;
+  pdfium_bindings.FPDF_ANNOTATION reloaded = nullptr;
+  final pendingBitmaps = <pdfium_bindings.FPDF_BITMAP>[];
+  try {
+    final initialCount = pdfium.FPDFPage_GetAnnotCount(page);
+    if (params.index < 0 || params.index >= initialCount) {
+      return (annotation: null, errorKind: _AnnotUpdateErrorKind.outOfRange, message: null, count: initialCount);
+    }
+    var oldCompanionIndex = -1;
+    final oldAnnot = pdfium.FPDFPage_GetAnnot(page, params.index);
+    if (oldAnnot == nullptr) {
+      return (
+        annotation: null,
+        errorKind: _AnnotUpdateErrorKind.loadFailed,
+        message: 'Failed to load annotation at index ${params.index}.',
+        count: initialCount,
+      );
+    }
+    try {
+      if (_subtypeFromPdfium(pdfium.FPDFAnnot_GetSubtype(oldAnnot)) == PdfAnnotationSubtype.freeText) {
+        final oldNm = _PdfPagePdfium._getAnnotField('NM', oldAnnot, arena);
+        if (oldNm != null && oldNm.isNotEmpty) {
+          oldCompanionIndex = _findCompanionStampIndex(page, oldNm, arena);
+        }
+      }
+    } finally {
+      pdfium.FPDFPage_CloseAnnot(oldAnnot);
+    }
+
+    // Create the replacement annotation before removing the old one so failures leave the page intact.
+    final pdfiumSubtype = _subtypeToPdfium(params.annotation.subtype);
+    newAnnot = pdfium.FPDFPage_CreateAnnot(page, pdfiumSubtype);
+    if (newAnnot == nullptr) {
+      return (
+        annotation: null,
+        errorKind: _AnnotUpdateErrorKind.loadFailed,
+        message: 'Failed to create replacement ${params.annotation.subtype.name} annotation.',
+        count: initialCount,
+      );
+    }
+    _applyAnnotationProperties(newAnnot, params.annotation, params.bbLeft, params.bbBottom, arena, isUpdate: false);
+    if (params.annotation case final PdfFreeTextAnnotation freeText) {
+      var nm = freeText.name;
+      if (nm == null || nm.isEmpty) {
+        nm = _generateUniqueFreeTextNm(page, arena);
+        _writeAnnotStringField(newAnnot, 'NM', nm, arena, clearIfNull: false);
+      }
+      newStamp = pdfium.FPDFPage_CreateAnnot(page, pdfium_bindings.FPDF_ANNOT_STAMP);
+      if (newStamp != nullptr) {
+        _populateFreeTextCompanionStamp(
+          doc,
+          page,
+          newStamp,
+          freeText,
+          nm,
+          params.bbLeft,
+          params.bbBottom,
+          arena,
+          pendingBitmaps,
+        );
+      }
+    }
+
+    // Close handles to the newly created annotations before mutating /Annots indices.
+    if (newStamp != nullptr) {
+      pdfium.FPDFPage_CloseAnnot(newStamp);
+      newStamp = nullptr;
+    }
+    pdfium.FPDFPage_CloseAnnot(newAnnot);
+    newAnnot = nullptr;
+
+    // Remove the old annotation (and its companion stamp, if any) in descending index order.
+    var removedCount = 0;
+    if (oldCompanionIndex >= 0 && oldCompanionIndex != params.index) {
+      if (oldCompanionIndex > params.index) {
+        if (pdfium.FPDFPage_RemoveAnnot(page, oldCompanionIndex) != 0) removedCount++;
+        if (pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0) removedCount++;
+      } else {
+        if (pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0) removedCount++;
+        if (pdfium.FPDFPage_RemoveAnnot(page, oldCompanionIndex) != 0) removedCount++;
+      }
+    } else {
+      if (pdfium.FPDFPage_RemoveAnnot(page, params.index) != 0) removedCount++;
+    }
+
+    if (params.annotation is PdfFreeTextAnnotation || oldCompanionIndex >= 0) {
+      _forceAnnotAppearances(page);
+      pdfium.FPDFPage_GenerateContent(page);
+    }
+
+    final resultIndex = initialCount - removedCount;
+    reloaded = pdfium.FPDFPage_GetAnnot(page, resultIndex);
+    if (reloaded == nullptr) {
+      return (
+        annotation: null,
+        errorKind: _AnnotUpdateErrorKind.loadFailed,
+        message: 'Failed to reload replacement annotation at index $resultIndex.',
+        count: initialCount,
+      );
+    }
+    return (
+      annotation: _readAnnotation(page, reloaded, resultIndex, params.bbLeft, params.bbBottom, arena),
+      errorKind: _AnnotUpdateErrorKind.none,
+      message: null,
+      count: initialCount,
+    );
+  } finally {
+    for (final bmp in pendingBitmaps) {
+      pdfium.FPDFBitmap_Destroy(bmp);
+    }
+    if (reloaded != nullptr) pdfium.FPDFPage_CloseAnnot(reloaded);
+    if (newStamp != nullptr) pdfium.FPDFPage_CloseAnnot(newStamp);
+    if (newAnnot != nullptr) pdfium.FPDFPage_CloseAnnot(newAnnot);
     pdfium.FPDF_ClosePage(page);
   }
 }

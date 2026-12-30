@@ -195,6 +195,7 @@ abstract final class PdfAnnotationFlags {
 sealed class PdfAnnotation {
   /// Creates a metadata-only [PdfAnnotation] (for example, attached to a link).
   const factory PdfAnnotation({
+    String? name,
     String? title,
     String? content,
     String? subject,
@@ -204,6 +205,7 @@ sealed class PdfAnnotation {
 
   const PdfAnnotation._({
     this.index,
+    this.name,
     this.color,
     this.flags = PdfAnnotationFlags.print,
     this.title,
@@ -215,6 +217,9 @@ sealed class PdfAnnotation {
 
   /// Zero-based annotation index on the page when loaded from a PDF, or `null` for an unsaved annotation.
   final int? index;
+
+  /// Unique annotation name (PDF field: `NM` - Name), identifying the annotation across edits and reloads.
+  final String? name;
 
   /// Standard PDF annotation subtype.
   PdfAnnotationSubtype get subtype;
@@ -252,6 +257,7 @@ sealed class PdfAnnotation {
 
   bool _commonEquals(PdfAnnotation other) =>
       other.index == index &&
+      other.name == name &&
       other.subtype == subtype &&
       other.rect == rect &&
       other.color == color &&
@@ -263,7 +269,7 @@ sealed class PdfAnnotation {
       other.creationDate == creationDate;
 
   int get _commonHashCode =>
-      Object.hash(index, subtype, rect, color, flags, title, content, subject, modificationDate, creationDate);
+      Object.hash(index, name, subtype, rect, color, flags, title, content, subject, modificationDate, creationDate);
 }
 
 /// Text markup annotation (`Highlight`, `Underline`, `Squiggly`, `StrikeOut`).
@@ -276,6 +282,7 @@ final class PdfTextMarkupAnnotation extends PdfAnnotation {
     required Iterable<PdfRect> rects,
     PdfRect? rect,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.print,
     super.title,
@@ -329,6 +336,7 @@ final class PdfTextAnnotation extends PdfAnnotation {
     required this.rect,
     this.iconName,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.print,
     super.title,
@@ -379,6 +387,7 @@ final class PdfFreeTextAnnotation extends PdfAnnotation {
     this.textVerticalAlign = PdfTextVerticalAlignment.top,
     Iterable<Iterable<PdfFreeTextRun>>? appearanceRuns,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.print,
     super.title,
@@ -439,6 +448,7 @@ final class PdfFreeTextAnnotation extends PdfAnnotation {
     PdfTextVerticalAlignment? textVerticalAlign,
     Object? appearanceRuns = _unset,
     Object? index = _unset,
+    Object? name = _unset,
     Object? color = _unset,
     int? flags,
     Object? title = _unset,
@@ -459,6 +469,7 @@ final class PdfFreeTextAnnotation extends PdfAnnotation {
         ? this.appearanceRuns
         : appearanceRuns as Iterable<Iterable<PdfFreeTextRun>>?,
     index: identical(index, _unset) ? this.index : index as int?,
+    name: identical(name, _unset) ? this.name : name as String?,
     color: identical(color, _unset) ? this.color : color as int?,
     flags: flags ?? this.flags,
     title: identical(title, _unset) ? this.title : title as String?,
@@ -522,6 +533,7 @@ final class PdfShapeAnnotation extends PdfAnnotation {
     this.borderWidth = 1.0,
     this.interiorColor,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.print,
     super.title,
@@ -581,6 +593,7 @@ final class PdfInkAnnotation extends PdfAnnotation {
     this.borderWidth = 2.0,
     PdfRect? rect,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.print,
     super.title,
@@ -633,6 +646,7 @@ final class PdfUnknownAnnotation extends PdfAnnotation {
     this.subtype = PdfAnnotationSubtype.unknown,
     this.rect,
     super.index,
+    super.name,
     super.color,
     super.flags = PdfAnnotationFlags.none,
     super.title,
@@ -650,7 +664,7 @@ final class PdfUnknownAnnotation extends PdfAnnotation {
 
   @override
   String toString() {
-    if (rect == null && index == null && color == null && flags == PdfAnnotationFlags.none) {
+    if (rect == null && index == null && name == null && color == null && flags == PdfAnnotationFlags.none) {
       return 'PdfAnnotation{title: $title, content: $content, subject: $subject, '
           'modificationDate: $modificationDate, creationDate: $creationDate}';
     }

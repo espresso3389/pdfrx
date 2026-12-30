@@ -620,9 +620,15 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
 
     _pages = pages;
     if (changes.isNotEmpty || pages.length != previousPageCount) {
+      _hasUnsavedChanges = true;
       subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
     }
   }
+
+  bool _hasUnsavedChanges = false;
+
+  @override
+  bool get hasUnsavedChanges => _hasUnsavedChanges;
 
   @override
   Future<bool> assemble() async {
@@ -807,6 +813,7 @@ class _CoreGraphicsPdfPage extends PdfPage
 
   void _annotationsChanged() {
     if (_document._disposed) return;
+    _document._hasUnsavedChanges = true;
     final changes = <int, PdfPageStatusChange>{};
     for (var i = 0; i < _document.pages.length; i++) {
       final page = _document.pages[i];
@@ -843,6 +850,12 @@ class _CoreGraphicsPdfPage extends PdfPage
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) {
     if (index < 0) throw RangeError.value(index, 'index');
     return _writeAnnotation('updateAnnotation', annotation, index: index);
+  }
+
+  @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) {
+    if (index < 0) throw RangeError.value(index, 'index');
+    return _writeAnnotation('replaceAnnotation', annotation, index: index);
   }
 
   Future<PdfAnnotation> _writeAnnotation(

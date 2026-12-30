@@ -1503,8 +1503,12 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
   var _pageListRevision = 0;
   var _nativePageCount = 0;
   var _hasPageEdits = false;
+  var _hasAnnotationEdits = false;
   // A native page number can start referring to different content as soon as assembly begins.
   var _assemblyRevision = 0;
+
+  @override
+  bool get hasUnsavedChanges => _hasPageEdits || _hasAnnotationEdits;
 
   /// Measures logical slots against their original PDFium document and page number.
   Future<void> _measureEditedPages(List<int> requested) async {
@@ -1710,6 +1714,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
 
   /// Notifies listeners that [page]'s rendered content has changed in place (for example, annotation edits).
   void _notifyPageContentChanged(_PdfPagePdfium page) {
+    _hasAnnotationEdits = true;
     for (final doc in _openDocuments.toList()) {
       doc._notifyOwnPageContentChanged(page);
     }
@@ -1724,6 +1729,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
       }
     }
     if (changes.isNotEmpty) {
+      _hasAnnotationEdits = true;
       subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
     }
   }
@@ -2835,6 +2841,35 @@ class _PdfPagePdfium extends PdfPage
         throw UnsupportedError(outcome.message ?? 'Unsupported annotation update.');
       case _AnnotUpdateErrorKind.loadFailed:
         throw PdfException(outcome.message ?? 'Failed to update annotation.');
+    }
+  }
+
+  @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (index < 0) throw RangeError.value(index, 'index', 'Must be non-negative.');
+    _validateEditableAnnotation(annotation, isAdd: true);
+    final outcome = await document._computeWithArena(_replacePageAnnotation, (
+      document: document.document.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+      index: index,
+      annotation: annotation,
+    ));
+    switch (outcome.errorKind) {
+      case _AnnotUpdateErrorKind.none:
+        document._notifyPageContentChanged(this);
+        return outcome.annotation!;
+      case _AnnotUpdateErrorKind.outOfRange:
+        throw RangeError.range(index, 0, outcome.count - 1, 'index');
+      case _AnnotUpdateErrorKind.subtypeMismatch:
+      case _AnnotUpdateErrorKind.quadShrink:
+        throw ArgumentError(outcome.message);
+      case _AnnotUpdateErrorKind.unsupported:
+        throw UnsupportedError(outcome.message ?? 'Unsupported annotation replacement.');
+      case _AnnotUpdateErrorKind.loadFailed:
+        throw PdfException(outcome.message ?? 'Failed to replace annotation.');
     }
   }
 

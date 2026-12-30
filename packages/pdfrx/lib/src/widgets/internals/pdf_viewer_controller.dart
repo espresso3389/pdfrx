@@ -721,6 +721,12 @@ class PdfViewerController extends ValueListenable<Matrix4> {
             isReady &&
             identical(document, associatedDocument) &&
             documentRef == associatedRef) {
+          if (associatedDocument.hasUnsavedChanges) {
+            // Reopening from the original source would discard in-memory edits
+            // (such as annotations or page edits); re-render in place instead.
+            invalidate();
+            return;
+          }
           final listenable = associatedRef.resolveListenable();
           if (identical(listenable.document, associatedDocument)) {
             await runZoned(
