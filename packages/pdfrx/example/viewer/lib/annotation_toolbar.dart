@@ -454,6 +454,16 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
                       active: _openPanel == _FloatingPanel.align,
                       onPressed: () => _togglePanel(_FloatingPanel.align, null),
                     ),
+                    if (ctrl.selectedObjectIds.length == 1)
+                      _IconPillButton(
+                        tooltip: 'Edit text (double-click)',
+                        icon: Icons.edit,
+                        onPressed: () {
+                          final p = ctrl.selectionPageNumber;
+                          final id = ctrl.selectedObjectIds.firstOrNull;
+                          if (p != null && id != null) ctrl.beginInlineEdit(p, id);
+                        },
+                      ),
                   ],
                   if (c.isSingleNote)
                     _IconPillButton(

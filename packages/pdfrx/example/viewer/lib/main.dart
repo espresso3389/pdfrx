@@ -309,6 +309,25 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       unawaited(_annotationController.nudgeSelected(0, -step));
       return true;
     }
+
+    // Direct keyboard typing on a single selected Rectangle or FreeText starts inline editing (matching pdfrx_web).
+    if (!mod &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        _annotationController.selectedObjectIds.length == 1 &&
+        event.character != null &&
+        event.character!.isNotEmpty &&
+        event.character!.runes.first >= 0x20) {
+      final p = _annotationController.selectionPageNumber;
+      final id = _annotationController.selectedObjectIds.first;
+      if (p != null) {
+        final item = _annotationController.findByObjectId(p, id);
+        final a = item?.annotation;
+        if (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square) {
+          _annotationController.beginInlineEdit(p, id, initialText: event.character);
+          return true;
+        }
+      }
+    }
     return false;
   }
 

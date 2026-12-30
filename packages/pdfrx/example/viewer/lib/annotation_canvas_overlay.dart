@@ -50,6 +50,12 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   TextEditingController? _inlineTextController;
   FocusNode? _inlineFocusNode;
   int? _inlineObjectId;
+  DateTime? _inlineOpenedAt;
+  bool _committingInline = false;
+
+  // Manual double-tap tracking (avoids Flutter DoubleTap vs Tap arena fighting).
+  DateTime? _lastTapTime;
+  int? _lastTapObjectId;
 
   double get _scaleX => widget.page.width > 0 ? widget.pageRect.width / widget.page.width : 1.0;
   double get _scaleY => widget.page.height > 0 ? widget.pageRect.height / widget.page.height : 1.0;
@@ -105,15 +111,30 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _inlineObjectId = activeForPage;
     if (activeForPage != null) {
       final item = widget.controller.findByObjectId(widget.page.pageNumber, activeForPage);
-      final initialText = item?.annotation is PdfFreeTextAnnotation ? (item!.annotation.content ?? '') : '';
-      _inlineTextController = TextEditingController(text: initialText);
+      final baseText = item?.annotation is PdfFreeTextAnnotation ? (item!.annotation.content ?? '') : '';
+      final seeded = editing?.initialText ?? baseText;
+      _inlineTextController = TextEditingController(text: seeded)
+        ..selection = TextSelection.collapsed(offset: seeded.length);
       _inlineFocusNode = FocusNode();
+      _inlineOpenedAt = DateTime.now();
+      _committingInline = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _inlineFocusNode != null) {
           _inlineFocusNode!.requestFocus();
         }
       });
     }
+  }
+
+  void _commitInlineOnce() {
+    if (_committingInline || _inlineTextController == null) return;
+    _committingInline = true;
+    final text = _inlineTextController!.text;
+    unawaited(
+      widget.controller.commitInlineEdit(text).whenComplete(() {
+        _committingInline = false;
+      }),
+    );
   }
 
   void _disposeInlineEditor() {
@@ -178,12 +199,47 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
   void _onTapDown(TapDownDetails details) {
     final ctrl = widget.controller;
-    if (ctrl.inlineEditing != null && _inlineTextController != null) {
-      unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+    if (ctrl.inlineEditing != null) {
+      final openedAt = _inlineOpenedAt;
+      if (openedAt == null || DateTime.now().difference(openedAt).inMilliseconds >= 150) {
+        _commitInlineOnce();
+      }
       return;
     }
     final tool = ctrl.effectiveTool;
     final pt = _localToPdf(details.localPosition);
+
+    if (tool == AnnotationTool.freeText) {
+      const w = 180.0;
+      const h = 44.0;
+      final rect = PdfRect(
+        pt.x.clamp(0.0, math.max(0.0, widget.page.width - w)),
+        pt.y.clamp(h, widget.page.height),
+        (pt.x + w).clamp(w, widget.page.width),
+        (pt.y - h).clamp(0.0, math.max(0.0, widget.page.height - h)),
+      );
+      unawaited(() async {
+        final id = await ctrl.addAnnotation(
+          widget.page.pageNumber,
+          PdfFreeTextAnnotation(
+            rect: rect,
+            content: '',
+            fontSize: ctrl.fontSize,
+            textColor: ctrl.effectiveTextColor,
+            color: ctrl.effectiveStrokeColor,
+            interiorColor: ctrl.effectiveFillColor,
+            borderWidth: ctrl.borderWidth,
+            textAlign: ctrl.textAlign,
+            textVerticalAlign: ctrl.textVerticalAlign,
+          ),
+        );
+        if (id != null && mounted) {
+          ctrl.setTool(AnnotationTool.objectSelect);
+          ctrl.beginInlineEdit(widget.page.pageNumber, id);
+        }
+      }());
+      return;
+    }
 
     if (tool == AnnotationTool.note) {
       const size = 24.0;
@@ -209,6 +265,30 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
     if (tool == AnnotationTool.objectSelect) {
       final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
+      final now = DateTime.now();
+      final isDoubleTap =
+          hit != null &&
+          hit == _lastTapObjectId &&
+          _lastTapTime != null &&
+          now.difference(_lastTapTime!).inMilliseconds <= 400;
+      _lastTapTime = now;
+      _lastTapObjectId = hit;
+
+      if (isDoubleTap && !_isModifierPressed) {
+        _lastTapTime = null;
+        _lastTapObjectId = null;
+        final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
+        final a = item?.annotation;
+        if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
+          ctrl.beginInlineEdit(widget.page.pageNumber, hit);
+          return;
+        } else if (a is PdfTextAnnotation) {
+          ctrl.selectSingle(widget.page.pageNumber, hit);
+          unawaited(widget.onEditNoteDialog(widget.page.pageNumber, hit));
+          return;
+        }
+      }
+
       if (hit != null) {
         if (_isModifierPressed) {
           ctrl.toggleSelection(widget.page.pageNumber, hit);
@@ -221,27 +301,11 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     }
   }
 
-  void _onDoubleTapDown(TapDownDetails details) {
-    final ctrl = widget.controller;
-    if (ctrl.effectiveTool != AnnotationTool.objectSelect) return;
-    final pt = _localToPdf(details.localPosition);
-    final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
-    if (hit == null) return;
-    final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
-    if (item == null) return;
-    final a = item.annotation;
-    if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
-      ctrl.beginInlineEdit(widget.page.pageNumber, hit);
-    } else if (a is PdfTextAnnotation) {
-      ctrl.selectSingle(widget.page.pageNumber, hit);
-      unawaited(widget.onEditNoteDialog(widget.page.pageNumber, hit));
-    }
-  }
-
   void _onPanStart(DragStartDetails details) {
     final ctrl = widget.controller;
-    if (ctrl.inlineEditing != null && _inlineTextController != null) {
-      unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+    if (ctrl.inlineEditing != null) {
+      _commitInlineOnce();
+      return;
     }
     final tool = ctrl.effectiveTool;
     final pt = _localToPdf(details.localPosition);
@@ -692,9 +756,11 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
                   hintText: 'Type text...',
                 ),
                 onTapOutside: (_) {
-                  if (_inlineTextController != null) {
-                    unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+                  final openedAt = _inlineOpenedAt;
+                  if (openedAt != null && DateTime.now().difference(openedAt).inMilliseconds < 200) {
+                    return;
                   }
+                  _commitInlineOnce();
                 },
               ),
             ),
@@ -716,8 +782,6 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTapDown: _onTapDown,
-                onDoubleTapDown: _onDoubleTapDown,
-                onDoubleTap: () {},
                 onPanStart: _onPanStart,
                 onPanUpdate: _onPanUpdate,
                 onPanEnd: _onPanEnd,
