@@ -1,0 +1,1741 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+/// Active interaction mode / creation tool in the annotation toolbar.
+enum AnnotationTool { objectSelect, textSelect, ink, rectangle, ellipse, freeText, note }
+
+/// Eight resize handles around a single selected annotation.
+enum ResizeHandle { topLeft, topCenter, topRight, middleLeft, middleRight, bottomLeft, bottomCenter, bottomRight }
+
+/// An alignment guide line shown in PDF page coordinates while snapping.
+class SnapGuide {
+  const SnapGuide.vertical(this.coordinate) : isVertical = true;
+  const SnapGuide.horizontal(this.coordinate) : isVertical = false;
+
+  final bool isVertical;
+  final double coordinate;
+}
+
+/// Which property controls are shared by the current multi-selection.
+class AnnotationSelectionControls {
+  const AnnotationSelectionControls({
+    this.stroke = false,
+    this.fill = false,
+    this.text = false,
+    this.opacity = false,
+    this.width = false,
+    this.isSingleNote = false,
+  });
+
+  final bool stroke;
+  final bool fill;
+  final bool text;
+  final bool opacity;
+  final bool width;
+  final bool isSingleNote;
+
+  bool get hasAnyProperty => stroke || fill || text || opacity || width || isSingleNote;
+}
+
+/// Shared / mixed property values across the current selection.
+class SelectionPropertySummary {
+  const SelectionPropertySummary({
+    required this.controls,
+    this.strokeColor,
+    this.strokeMixed = false,
+    this.fillColor,
+    this.fillMixed = false,
+    this.textColor,
+    this.textColorMixed = false,
+    this.opacity,
+    this.opacityMixed = false,
+    this.borderWidth,
+    this.borderWidthMixed = false,
+    this.fontSize,
+    this.fontSizeMixed = false,
+    this.textAlign,
+    this.textVerticalAlign,
+    this.textAlignMixed = false,
+  });
+
+  final AnnotationSelectionControls controls;
+  final int? strokeColor;
+  final bool strokeMixed;
+  final int? fillColor;
+  final bool fillMixed;
+  final int? textColor;
+  final bool textColorMixed;
+  final double? opacity;
+  final bool opacityMixed;
+  final double? borderWidth;
+  final bool borderWidthMixed;
+  final double? fontSize;
+  final bool fontSizeMixed;
+  final PdfTextAlignment? textAlign;
+  final PdfTextVerticalAlignment? textVerticalAlign;
+  final bool textAlignMixed;
+}
+
+/// Preset swatch colors matching pdfrx_web's annotation toolbar.
+const List<(int rgb, String label)> kAnnotationPresetColors = [
+  (0xE53935, 'Red'),
+  (0x1E88E5, 'Blue'),
+  (0x43A047, 'Green'),
+  (0xFBC02D, 'Yellow'),
+  (0x8E24AA, 'Purple'),
+  (0x000000, 'Black'),
+  (0xFFFFFF, 'White'),
+];
+
+const List<double> kAnnotationThicknessPresets = [1, 2, 3, 4, 6, 8];
+const List<double> kAnnotationOpacityPresets = [0.25, 0.5, 0.75, 1.0];
+const List<double> kAnnotationFontSizePresets = [10, 12, 14, 18, 24, 32];
+
+enum _HistoryOpType { add, update, remove }
+
+class _HistoryOp {
+  _HistoryOp({required this.type, required this.pageNumber, required this.objectId, this.before, this.after});
+
+  final _HistoryOpType type;
+  final int pageNumber;
+  final int objectId;
+  final PdfAnnotation? before;
+  final PdfAnnotation? after;
+}
+
+class _HistoryBatch {
+  _HistoryBatch(this.ops);
+  final List<_HistoryOp> ops;
+}
+
+/// Central controller for interactive annotation editing in the example viewer,
+/// mirroring `@pdfrx/viewer` + `@pdfrx/react`'s architecture:
+/// - Vector overlay rendering while editing (`PdfAnnotationRenderingMode.none`)
+/// - Multi-selection, marquee, shape-aware hit-testing, snapping & guides
+/// - Smooth 60fps body drag, 8-handle resize, and live HSV color preview
+/// - Inline Rectangle <-> FreeText editing via `prepareFreeTextAppearance`
+/// - Batch Undo/Redo and automatic cache invalidation on page-list changes
+class AnnotationEditorController extends ChangeNotifier {
+  AnnotationEditorController({this.onDocumentMutated, this.fontManager});
+
+  final VoidCallback? onDocumentMutated;
+  final PdfFontManager? fontManager;
+
+  PdfDocument? _document;
+  StreamSubscription<PdfDocumentEvent>? _docEventSub;
+  List<PdfPage> _trackedPages = const [];
+  PdfFreeTextFontResolver? _freeTextFontResolver;
+
+  bool _toolbarOpen = false;
+  AnnotationTool _tool = AnnotationTool.objectSelect;
+  bool _altPressed = false;
+
+  // Style defaults for newly created annotations.
+  int _strokeRgb = 0xE53935;
+  int? _fillRgb;
+  int _textRgb = 0x000000;
+  double _opacity = 1.0;
+  double _borderWidth = 2.0;
+  double _fontSize = 14.0;
+  PdfTextAlignment _textAlign = PdfTextAlignment.left;
+  PdfTextVerticalAlignment _textVerticalAlign = PdfTextVerticalAlignment.top;
+  final List<int> _recentCustomColors = [];
+
+  // Per-page cached annotations & stable object IDs for Undo/Redo tracking.
+  final Map<int, List<PdfAnnotation>> _annotationsByPage = {};
+  final Map<int, List<int>> _objectIdsByPage = {};
+  final Set<int> _loadingPages = {};
+  int _nextObjectId = 1;
+
+  // Multi-selection on a single active page (or across pages).
+  int? _selectionPageNumber;
+  final Set<int> _selectedObjectIds = {};
+
+  // Transient 60fps visual overrides during drag/resize or live HSV color preview.
+  final Map<int, PdfAnnotation> _liveOverrides = {};
+  List<SnapGuide> _snapGuides = const [];
+  int? _snapGuidesPageNumber;
+
+  // Inline FreeText / Rectangle editor state.
+  ({int pageNumber, int objectId})? _inlineEditing;
+
+  // Read-only Note popup state (works in normal viewing mode too).
+  ({int pageNumber, int objectId})? _activeNotePopup;
+  double _notePopupWidth = 260;
+  double _notePopupHeight = 160;
+
+  // Batch Undo / Redo history.
+  final List<_HistoryBatch> _undoStack = [];
+  final List<_HistoryBatch> _redoStack = [];
+  bool _isReplayingHistory = false;
+
+  PdfDocument? get document => _document;
+  bool get supportsEditing =>
+      _document != null && _document!.pages.isNotEmpty && _document!.pages.first.supportsAnnotationEditing;
+
+  bool get toolbarOpen => _toolbarOpen;
+  AnnotationTool get tool => _tool;
+
+  /// Effective tool taking `Alt`/`Option` temporary object<->text swap into account.
+  AnnotationTool get effectiveTool {
+    if (_altPressed) {
+      if (_tool == AnnotationTool.objectSelect) return AnnotationTool.textSelect;
+      if (_tool == AnnotationTool.textSelect) return AnnotationTool.objectSelect;
+    }
+    return _tool;
+  }
+
+  /// True while the overlay owns annotation rendering (PDF raster tiles skip annotations).
+  bool get interactiveRenderingActive => _toolbarOpen && supportsEditing;
+
+  /// True when primary mouse/touch drag should be handled by the annotation overlay
+  /// instead of `PdfViewer`'s pan gesture.
+  bool get capturesPrimaryDrag => _toolbarOpen && supportsEditing && effectiveTool != AnnotationTool.textSelect;
+
+  /// True when `PdfViewer`'s built-in text selection should be enabled.
+  bool get allowsTextSelection => !_toolbarOpen || effectiveTool == AnnotationTool.textSelect;
+
+  bool get isDrawingTool =>
+      effectiveTool == AnnotationTool.ink ||
+      effectiveTool == AnnotationTool.rectangle ||
+      effectiveTool == AnnotationTool.ellipse ||
+      effectiveTool == AnnotationTool.freeText ||
+      effectiveTool == AnnotationTool.note;
+
+  int get strokeRgb => _strokeRgb;
+  int? get fillRgb => _fillRgb;
+  int get textRgb => _textRgb;
+  double get opacity => _opacity;
+  double get borderWidth => _borderWidth;
+  double get fontSize => _fontSize;
+  PdfTextAlignment get textAlign => _textAlign;
+  PdfTextVerticalAlignment get textVerticalAlign => _textVerticalAlign;
+  List<int> get recentCustomColors => List.unmodifiable(_recentCustomColors);
+
+  int get effectiveStrokeColor => _withAlpha(_strokeRgb, _opacity);
+  int? get effectiveFillColor => _fillRgb == null ? null : _withAlpha(_fillRgb!, _opacity);
+  int get effectiveTextColor => _withAlpha(_textRgb, _opacity);
+
+  int? get selectionPageNumber => _selectionPageNumber;
+  Set<int> get selectedObjectIds => Set.unmodifiable(_selectedObjectIds);
+  bool get hasSelection => _selectionPageNumber != null && _selectedObjectIds.isNotEmpty;
+
+  ({int pageNumber, int objectId})? get inlineEditing => _inlineEditing;
+  ({int pageNumber, int objectId})? get activeNotePopup => _activeNotePopup;
+  double get notePopupWidth => _notePopupWidth;
+  double get notePopupHeight => _notePopupHeight;
+
+  bool get canUndo => _undoStack.isNotEmpty && !_isReplayingHistory;
+  bool get canRedo => _redoStack.isNotEmpty && !_isReplayingHistory;
+  bool get hasLivePreview => _liveOverrides.isNotEmpty;
+
+  List<SnapGuide> snapGuidesForPage(int pageNumber) => _snapGuidesPageNumber == pageNumber ? _snapGuides : const [];
+
+  static int _withAlpha(int rgb, double opacity) {
+    final alpha = (opacity.clamp(0.0, 1.0) * 255).round() & 0xFF;
+    return (alpha << 24) | (rgb & 0x00FFFFFF);
+  }
+
+  /// Attaches to a new [PdfDocument] (or detaches when `null`).
+  void attachDocument(PdfDocument? doc) {
+    if (identical(_document, doc)) return;
+    _docEventSub?.cancel();
+    _docEventSub = null;
+    _document = doc;
+    _trackedPages = doc == null ? const [] : List<PdfPage>.of(doc.pages);
+    _freeTextFontResolver = fontManager != null ? createFreeTextFontResolverFromManager(fontManager!) : null;
+    _annotationsByPage.clear();
+    _objectIdsByPage.clear();
+    _loadingPages.clear();
+    _liveOverrides.clear();
+    _snapGuides = const [];
+    _snapGuidesPageNumber = null;
+    _selectedObjectIds.clear();
+    _selectionPageNumber = null;
+    _inlineEditing = null;
+    _activeNotePopup = null;
+    _undoStack.clear();
+    _redoStack.clear();
+    if (doc != null) {
+      _docEventSub = doc.events.listen(_handleDocumentEvent);
+    } else {
+      _toolbarOpen = false;
+      _tool = AnnotationTool.objectSelect;
+    }
+    notifyListeners();
+  }
+
+  void _handleDocumentEvent(PdfDocumentEvent event) {
+    final doc = _document;
+    if (doc == null) return;
+    if (event is PdfDocumentPageStatusChangedEvent) {
+      // Detect page list reorders, insertions, or deletions and invalidate caches.
+      final currentPages = doc.pages;
+      final structureChanged =
+          currentPages.length != _trackedPages.length ||
+          [for (var i = 0; i < currentPages.length; i++) identical(currentPages[i], _trackedPages[i])].contains(false);
+      if (structureChanged) {
+        _trackedPages = List<PdfPage>.of(currentPages);
+        _annotationsByPage.clear();
+        _objectIdsByPage.clear();
+        _loadingPages.clear();
+        _liveOverrides.clear();
+        _selectedObjectIds.clear();
+        _selectionPageNumber = null;
+        _inlineEditing = null;
+        _activeNotePopup = null;
+        _undoStack.clear();
+        _redoStack.clear();
+        notifyListeners();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _docEventSub?.cancel();
+    super.dispose();
+  }
+
+  /// Opens or closes the top annotation toolbar.
+  /// Opening enters `objectSelect`; closing clears selection, inline editor, and previews.
+  void setToolbarOpen(bool open) {
+    if (_toolbarOpen == open) return;
+    _toolbarOpen = open;
+    if (open) {
+      _tool = AnnotationTool.objectSelect;
+      _activeNotePopup = null;
+    } else {
+      _tool = AnnotationTool.objectSelect;
+      _liveOverrides.clear();
+      _snapGuides = const [];
+      _snapGuidesPageNumber = null;
+      _selectedObjectIds.clear();
+      _selectionPageNumber = null;
+      _inlineEditing = null;
+    }
+    notifyListeners();
+  }
+
+  void toggleToolbar() => setToolbarOpen(!_toolbarOpen);
+
+  void setTool(AnnotationTool tool) {
+    if (_tool == tool) return;
+    cancelLivePreview();
+    _inlineEditing = null;
+    _tool = tool;
+    if (tool != AnnotationTool.objectSelect) {
+      _selectedObjectIds.clear();
+      _selectionPageNumber = null;
+    }
+    notifyListeners();
+  }
+
+  void setAltPressed(bool pressed) {
+    if (_altPressed == pressed) return;
+    _altPressed = pressed;
+    notifyListeners();
+  }
+
+  void recordCustomColor(int rgb) {
+    final masked = rgb & 0x00FFFFFF;
+    if (kAnnotationPresetColors.any((c) => c.$1 == masked)) return;
+    _recentCustomColors.remove(masked);
+    _recentCustomColors.insert(0, masked);
+    if (_recentCustomColors.length > 4) {
+      _recentCustomColors.removeRange(4, _recentCustomColors.length);
+    }
+  }
+
+  /// Returns annotations for [pageNumber] with any live drag/color preview applied.
+  List<({int objectId, PdfAnnotation annotation})> annotationsForPage(int pageNumber) {
+    final list = _annotationsByPage[pageNumber];
+    final ids = _objectIdsByPage[pageNumber];
+    if (list == null || ids == null) return const [];
+    final result = <({int objectId, PdfAnnotation annotation})>[];
+    final len = math.min(list.length, ids.length);
+    for (var i = 0; i < len; i++) {
+      final id = ids[i];
+      result.add((objectId: id, annotation: _liveOverrides[id] ?? list[i]));
+    }
+    return result;
+  }
+
+  ({int objectId, PdfAnnotation annotation})? findByObjectId(int pageNumber, int objectId) {
+    final ids = _objectIdsByPage[pageNumber];
+    final list = _annotationsByPage[pageNumber];
+    if (ids == null || list == null) return null;
+    final idx = ids.indexOf(objectId);
+    if (idx < 0 || idx >= list.length) return null;
+    return (objectId: objectId, annotation: _liveOverrides[objectId] ?? list[idx]);
+  }
+
+  /// Returns all currently selected annotations (with live preview applied).
+  List<({int objectId, PdfAnnotation annotation})> get selectedAnnotations {
+    final p = _selectionPageNumber;
+    if (p == null || _selectedObjectIds.isEmpty) return const [];
+    final result = <({int objectId, PdfAnnotation annotation})>[];
+    for (final item in annotationsForPage(p)) {
+      if (_selectedObjectIds.contains(item.objectId)) result.add(item);
+    }
+    return result;
+  }
+
+  /// Union bounding box of the current selection in PDF page coordinates.
+  PdfRect? get selectedBounds {
+    final items = selectedAnnotations;
+    if (items.isEmpty) return null;
+    var minL = double.infinity;
+    var maxT = double.negativeInfinity;
+    var maxR = double.negativeInfinity;
+    var minB = double.infinity;
+    var any = false;
+    for (final item in items) {
+      final r = item.annotation.rect;
+      if (r == null) continue;
+      minL = math.min(minL, math.min(r.left, r.right));
+      maxR = math.max(maxR, math.max(r.left, r.right));
+      minB = math.min(minB, math.min(r.bottom, r.top));
+      maxT = math.max(maxT, math.max(r.bottom, r.top));
+      any = true;
+    }
+    return any ? PdfRect(minL, maxT, maxR, minB) : null;
+  }
+
+  /// Computes shared controls and common/mixed values across all selected objects.
+  SelectionPropertySummary get selectionSummary {
+    final items = selectedAnnotations;
+    if (items.isEmpty) {
+      return const SelectionPropertySummary(controls: AnnotationSelectionControls());
+    }
+
+    var stroke = true;
+    var fill = true;
+    var text = true;
+    var opacity = true;
+    var width = true;
+    var isSingleNote = items.length == 1 && items.single.annotation is PdfTextAnnotation;
+
+    for (final item in items) {
+      switch (item.annotation) {
+        case PdfShapeAnnotation():
+          text = text && (item.annotation as PdfShapeAnnotation).shapeType == PdfShapeAnnotationType.square;
+        case PdfFreeTextAnnotation():
+          break;
+        case PdfInkAnnotation():
+          fill = false;
+          text = false;
+        case PdfTextMarkupAnnotation():
+          fill = false;
+          text = false;
+          width = false;
+        case PdfTextAnnotation():
+          fill = false;
+          text = false;
+          width = false;
+        case PdfUnknownAnnotation():
+          stroke = false;
+          fill = false;
+          text = false;
+          opacity = false;
+          width = false;
+      }
+    }
+
+    int? commonStroke;
+    var strokeMixed = false;
+    var strokeSet = false;
+    int? commonFill;
+    var fillMixed = false;
+    var fillSet = false;
+    int? commonTextColor;
+    var textColorMixed = false;
+    var textColorSet = false;
+    double? commonOpacity;
+    var opacityMixed = false;
+    var opacitySet = false;
+    double? commonWidth;
+    var widthMixed = false;
+    var widthSet = false;
+    double? commonFontSize;
+    var fontSizeMixed = false;
+    var fontSizeSet = false;
+    PdfTextAlignment? commonAlign;
+    PdfTextVerticalAlignment? commonVAlign;
+    var alignMixed = false;
+    var alignSet = false;
+
+    for (final item in items) {
+      final a = item.annotation;
+      if (stroke) {
+        final s = a.color != null ? (a.color! & 0x00FFFFFF) : null;
+        if (!strokeSet) {
+          commonStroke = s;
+          strokeSet = true;
+        } else if (commonStroke != s) {
+          strokeMixed = true;
+        }
+      }
+      if (fill) {
+        final f = switch (a) {
+          PdfShapeAnnotation() => a.interiorColor != null ? (a.interiorColor! & 0x00FFFFFF) : null,
+          PdfFreeTextAnnotation() => a.interiorColor != null ? (a.interiorColor! & 0x00FFFFFF) : null,
+          _ => null,
+        };
+        if (!fillSet) {
+          commonFill = f;
+          fillSet = true;
+        } else if (commonFill != f) {
+          fillMixed = true;
+        }
+      }
+      if (opacity) {
+        final c =
+            a.color ??
+            (a is PdfShapeAnnotation ? a.interiorColor : null) ??
+            (a is PdfFreeTextAnnotation ? (a.textColor ?? a.interiorColor) : null);
+        final op = c != null ? (((c >>> 24) & 0xFF) / 255.0) : 1.0;
+        if (!opacitySet) {
+          commonOpacity = op;
+          opacitySet = true;
+        } else if ((commonOpacity! - op).abs() > 0.05) {
+          opacityMixed = true;
+        }
+      }
+      if (width) {
+        final w = switch (a) {
+          PdfShapeAnnotation() => a.borderWidth,
+          PdfInkAnnotation() => a.borderWidth,
+          PdfFreeTextAnnotation() => a.borderWidth,
+          _ => 1.0,
+        };
+        if (!widthSet) {
+          commonWidth = w;
+          widthSet = true;
+        } else if ((commonWidth! - w).abs() > 0.2) {
+          widthMixed = true;
+        }
+      }
+      if (text) {
+        final tc = a is PdfFreeTextAnnotation ? ((a.textColor ?? 0xFF000000) & 0x00FFFFFF) : _textRgb;
+        if (!textColorSet) {
+          commonTextColor = tc;
+          textColorSet = true;
+        } else if (commonTextColor != tc) {
+          textColorMixed = true;
+        }
+        final fs = a is PdfFreeTextAnnotation ? a.fontSize : _fontSize;
+        if (!fontSizeSet) {
+          commonFontSize = fs;
+          fontSizeSet = true;
+        } else if ((commonFontSize! - fs).abs() > 0.2) {
+          fontSizeMixed = true;
+        }
+        final ha = a is PdfFreeTextAnnotation ? a.textAlign : _textAlign;
+        final va = a is PdfFreeTextAnnotation ? a.textVerticalAlign : _textVerticalAlign;
+        if (!alignSet) {
+          commonAlign = ha;
+          commonVAlign = va;
+          alignSet = true;
+        } else if (commonAlign != ha || commonVAlign != va) {
+          alignMixed = true;
+        }
+      }
+    }
+
+    return SelectionPropertySummary(
+      controls: AnnotationSelectionControls(
+        stroke: stroke,
+        fill: fill,
+        text: text,
+        opacity: opacity,
+        width: width,
+        isSingleNote: isSingleNote,
+      ),
+      strokeColor: strokeMixed ? null : commonStroke,
+      strokeMixed: strokeMixed,
+      fillColor: fillMixed ? null : commonFill,
+      fillMixed: fillMixed,
+      textColor: textColorMixed ? null : commonTextColor,
+      textColorMixed: textColorMixed,
+      opacity: opacityMixed ? null : commonOpacity,
+      opacityMixed: opacityMixed,
+      borderWidth: widthMixed ? null : commonWidth,
+      borderWidthMixed: widthMixed,
+      fontSize: fontSizeMixed ? null : commonFontSize,
+      fontSizeMixed: fontSizeMixed,
+      textAlign: alignMixed ? null : commonAlign,
+      textVerticalAlign: alignMixed ? null : commonVAlign,
+      textAlignMixed: alignMixed,
+    );
+  }
+
+  /// Ensures annotations for [pageNumber] are loaded into the cache.
+  Future<void> ensurePageLoaded(int pageNumber) async {
+    if (_annotationsByPage.containsKey(pageNumber) || _loadingPages.contains(pageNumber)) return;
+    await reloadPage(pageNumber);
+  }
+
+  Future<void> reloadPage(int pageNumber) async {
+    final doc = _document;
+    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.supportsAnnotationEditing) return;
+    _loadingPages.add(pageNumber);
+    try {
+      final loaded = await page.loadAnnotations();
+      if (!identical(_document, doc)) return;
+      final existingIds = _objectIdsByPage[pageNumber];
+      final newIds = <int>[
+        for (var i = 0; i < loaded.length; i++)
+          if (existingIds != null && i < existingIds.length) existingIds[i] else _nextObjectId++,
+      ];
+      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(loaded);
+      _objectIdsByPage[pageNumber] = newIds;
+    } catch (_) {
+      // Ignore transient disposal/backend errors.
+    } finally {
+      _loadingPages.remove(pageNumber);
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Selection
+  // ---------------------------------------------------------------------------
+
+  void selectSingle(int pageNumber, int objectId) {
+    cancelLivePreview();
+    _inlineEditing = null;
+    _selectionPageNumber = pageNumber;
+    _selectedObjectIds
+      ..clear()
+      ..add(objectId);
+    notifyListeners();
+  }
+
+  void toggleSelection(int pageNumber, int objectId) {
+    cancelLivePreview();
+    _inlineEditing = null;
+    if (_selectionPageNumber != pageNumber) {
+      _selectionPageNumber = pageNumber;
+      _selectedObjectIds
+        ..clear()
+        ..add(objectId);
+    } else if (!_selectedObjectIds.remove(objectId)) {
+      _selectedObjectIds.add(objectId);
+    }
+    if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+    notifyListeners();
+  }
+
+  void setSelection(int pageNumber, Set<int> objectIds) {
+    cancelLivePreview();
+    _inlineEditing = null;
+    if (objectIds.isEmpty) {
+      _selectionPageNumber = null;
+      _selectedObjectIds.clear();
+    } else {
+      _selectionPageNumber = pageNumber;
+      _selectedObjectIds
+        ..clear()
+        ..addAll(objectIds);
+    }
+    notifyListeners();
+  }
+
+  void selectAllOnPage(int pageNumber) {
+    final ids = _objectIdsByPage[pageNumber];
+    final list = _annotationsByPage[pageNumber];
+    if (ids == null || list == null) return;
+    final selectable = <int>{};
+    for (var i = 0; i < list.length && i < ids.length; i++) {
+      if (list[i] is! PdfUnknownAnnotation) selectable.add(ids[i]);
+    }
+    setSelection(pageNumber, selectable);
+  }
+
+  void clearSelection() {
+    if (_selectedObjectIds.isEmpty && _selectionPageNumber == null && _inlineEditing == null) return;
+    cancelLivePreview();
+    _inlineEditing = null;
+    _selectionPageNumber = null;
+    _selectedObjectIds.clear();
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Read-only Sticky Note popup (normal viewing mode)
+  // ---------------------------------------------------------------------------
+
+  void toggleNotePopup(int pageNumber, int objectId) {
+    if (_activeNotePopup?.pageNumber == pageNumber && _activeNotePopup?.objectId == objectId) {
+      _activeNotePopup = null;
+    } else {
+      _activeNotePopup = (pageNumber: pageNumber, objectId: objectId);
+    }
+    notifyListeners();
+  }
+
+  void closeNotePopup() {
+    if (_activeNotePopup == null) return;
+    _activeNotePopup = null;
+    notifyListeners();
+  }
+
+  void resizeNotePopup(double width, double height) {
+    _notePopupWidth = width.clamp(180.0, 480.0);
+    _notePopupHeight = height.clamp(100.0, 420.0);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live 60fps geometry & HSV color previews
+  // ---------------------------------------------------------------------------
+
+  void setLiveGeometryPreview(int pageNumber, Map<int, PdfAnnotation> overrides, {List<SnapGuide> guides = const []}) {
+    _liveOverrides
+      ..clear()
+      ..addAll(overrides);
+    _snapGuides = guides;
+    _snapGuidesPageNumber = guides.isEmpty ? null : pageNumber;
+    notifyListeners();
+  }
+
+  void clearSnapGuides() {
+    if (_snapGuides.isEmpty && _snapGuidesPageNumber == null) return;
+    _snapGuides = const [];
+    _snapGuidesPageNumber = null;
+    notifyListeners();
+  }
+
+  void previewSelectionStyle({int? strokeRgb, int? fillRgb, bool clearFill = false, int? textRgb}) {
+    final p = _selectionPageNumber;
+    if (p == null || _selectedObjectIds.isEmpty) return;
+    for (final id in _selectedObjectIds) {
+      final base = _baseAnnotation(p, id);
+      if (base == null) continue;
+      _liveOverrides[id] = _applyStyleToAnnotation(
+        base,
+        strokeRgb: strokeRgb,
+        fillRgb: fillRgb,
+        clearFill: clearFill,
+        textRgb: textRgb,
+      );
+    }
+    notifyListeners();
+  }
+
+  void cancelLivePreview() {
+    if (_liveOverrides.isEmpty && _snapGuides.isEmpty) return;
+    _liveOverrides.clear();
+    _snapGuides = const [];
+    _snapGuidesPageNumber = null;
+    notifyListeners();
+  }
+
+  Future<void> commitLivePreview() async {
+    final p = _selectionPageNumber;
+    if (p == null || _liveOverrides.isEmpty) {
+      cancelLivePreview();
+      return;
+    }
+    final pending = Map<int, PdfAnnotation>.of(_liveOverrides);
+    _liveOverrides.clear();
+    _snapGuides = const [];
+    _snapGuidesPageNumber = null;
+    await _commitUpdatesBatch(p, pending);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Style mutations (immediate commit + updates defaults)
+  // ---------------------------------------------------------------------------
+
+  Future<void> applyStrokeColor(int rgb) async {
+    _strokeRgb = rgb & 0x00FFFFFF;
+    recordCustomColor(_strokeRgb);
+    await _applyStyleToSelection(strokeRgb: _strokeRgb);
+  }
+
+  Future<void> applyFillColor(int? rgb) async {
+    _fillRgb = rgb == null ? null : (rgb & 0x00FFFFFF);
+    if (_fillRgb != null) recordCustomColor(_fillRgb!);
+    await _applyStyleToSelection(fillRgb: _fillRgb, clearFill: rgb == null);
+  }
+
+  Future<void> applyTextColor(int rgb) async {
+    _textRgb = rgb & 0x00FFFFFF;
+    recordCustomColor(_textRgb);
+    await _applyStyleToSelection(textRgb: _textRgb);
+  }
+
+  Future<void> applyOpacity(double opacity) async {
+    _opacity = opacity.clamp(0.1, 1.0);
+    await _applyStyleToSelection(opacity: _opacity);
+  }
+
+  Future<void> applyBorderWidth(double width) async {
+    _borderWidth = width.clamp(0.0, 24.0);
+    await _applyStyleToSelection(borderWidth: _borderWidth);
+  }
+
+  Future<void> applyFontSize(double size) async {
+    _fontSize = size.clamp(6.0, 96.0);
+    await _applyStyleToSelection(fontSize: _fontSize);
+  }
+
+  Future<void> applyTextAlignment(PdfTextAlignment align, PdfTextVerticalAlignment verticalAlign) async {
+    _textAlign = align;
+    _textVerticalAlign = verticalAlign;
+    await _applyStyleToSelection(textAlign: align, textVerticalAlign: verticalAlign);
+  }
+
+  Future<void> _applyStyleToSelection({
+    int? strokeRgb,
+    int? fillRgb,
+    bool clearFill = false,
+    int? textRgb,
+    double? opacity,
+    double? borderWidth,
+    double? fontSize,
+    PdfTextAlignment? textAlign,
+    PdfTextVerticalAlignment? textVerticalAlign,
+  }) async {
+    _liveOverrides.clear();
+    final p = _selectionPageNumber;
+    if (p == null || _selectedObjectIds.isEmpty) {
+      notifyListeners();
+      return;
+    }
+    final updates = <int, PdfAnnotation>{};
+    for (final id in _selectedObjectIds) {
+      final base = _baseAnnotation(p, id);
+      if (base == null) continue;
+      updates[id] = _applyStyleToAnnotation(
+        base,
+        strokeRgb: strokeRgb,
+        fillRgb: fillRgb,
+        clearFill: clearFill,
+        textRgb: textRgb,
+        opacity: opacity,
+        borderWidth: borderWidth,
+        fontSize: fontSize,
+        textAlign: textAlign,
+        textVerticalAlign: textVerticalAlign,
+      );
+    }
+    await _commitUpdatesBatch(p, updates);
+  }
+
+  PdfAnnotation _applyStyleToAnnotation(
+    PdfAnnotation base, {
+    int? strokeRgb,
+    int? fillRgb,
+    bool clearFill = false,
+    int? textRgb,
+    double? opacity,
+    double? borderWidth,
+    double? fontSize,
+    PdfTextAlignment? textAlign,
+    PdfTextVerticalAlignment? textVerticalAlign,
+  }) {
+    int? recolor(int? current, int? newRgb, double? newOpacity) {
+      if (newRgb == null && newOpacity == null) return current;
+      final rgb = newRgb ?? (current != null ? (current & 0x00FFFFFF) : null);
+      if (rgb == null) return null;
+      final alpha = newOpacity != null
+          ? ((newOpacity.clamp(0.0, 1.0) * 255).round() & 0xFF)
+          : (current != null ? ((current >>> 24) & 0xFF) : 255);
+      return (alpha << 24) | (rgb & 0x00FFFFFF);
+    }
+
+    switch (base) {
+      case PdfShapeAnnotation():
+        return PdfShapeAnnotation(
+          index: base.index,
+          shapeType: base.shapeType,
+          rect: base.rect,
+          borderWidth: borderWidth ?? base.borderWidth,
+          color: recolor(base.color, strokeRgb, opacity),
+          interiorColor: clearFill ? null : recolor(base.interiorColor, fillRgb, opacity),
+          flags: base.flags,
+          title: base.title,
+          content: base.content,
+          subject: base.subject,
+          modificationDate: base.modificationDate,
+          creationDate: base.creationDate,
+        );
+      case PdfFreeTextAnnotation():
+        return base.copyWith(
+          color: recolor(base.color, strokeRgb, opacity),
+          interiorColor: clearFill ? null : recolor(base.interiorColor, fillRgb, opacity),
+          textColor: recolor(base.textColor ?? 0xFF000000, textRgb, opacity),
+          borderWidth: borderWidth ?? base.borderWidth,
+          fontSize: fontSize ?? base.fontSize,
+          textAlign: textAlign ?? base.textAlign,
+          textVerticalAlign: textVerticalAlign ?? base.textVerticalAlign,
+          appearanceRuns: null,
+        );
+      case PdfInkAnnotation():
+        return PdfInkAnnotation(
+          index: base.index,
+          strokes: base.strokes,
+          rect: base.rect,
+          borderWidth: borderWidth ?? base.borderWidth,
+          color: recolor(base.color, strokeRgb, opacity),
+          flags: base.flags,
+          title: base.title,
+          content: base.content,
+          subject: base.subject,
+          modificationDate: base.modificationDate,
+          creationDate: base.creationDate,
+        );
+      case PdfTextMarkupAnnotation():
+        return PdfTextMarkupAnnotation(
+          index: base.index,
+          markupType: base.markupType,
+          rects: base.rects,
+          rect: base.rect,
+          color: recolor(base.color, strokeRgb, opacity),
+          flags: base.flags,
+          title: base.title,
+          content: base.content,
+          subject: base.subject,
+          modificationDate: base.modificationDate,
+          creationDate: base.creationDate,
+        );
+      case PdfTextAnnotation():
+        return PdfTextAnnotation(
+          index: base.index,
+          rect: base.rect,
+          iconName: base.iconName,
+          color: recolor(base.color, strokeRgb, opacity),
+          flags: base.flags,
+          title: base.title,
+          content: base.content,
+          subject: base.subject,
+          modificationDate: base.modificationDate,
+          creationDate: base.creationDate,
+        );
+      case PdfUnknownAnnotation():
+        return base;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Inline FreeText / Rectangle editing (Square <-> FreeText conversion)
+  // ---------------------------------------------------------------------------
+
+  void beginInlineEdit(int pageNumber, int objectId) {
+    final item = findByObjectId(pageNumber, objectId);
+    if (item == null) return;
+    final a = item.annotation;
+    final isEditableTextHost =
+        a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square);
+    if (!isEditableTextHost) return;
+    cancelLivePreview();
+    _selectionPageNumber = pageNumber;
+    _selectedObjectIds
+      ..clear()
+      ..add(objectId);
+    _inlineEditing = (pageNumber: pageNumber, objectId: objectId);
+    notifyListeners();
+  }
+
+  void cancelInlineEdit() {
+    if (_inlineEditing == null) return;
+    _inlineEditing = null;
+    notifyListeners();
+  }
+
+  Future<void> commitInlineEdit(String text) async {
+    final target = _inlineEditing;
+    if (target == null) return;
+    _inlineEditing = null;
+    final base = _baseAnnotation(target.pageNumber, target.objectId);
+    if (base == null) {
+      notifyListeners();
+      return;
+    }
+
+    final trimmed = text.trim();
+    if (base is PdfShapeAnnotation && base.shapeType == PdfShapeAnnotationType.square) {
+      if (trimmed.isEmpty) {
+        notifyListeners();
+        return;
+      }
+      // Convert Rectangle -> FreeText in a single undoable batch.
+      final ft = await _prepareFreeText(
+        PdfFreeTextAnnotation(
+          rect: base.rect,
+          content: text,
+          color: base.color,
+          interiorColor: base.interiorColor,
+          borderWidth: base.borderWidth,
+          textColor: effectiveTextColor,
+          fontSize: _fontSize,
+          textAlign: _textAlign,
+          textVerticalAlign: _textVerticalAlign,
+          title: base.title,
+        ),
+      );
+      final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, ft);
+      if (newId != null) {
+        selectSingle(target.pageNumber, newId);
+      }
+      return;
+    }
+
+    if (base is PdfFreeTextAnnotation) {
+      if (trimmed.isEmpty) {
+        // Convert empty FreeText back to Square if it has border/fill, otherwise remove.
+        if (base.interiorColor != null || (base.color != null && base.borderWidth > 0)) {
+          final sq = PdfShapeAnnotation(
+            shapeType: PdfShapeAnnotationType.square,
+            rect: base.rect,
+            color: base.color,
+            interiorColor: base.interiorColor,
+            borderWidth: base.borderWidth > 0 ? base.borderWidth : _borderWidth,
+            title: base.title,
+          );
+          final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, sq);
+          if (newId != null) selectSingle(target.pageNumber, newId);
+        } else {
+          await deleteObjects(target.pageNumber, {target.objectId});
+        }
+        return;
+      }
+      if (base.content == text) {
+        notifyListeners();
+        return;
+      }
+      final updated = await _prepareFreeText(base.copyWith(content: text, appearanceRuns: null));
+      await _commitUpdatesBatch(target.pageNumber, {target.objectId: updated});
+    }
+  }
+
+  Future<PdfFreeTextAnnotation> _prepareFreeText(PdfFreeTextAnnotation annotation) async {
+    return prepareFreeTextAppearance(
+      annotation,
+      options: PdfFreeTextAppearanceOptions(resolveFont: _freeTextFontResolver),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // CRUD + Batch Undo / Redo
+  // ---------------------------------------------------------------------------
+
+  Future<int?> addAnnotation(int pageNumber, PdfAnnotation annotation) async {
+    final doc = _document;
+    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return null;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.supportsAnnotationEditing) return null;
+    await ensurePageLoaded(pageNumber);
+
+    final prepared = annotation is PdfFreeTextAnnotation ? await _prepareFreeText(annotation) : annotation;
+    final stored = await page.addAnnotation(prepared);
+    final objectId = _nextObjectId++;
+    final list = _annotationsByPage.putIfAbsent(pageNumber, () => []);
+    final ids = _objectIdsByPage.putIfAbsent(pageNumber, () => []);
+    list.add(stored);
+    ids.add(objectId);
+
+    _recordBatch([_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: stored)]);
+    onDocumentMutated?.call();
+    notifyListeners();
+    return objectId;
+  }
+
+  Future<void> updateSingleObject(int pageNumber, int objectId, PdfAnnotation updated) async {
+    await _commitUpdatesBatch(pageNumber, {objectId: updated});
+  }
+
+  Future<void> _commitUpdatesBatch(int pageNumber, Map<int, PdfAnnotation> updates) async {
+    final doc = _document;
+    if (doc == null || updates.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.supportsAnnotationEditing) return;
+
+    final ops = <_HistoryOp>[];
+    for (final entry in updates.entries) {
+      final objectId = entry.key;
+      final before = _baseAnnotation(pageNumber, objectId);
+      if (before == null) continue;
+      final pdfIndex = before.index;
+      if (pdfIndex == null) continue;
+
+      final prepared = entry.value is PdfFreeTextAnnotation
+          ? await _prepareFreeText(entry.value as PdfFreeTextAnnotation)
+          : entry.value;
+      final stored = await page.updateAnnotation(pdfIndex, prepared);
+
+      // Update cache (handles rare PDFium index shift when recreating /IC or /BS).
+      final list = _annotationsByPage[pageNumber];
+      final ids = _objectIdsByPage[pageNumber];
+      if (list != null && ids != null) {
+        final pos = ids.indexOf(objectId);
+        if (pos >= 0 && pos < list.length) {
+          if (stored.index != pdfIndex) {
+            // Reload page annotations while keeping objectId mapping intact.
+            final oldId = ids.removeAt(pos);
+            list.removeAt(pos);
+            list.add(stored);
+            ids.add(oldId);
+            await _syncIndicesFromPage(pageNumber);
+          } else {
+            list[pos] = stored;
+          }
+        }
+      }
+      ops.add(
+        _HistoryOp(
+          type: _HistoryOpType.update,
+          pageNumber: pageNumber,
+          objectId: objectId,
+          before: before,
+          after: stored,
+        ),
+      );
+    }
+
+    if (ops.isNotEmpty) {
+      _recordBatch(ops);
+      onDocumentMutated?.call();
+      notifyListeners();
+    }
+  }
+
+  Future<int?> _replaceAnnotationType(
+    int pageNumber,
+    int oldObjectId,
+    PdfAnnotation oldAnnot,
+    PdfAnnotation newAnnot,
+  ) async {
+    final doc = _document;
+    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return null;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.supportsAnnotationEditing) return null;
+    final oldIdx = oldAnnot.index;
+    if (oldIdx == null) return null;
+
+    final removed = await page.removeAnnotation(oldIdx);
+    if (!removed) return null;
+    final list = _annotationsByPage[pageNumber];
+    final ids = _objectIdsByPage[pageNumber];
+    if (list != null && ids != null) {
+      final pos = ids.indexOf(oldObjectId);
+      if (pos >= 0) {
+        list.removeAt(pos);
+        ids.removeAt(pos);
+      }
+    }
+    await _syncIndicesFromPage(pageNumber);
+
+    final stored = await page.addAnnotation(newAnnot);
+    final newObjectId = _nextObjectId++;
+    _annotationsByPage.putIfAbsent(pageNumber, () => []).add(stored);
+    _objectIdsByPage.putIfAbsent(pageNumber, () => []).add(newObjectId);
+
+    _recordBatch([
+      _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: oldObjectId, before: oldAnnot),
+      _HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: newObjectId, after: stored),
+    ]);
+    onDocumentMutated?.call();
+    notifyListeners();
+    return newObjectId;
+  }
+
+  Future<void> deleteSelected() async {
+    final p = _selectionPageNumber;
+    if (p == null || _selectedObjectIds.isEmpty) return;
+    await deleteObjects(p, Set<int>.of(_selectedObjectIds));
+  }
+
+  Future<void> deleteObjects(int pageNumber, Set<int> objectIds) async {
+    final doc = _document;
+    if (doc == null || objectIds.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.supportsAnnotationEditing) return;
+
+    // Sort descending by PDF index so removals don't shift earlier targets.
+    final targets = <({int objectId, PdfAnnotation annot})>[];
+    for (final id in objectIds) {
+      final a = _baseAnnotation(pageNumber, id);
+      if (a != null && a.index != null) targets.add((objectId: id, annot: a));
+    }
+    targets.sort((a, b) => b.annot.index!.compareTo(a.annot.index!));
+
+    final ops = <_HistoryOp>[];
+    for (final t in targets) {
+      final removed = await page.removeAnnotation(t.annot.index!);
+      if (!removed) continue;
+      final list = _annotationsByPage[pageNumber];
+      final ids = _objectIdsByPage[pageNumber];
+      if (list != null && ids != null) {
+        final pos = ids.indexOf(t.objectId);
+        if (pos >= 0) {
+          list.removeAt(pos);
+          ids.removeAt(pos);
+        }
+      }
+      _selectedObjectIds.remove(t.objectId);
+      if (_inlineEditing?.objectId == t.objectId) _inlineEditing = null;
+      if (_activeNotePopup?.objectId == t.objectId) _activeNotePopup = null;
+      ops.add(_HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: t.objectId, before: t.annot));
+    }
+
+    if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+    if (ops.isNotEmpty) {
+      await _syncIndicesFromPage(pageNumber);
+      _recordBatch(ops);
+      onDocumentMutated?.call();
+      notifyListeners();
+    }
+  }
+
+  Future<void> nudgeSelected(double dx, double dy) async {
+    final p = _selectionPageNumber;
+    final doc = _document;
+    if (p == null || doc == null || _selectedObjectIds.isEmpty) return;
+    final page = doc.pages[p - 1];
+    final updates = <int, PdfAnnotation>{};
+    for (final id in _selectedObjectIds) {
+      final base = _baseAnnotation(p, id);
+      if (base == null) continue;
+      updates[id] = translateAnnotation(base, dx, dy, pageWidth: page.width, pageHeight: page.height);
+    }
+    await _commitUpdatesBatch(p, updates);
+  }
+
+  Future<void> undo() async {
+    if (!canUndo) return;
+    cancelLivePreview();
+    _inlineEditing = null;
+    final batch = _undoStack.removeLast();
+    _isReplayingHistory = true;
+    notifyListeners();
+    try {
+      for (final op in batch.ops.reversed) {
+        await _replayOpInverse(op);
+      }
+      _redoStack.add(batch);
+      onDocumentMutated?.call();
+    } finally {
+      _isReplayingHistory = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> redo() async {
+    if (!canRedo) return;
+    cancelLivePreview();
+    _inlineEditing = null;
+    final batch = _redoStack.removeLast();
+    _isReplayingHistory = true;
+    notifyListeners();
+    try {
+      for (final op in batch.ops) {
+        await _replayOpForward(op);
+      }
+      _undoStack.add(batch);
+      onDocumentMutated?.call();
+    } finally {
+      _isReplayingHistory = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _replayOpInverse(_HistoryOp op) async {
+    final doc = _document;
+    if (doc == null || op.pageNumber < 1 || op.pageNumber > doc.pages.length) return;
+    final page = doc.pages[op.pageNumber - 1];
+    switch (op.type) {
+      case _HistoryOpType.add:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null) {
+          await page.removeAnnotation(current!.index!);
+          _removeFromCache(op.pageNumber, op.objectId);
+          await _syncIndicesFromPage(op.pageNumber);
+        }
+      case _HistoryOpType.update:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null && op.before != null) {
+          final stored = await page.updateAnnotation(current!.index!, op.before!);
+          _replaceInCache(op.pageNumber, op.objectId, stored);
+          await _syncIndicesFromPage(op.pageNumber);
+        }
+      case _HistoryOpType.remove:
+        if (op.before != null) {
+          final stored = await page.addAnnotation(op.before!);
+          _annotationsByPage.putIfAbsent(op.pageNumber, () => []).add(stored);
+          _objectIdsByPage.putIfAbsent(op.pageNumber, () => []).add(op.objectId);
+        }
+    }
+  }
+
+  Future<void> _replayOpForward(_HistoryOp op) async {
+    final doc = _document;
+    if (doc == null || op.pageNumber < 1 || op.pageNumber > doc.pages.length) return;
+    final page = doc.pages[op.pageNumber - 1];
+    switch (op.type) {
+      case _HistoryOpType.add:
+        if (op.after != null) {
+          final stored = await page.addAnnotation(op.after!);
+          _annotationsByPage.putIfAbsent(op.pageNumber, () => []).add(stored);
+          _objectIdsByPage.putIfAbsent(op.pageNumber, () => []).add(op.objectId);
+        }
+      case _HistoryOpType.update:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null && op.after != null) {
+          final stored = await page.updateAnnotation(current!.index!, op.after!);
+          _replaceInCache(op.pageNumber, op.objectId, stored);
+          await _syncIndicesFromPage(op.pageNumber);
+        }
+      case _HistoryOpType.remove:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null) {
+          await page.removeAnnotation(current!.index!);
+          _removeFromCache(op.pageNumber, op.objectId);
+          await _syncIndicesFromPage(op.pageNumber);
+        }
+    }
+  }
+
+  Future<void> _syncIndicesFromPage(int pageNumber) async {
+    final doc = _document;
+    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final fresh = await doc.pages[pageNumber - 1].loadAnnotations();
+    final ids = _objectIdsByPage[pageNumber];
+    if (ids != null && ids.length == fresh.length) {
+      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(fresh);
+    } else {
+      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(fresh);
+      _objectIdsByPage[pageNumber] = [for (var i = 0; i < fresh.length; i++) _nextObjectId++];
+      _selectedObjectIds.clear();
+      _selectionPageNumber = null;
+    }
+  }
+
+  void _removeFromCache(int pageNumber, int objectId) {
+    final list = _annotationsByPage[pageNumber];
+    final ids = _objectIdsByPage[pageNumber];
+    if (list == null || ids == null) return;
+    final pos = ids.indexOf(objectId);
+    if (pos >= 0) {
+      list.removeAt(pos);
+      ids.removeAt(pos);
+    }
+    _selectedObjectIds.remove(objectId);
+    if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+  }
+
+  void _replaceInCache(int pageNumber, int objectId, PdfAnnotation stored) {
+    final list = _annotationsByPage[pageNumber];
+    final ids = _objectIdsByPage[pageNumber];
+    if (list == null || ids == null) return;
+    final pos = ids.indexOf(objectId);
+    if (pos >= 0 && pos < list.length) {
+      list[pos] = stored;
+    }
+  }
+
+  PdfAnnotation? _baseAnnotation(int pageNumber, int objectId) {
+    final ids = _objectIdsByPage[pageNumber];
+    final list = _annotationsByPage[pageNumber];
+    if (ids == null || list == null) return null;
+    final pos = ids.indexOf(objectId);
+    if (pos < 0 || pos >= list.length) return null;
+    return list[pos];
+  }
+
+  void _recordBatch(List<_HistoryOp> ops) {
+    if (_isReplayingHistory || ops.isEmpty) return;
+    _undoStack.add(_HistoryBatch(ops));
+    if (_undoStack.length > 100) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shape-aware hit-testing, marquee intersection, geometry transforms & snap
+  // ---------------------------------------------------------------------------
+
+  /// Returns the top-most selectable annotation hit at PDF point [pt].
+  int? hitTest(int pageNumber, PdfPoint pt, {double tolerance = 6.0}) {
+    final items = annotationsForPage(pageNumber);
+    for (var i = items.length - 1; i >= 0; i--) {
+      final item = items[i];
+      if (item.annotation is PdfUnknownAnnotation) continue;
+      final isSelected = _selectionPageNumber == pageNumber && _selectedObjectIds.contains(item.objectId);
+      if (_hitTestAnnotation(item.annotation, pt, tolerance: tolerance, isSelected: isSelected)) {
+        return item.objectId;
+      }
+    }
+    return null;
+  }
+
+  /// Returns all selectable annotation object IDs intersecting [marquee] (PDF rect).
+  Set<int> hitTestMarquee(int pageNumber, PdfRect marquee, {double tolerance = 4.0}) {
+    final m = _normalizeRect(marquee);
+    final hits = <int>{};
+    for (final item in annotationsForPage(pageNumber)) {
+      if (item.annotation is PdfUnknownAnnotation) continue;
+      if (_intersectsMarquee(item.annotation, m, tolerance: tolerance)) {
+        hits.add(item.objectId);
+      }
+    }
+    return hits;
+  }
+
+  /// Computes snapping delta + guide lines against other annotations on [pageNumber].
+  ({double dx, double dy, List<SnapGuide> guides}) computeSnap(
+    int pageNumber,
+    PdfRect movingRect, {
+    required Set<int> excludeObjectIds,
+    double threshold = 5.0,
+  }) {
+    final m = _normalizeRect(movingRect);
+    final mXs = [m.left, (m.left + m.right) / 2, m.right];
+    final mYs = [m.bottom, (m.bottom + m.top) / 2, m.top];
+
+    double? bestDx;
+    double? bestXGuide;
+    var bestXDist = threshold;
+    double? bestDy;
+    double? bestYGuide;
+    var bestYDist = threshold;
+
+    for (final item in annotationsForPage(pageNumber)) {
+      if (excludeObjectIds.contains(item.objectId)) continue;
+      final r = item.annotation.rect;
+      if (r == null) continue;
+      final nr = _normalizeRect(r);
+      final targetXs = [nr.left, (nr.left + nr.right) / 2, nr.right];
+      final targetYs = [nr.bottom, (nr.bottom + nr.top) / 2, nr.top];
+
+      for (final mx in mXs) {
+        for (final tx in targetXs) {
+          final dist = (tx - mx).abs();
+          if (dist < bestXDist) {
+            bestXDist = dist;
+            bestDx = tx - mx;
+            bestXGuide = tx;
+          }
+        }
+      }
+      for (final my in mYs) {
+        for (final ty in targetYs) {
+          final dist = (ty - my).abs();
+          if (dist < bestYDist) {
+            bestYDist = dist;
+            bestDy = ty - my;
+            bestYGuide = ty;
+          }
+        }
+      }
+    }
+
+    final guides = <SnapGuide>[
+      if (bestXGuide != null) SnapGuide.vertical(bestXGuide),
+      if (bestYGuide != null) SnapGuide.horizontal(bestYGuide),
+    ];
+    return (dx: bestDx ?? 0.0, dy: bestDy ?? 0.0, guides: guides);
+  }
+
+  /// Translates [annotation] by ([dx], [dy]) in PDF coordinates, clamped to page bounds.
+  static PdfAnnotation translateAnnotation(
+    PdfAnnotation annotation,
+    double dx,
+    double dy, {
+    required double pageWidth,
+    required double pageHeight,
+  }) {
+    final r = annotation.rect;
+    if (r == null) return annotation;
+    final nr = _normalizeRect(r);
+    final clampedDx = dx.clamp(-nr.left, pageWidth - nr.right);
+    final clampedDy = dy.clamp(-nr.bottom, pageHeight - nr.top);
+    final newRect = PdfRect(nr.left + clampedDx, nr.top + clampedDy, nr.right + clampedDx, nr.bottom + clampedDy);
+    switch (annotation) {
+      case PdfShapeAnnotation():
+        return PdfShapeAnnotation(
+          index: annotation.index,
+          shapeType: annotation.shapeType,
+          rect: newRect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          interiorColor: annotation.interiorColor,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfFreeTextAnnotation():
+        return annotation.copyWith(rect: newRect);
+      case PdfTextAnnotation():
+        return PdfTextAnnotation(
+          index: annotation.index,
+          rect: newRect,
+          iconName: annotation.iconName,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfInkAnnotation():
+        return PdfInkAnnotation(
+          index: annotation.index,
+          strokes: [
+            for (final stroke in annotation.strokes)
+              [for (final pt in stroke) PdfPoint(pt.x + clampedDx, pt.y + clampedDy)],
+          ],
+          rect: newRect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfTextMarkupAnnotation():
+        return PdfTextMarkupAnnotation(
+          index: annotation.index,
+          markupType: annotation.markupType,
+          rects: [
+            for (final qr in annotation.rects)
+              PdfRect(qr.left + clampedDx, qr.top + clampedDy, qr.right + clampedDx, qr.bottom + clampedDy),
+          ],
+          rect: newRect,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfUnknownAnnotation():
+        return annotation;
+    }
+  }
+
+  /// Resizes [annotation] to [newRect] (scaling Ink strokes or TextMarkup quads proportionally).
+  static PdfAnnotation resizeAnnotation(PdfAnnotation annotation, PdfRect newRect) {
+    final nr = _normalizeRect(newRect);
+    final oldR = annotation.rect != null ? _normalizeRect(annotation.rect!) : nr;
+    final oldW = math.max(1e-3, oldR.right - oldR.left);
+    final oldH = math.max(1e-3, oldR.top - oldR.bottom);
+    final newW = math.max(6.0, nr.right - nr.left);
+    final newH = math.max(6.0, nr.top - nr.bottom);
+    final clampedRect = PdfRect(nr.left, nr.bottom + newH, nr.left + newW, nr.bottom);
+
+    switch (annotation) {
+      case PdfShapeAnnotation():
+        return PdfShapeAnnotation(
+          index: annotation.index,
+          shapeType: annotation.shapeType,
+          rect: clampedRect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          interiorColor: annotation.interiorColor,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfFreeTextAnnotation():
+        return annotation.copyWith(rect: clampedRect, appearanceRuns: null);
+      case PdfTextAnnotation():
+        return PdfTextAnnotation(
+          index: annotation.index,
+          rect: clampedRect,
+          iconName: annotation.iconName,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfInkAnnotation():
+        final sx = newW / oldW;
+        final sy = newH / oldH;
+        return PdfInkAnnotation(
+          index: annotation.index,
+          strokes: [
+            for (final stroke in annotation.strokes)
+              [
+                for (final pt in stroke)
+                  PdfPoint(clampedRect.left + (pt.x - oldR.left) * sx, clampedRect.bottom + (pt.y - oldR.bottom) * sy),
+              ],
+          ],
+          rect: clampedRect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfTextMarkupAnnotation():
+        final sx = newW / oldW;
+        final sy = newH / oldH;
+        return PdfTextMarkupAnnotation(
+          index: annotation.index,
+          markupType: annotation.markupType,
+          rects: [
+            for (final qr in annotation.rects)
+              PdfRect(
+                clampedRect.left + (qr.left - oldR.left) * sx,
+                clampedRect.bottom + (qr.top - oldR.bottom) * sy,
+                clampedRect.left + (qr.right - oldR.left) * sx,
+                clampedRect.bottom + (qr.bottom - oldR.bottom) * sy,
+              ),
+          ],
+          rect: clampedRect,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfUnknownAnnotation():
+        return annotation;
+    }
+  }
+
+  static bool _hitTestAnnotation(PdfAnnotation a, PdfPoint pt, {required double tolerance, required bool isSelected}) {
+    final r = a.rect;
+    if (r == null) return false;
+    final nr = _normalizeRect(r);
+    final inExpanded =
+        pt.x >= nr.left - tolerance &&
+        pt.x <= nr.right + tolerance &&
+        pt.y >= nr.bottom - tolerance &&
+        pt.y <= nr.top + tolerance;
+    if (!inExpanded) return false;
+    if (isSelected) return true;
+
+    switch (a) {
+      case PdfShapeAnnotation():
+        if (a.interiorColor != null) return true;
+        final tol = math.max(tolerance, a.borderWidth / 2 + 3);
+        if (a.shapeType == PdfShapeAnnotationType.square) {
+          final nearLeft = (pt.x - nr.left).abs() <= tol;
+          final nearRight = (pt.x - nr.right).abs() <= tol;
+          final nearBottom = (pt.y - nr.bottom).abs() <= tol;
+          final nearTop = (pt.y - nr.top).abs() <= tol;
+          return nearLeft || nearRight || nearBottom || nearTop;
+        } else {
+          final cx = (nr.left + nr.right) / 2;
+          final cy = (nr.bottom + nr.top) / 2;
+          final rx = math.max(1.0, (nr.right - nr.left) / 2);
+          final ry = math.max(1.0, (nr.top - nr.bottom) / 2);
+          final dx = (pt.x - cx) / rx;
+          final dy = (pt.y - cy) / ry;
+          final d = math.sqrt(dx * dx + dy * dy);
+          final normTol = tol / math.min(rx, ry);
+          return (d - 1.0).abs() <= normTol;
+        }
+      case PdfInkAnnotation():
+        final tol = math.max(tolerance, a.borderWidth / 2 + 4);
+        for (final stroke in a.strokes) {
+          if (stroke.length == 1) {
+            if (_dist(pt, stroke.first) <= tol) return true;
+          }
+          for (var i = 0; i + 1 < stroke.length; i++) {
+            if (_distToSegment(pt, stroke[i], stroke[i + 1]) <= tol) return true;
+          }
+        }
+        return false;
+      case PdfTextMarkupAnnotation():
+        for (final qr in a.rects) {
+          final nq = _normalizeRect(qr);
+          if (pt.x >= nq.left - tolerance &&
+              pt.x <= nq.right + tolerance &&
+              pt.y >= nq.bottom - tolerance &&
+              pt.y <= nq.top + tolerance) {
+            return true;
+          }
+        }
+        return false;
+      case PdfFreeTextAnnotation():
+      case PdfTextAnnotation():
+        return true;
+      case PdfUnknownAnnotation():
+        return false;
+    }
+  }
+
+  static bool _intersectsMarquee(PdfAnnotation a, PdfRect m, {required double tolerance}) {
+    final r = a.rect;
+    if (r == null) return false;
+    final nr = _normalizeRect(r);
+    if (!_rectsOverlap(m, nr, pad: tolerance)) return false;
+
+    switch (a) {
+      case PdfShapeAnnotation():
+        if (a.interiorColor != null) return true;
+        final tol = math.max(tolerance, a.borderWidth / 2 + 2);
+        // Hollow rectangle/ellipse: check if marquee intersects any edge (not completely inside hollow center).
+        final inner = PdfRect(nr.left + tol, nr.top - tol, nr.right - tol, nr.bottom + tol);
+        final strictlyInside =
+            inner.left < inner.right &&
+            inner.bottom < inner.top &&
+            m.left > inner.left &&
+            m.right < inner.right &&
+            m.bottom > inner.bottom &&
+            m.top < inner.top;
+        return !strictlyInside;
+      case PdfInkAnnotation():
+        final expanded = PdfRect(m.left - tolerance, m.top + tolerance, m.right + tolerance, m.bottom - tolerance);
+        for (final stroke in a.strokes) {
+          for (final pt in stroke) {
+            if (pt.x >= expanded.left && pt.x <= expanded.right && pt.y >= expanded.bottom && pt.y <= expanded.top) {
+              return true;
+            }
+          }
+        }
+        return false;
+      default:
+        return true;
+    }
+  }
+
+  static PdfRect _normalizeRect(PdfRect r) => PdfRect(
+    math.min(r.left, r.right),
+    math.max(r.bottom, r.top),
+    math.max(r.left, r.right),
+    math.min(r.bottom, r.top),
+  );
+
+  static bool _rectsOverlap(PdfRect a, PdfRect b, {double pad = 0}) =>
+      a.left <= b.right + pad && a.right >= b.left - pad && a.bottom <= b.top + pad && a.top >= b.bottom - pad;
+
+  static double _dist(PdfPoint a, PdfPoint b) => math.sqrt(math.pow(a.x - b.x, 2) + math.pow(a.y - b.y, 2));
+
+  static double _distToSegment(PdfPoint p, PdfPoint a, PdfPoint b) {
+    final dx = b.x - a.x;
+    final dy = b.y - a.y;
+    final lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) return _dist(p, a);
+    final t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).clamp(0.0, 1.0);
+    return _dist(p, PdfPoint(a.x + t * dx, a.y + t * dy));
+  }
+}

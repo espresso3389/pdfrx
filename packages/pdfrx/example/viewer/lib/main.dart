@@ -9,6 +9,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'annotation_canvas_overlay.dart';
+import 'annotation_editor_controller.dart';
+import 'annotation_toolbar.dart';
+import 'annotations_view.dart';
 import 'document_info_view.dart';
 import 'google_fonts_resolver.dart';
 import 'markers_view.dart';
@@ -111,6 +115,11 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   var _darkPreserveVectorArtwork = false;
   var _darkTonePreset = DarkModeTonePreset.inverted;
 
+  late final AnnotationEditorController _annotationController = AnnotationEditorController(
+    onDocumentMutated: _markDocumentEdited,
+    fontManager: _fontManager,
+  );
+
   void _update() {
     if (mounted) {
       setState(() {});
@@ -183,7 +192,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
     controller.addListener(_onControllerChanged);
+    _annotationController.addListener(_update);
     _pageInputFocusNode.addListener(_onPageInputFocusChanged);
     // Open sidebar by default on wider screens.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -196,7 +207,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     controller.removeListener(_onControllerChanged);
+    _annotationController.removeListener(_update);
+    _annotationController.dispose();
     _pageInputFocusNode.removeListener(_onPageInputFocusChanged);
     _pageInputFocusNode.dispose();
     _pageInputController.dispose();
@@ -208,6 +222,112 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     outline.dispose();
     documentRef.dispose();
     super.dispose();
+  }
+
+  bool get _isTextInputFocused {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null) return false;
+    final ctx = focus.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.altLeft || key == LogicalKeyboardKey.altRight) {
+      _annotationController.setAltPressed(event is KeyDownEvent || event is KeyRepeatEvent);
+      return false;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    if (_isTextInputFocused || _annotationController.inlineEditing != null) return false;
+    if (!_annotationController.supportsEditing) return false;
+
+    final mod = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    if (mod) {
+      if (key == LogicalKeyboardKey.keyZ) {
+        if (HardwareKeyboard.instance.isShiftPressed) {
+          if (_annotationController.canRedo) {
+            unawaited(_annotationController.redo());
+            return true;
+          }
+        } else if (_annotationController.canUndo) {
+          unawaited(_annotationController.undo());
+          return true;
+        }
+      } else if (key == LogicalKeyboardKey.keyY && _annotationController.canRedo) {
+        unawaited(_annotationController.redo());
+        return true;
+      } else if (key == LogicalKeyboardKey.keyA &&
+          _annotationController.toolbarOpen &&
+          _annotationController.hasSelection) {
+        final p = _annotationController.selectionPageNumber ?? _currentPageNumber;
+        _annotationController.selectAllOnPage(p);
+        return true;
+      }
+    }
+
+    if (!_annotationController.toolbarOpen) {
+      if (key == LogicalKeyboardKey.escape && _annotationController.activeNotePopup != null) {
+        _annotationController.closeNotePopup();
+        return true;
+      }
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.escape) {
+      if (_annotationController.hasLivePreview) {
+        _annotationController.cancelLivePreview();
+      } else if (_annotationController.hasSelection) {
+        _annotationController.clearSelection();
+      } else if (_annotationController.isDrawingTool) {
+        _annotationController.setTool(AnnotationTool.objectSelect);
+      } else {
+        _annotationController.setToolbarOpen(false);
+      }
+      return true;
+    }
+
+    if (!_annotationController.hasSelection) return false;
+    if (key == LogicalKeyboardKey.delete || key == LogicalKeyboardKey.backspace) {
+      unawaited(_annotationController.deleteSelected());
+      return true;
+    }
+    final step = HardwareKeyboard.instance.isShiftPressed ? 10.0 : 1.0;
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(_annotationController.nudgeSelected(-step, 0));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      unawaited(_annotationController.nudgeSelected(step, 0));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      unawaited(_annotationController.nudgeSelected(0, step));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      unawaited(_annotationController.nudgeSelected(0, -step));
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _applyTextMarkupFromSelection(PdfTextMarkupType type) async {
+    final ranges = _textSelections;
+    if (ranges == null || ranges.isEmpty) return;
+    final byPage = <int, List<PdfRect>>{};
+    for (final range in ranges) {
+      byPage.putIfAbsent(range.pageNumber, () => []).add(range.bounds);
+    }
+    final color = type == PdfTextMarkupType.highlight
+        ? ((0x66 << 24) | (_annotationController.strokeRgb & 0x00FFFFFF))
+        : _annotationController.effectiveStrokeColor;
+    for (final entry in byPage.entries) {
+      await _annotationController.addAnnotation(
+        entry.key,
+        PdfTextMarkupAnnotation(markupType: type, rects: entry.value, color: color),
+      );
+    }
   }
 
   void _disposeAuxiliaryDocuments() {
@@ -337,6 +457,20 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                         ),
                       _buildOpenMenu(isCompact: isCompact),
                       const SizedBox(width: 4),
+                      if (hasDoc && _annotationController.supportsEditing) ...[
+                        IconButton(
+                          tooltip: _annotationController.toolbarOpen ? 'Close annotation toolbar' : 'Annotate PDF',
+                          style: _annotationController.toolbarOpen
+                              ? IconButton.styleFrom(
+                                  backgroundColor: colorScheme.primaryContainer,
+                                  foregroundColor: colorScheme.onPrimaryContainer,
+                                )
+                              : null,
+                          onPressed: _annotationController.toggleToolbar,
+                          icon: const Icon(Icons.draw_outlined, size: 20),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       _buildEditSaveMenu(enabled: hasDoc && !_isBusy, isCompact: isCompact),
                       const SizedBox(width: 4),
                       _buildDarkModeMenu(enabled: hasDoc),
@@ -359,25 +493,37 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         builder: (context, isLeftPaneShown, _) {
           final sidebar = _buildSidebar(context);
           final viewerArea = Expanded(
-            child: Stack(
+            child: Column(
               children: [
-                _buildViewerCanvas(context),
-                _buildFloatingBottomHud(context, isCompact: isCompact),
-                if (isCompact && isLeftPaneShown) ...[
-                  Positioned.fill(
-                    child: GestureDetector(
-                      onTap: () => showLeftPane.value = false,
-                      child: ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
-                    ),
+                if (_annotationController.toolbarOpen && _annotationController.supportsEditing)
+                  AnnotationTopToolbar(
+                    controller: _annotationController,
+                    hasTextSelection: _textSelections != null && _textSelections!.isNotEmpty,
+                    onApplyTextMarkup: _applyTextMarkupFromSelection,
                   ),
-                  Positioned(
-                    top: 0,
-                    bottom: 0,
-                    left: 0,
-                    width: 310,
-                    child: Material(elevation: 12, color: colorScheme.surface, child: sidebar),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      _buildViewerCanvas(context),
+                      _buildFloatingBottomHud(context, isCompact: isCompact),
+                      if (isCompact && isLeftPaneShown) ...[
+                        Positioned.fill(
+                          child: GestureDetector(
+                            onTap: () => showLeftPane.value = false,
+                            child: ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
+                          ),
+                        ),
+                        Positioned(
+                          top: 0,
+                          bottom: 0,
+                          left: 0,
+                          width: 310,
+                          child: Material(elevation: 12, color: colorScheme.surface, child: sidebar),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
               ],
             ),
           );
@@ -418,7 +564,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   Widget _buildSidebar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return DefaultTabController(
-      length: 5,
+      length: 6,
       child: Column(
         children: [
           Container(
@@ -434,6 +580,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 Tab(icon: Icon(Icons.search, size: 18), text: 'Search', height: 50),
                 Tab(icon: Icon(Icons.menu_book_outlined, size: 18), text: 'TOC', height: 50),
                 Tab(icon: Icon(Icons.bookmark_border, size: 18), text: 'Marks', height: 50),
+                Tab(icon: Icon(Icons.draw_outlined, size: 18), text: 'Annots', height: 50),
                 Tab(icon: Icon(Icons.info_outline, size: 18), text: 'Info', height: 50),
               ],
             ),
@@ -483,6 +630,11 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                     _markers[marker.range.pageNumber]?.remove(marker);
                     setState(() {});
                   },
+                ),
+                AnnotationsView(
+                  controller: _annotationController,
+                  viewerController: controller,
+                  currentPageNumber: _currentPageNumber,
                 ),
                 ValueListenableBuilder(
                   valueListenable: documentRef,
@@ -553,6 +705,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           params: PdfViewerParams(
             backgroundColor: canvasBg,
             darkMode: _darkModeSettings,
+            annotationRenderingMode: _annotationController.interactiveRenderingActive
+                ? PdfAnnotationRenderingMode.none
+                : PdfAnnotationRenderingMode.annotationAndForms,
+            panEnabled: !_annotationController.capturesPrimaryDrag,
             layoutStrategy: _layoutStrategy,
             paging: _paged ? const PdfPaging() : null,
             scrollHorizontallyByMouseWheel: _isHorizontalLayout,
@@ -565,6 +721,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               offset: const Offset(0, 3),
             ),
             textSelectionParams: PdfTextSelectionParams(
+              enabled: _annotationController.allowsTextSelection,
               onTextSelectionChange: (textSelection) async {
                 final selections = await textSelection.getSelectedTextRanges();
                 if (mounted) {
@@ -572,6 +729,19 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 }
               },
             ),
+            pageOverlaysBuilder: (context, pageRect, page) => [
+              AnnotationPageOverlay(
+                page: page,
+                pageRect: pageRect,
+                controller: _annotationController,
+                onEditNoteDialog: (pageNumber, objectId) => showNoteEditDialog(
+                  context,
+                  controller: _annotationController,
+                  pageNumber: pageNumber,
+                  objectId: objectId,
+                ),
+              ),
+            ],
             errorBannerBuilder: (context, error, stackTrace, documentRef) => Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -588,15 +758,32 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               ),
             ),
             viewerOverlayBuilder: (context, size, handleLinkTap) => [
-              PdfOverlayInteractionRegion(
-                onDoubleTap: (details) {
-                  if (controller.isReady) {
-                    controller.zoomUp(loop: true);
-                    return true;
-                  }
-                  return false;
-                },
-                child: SizedBox(width: size.width, height: size.height),
+              if (!_annotationController.toolbarOpen)
+                PdfOverlayInteractionRegion(
+                  onDoubleTap: (details) {
+                    if (controller.isReady) {
+                      controller.zoomUp(loop: true);
+                      return true;
+                    }
+                    return false;
+                  },
+                  child: SizedBox(width: size.width, height: size.height),
+                ),
+              AnnotationFloatingPropertyBar(
+                controller: _annotationController,
+                viewerController: controller,
+                viewportSize: size,
+                onEditNoteDialog: (pageNumber, objectId) => showNoteEditDialog(
+                  context,
+                  controller: _annotationController,
+                  pageNumber: pageNumber,
+                  objectId: objectId,
+                ),
+              ),
+              AnnotationNotePopupCard(
+                controller: _annotationController,
+                viewerController: controller,
+                viewportSize: size,
               ),
               PdfViewerScrollThumb(
                 controller: controller,
@@ -666,6 +853,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               }
             },
             onDocumentChanged: (document) async {
+              _annotationController.attachDocument(document);
               if (document == null) {
                 textSearcher.value?.dispose();
                 textSearcher.value = null;
@@ -675,6 +863,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               }
             },
             onViewerReady: (document, controller) async {
+              _annotationController.attachDocument(document);
               outline.value = await document.loadOutline();
               textSearcher.value?.dispose();
               textSearcher.value = PdfTextSearcher(controller)..addListener(_update);
