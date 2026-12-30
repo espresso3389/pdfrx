@@ -1104,8 +1104,15 @@ class AnnotationEditorController extends ChangeNotifier {
 
   Future<PdfFreeTextAnnotation> _prepareFreeText(PdfFreeTextAnnotation annotation) async {
     final languages = [for (final locale in ui.PlatformDispatcher.instance.locales) locale.toLanguageTag()];
+    // Resolve a real embeddable Latin font (e.g. Arial / Arimo) for the base fontFace
+    // so FreeText never falls back to an unembedded 'Helvetica' that could trigger
+    // PdfDocumentMissingFontsEvent and cause PdfViewer to reload the document from disk.
+    final baseFontFace = annotation.fontFace ?? await _freeTextFontResolver?.call(PdfFontCharset.ansi);
+    final withBaseFont = baseFontFace != null && annotation.fontFace == null
+        ? annotation.copyWith(fontFace: baseFontFace)
+        : annotation;
     return prepareFreeTextAppearance(
-      annotation,
+      withBaseFont,
       options: PdfFreeTextAppearanceOptions(
         languages: languages,
         measureText: _measureTextWithFlutter,
