@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 /// Active interaction mode / creation tool in the annotation toolbar.
@@ -161,6 +162,8 @@ class AnnotationEditorController extends ChangeNotifier {
 
   // Inline FreeText / Rectangle editor state.
   ({int pageNumber, int objectId, String? initialText})? _inlineEditing;
+  String Function()? _inlineTextReader;
+  Future<void>? _pendingInlineCommit;
 
   // Read-only Note popup state (works in normal viewing mode too).
   ({int pageNumber, int objectId})? _activeNotePopup;
@@ -246,7 +249,7 @@ class AnnotationEditorController extends ChangeNotifier {
     _docEventSub = null;
     _document = doc;
     _trackedPages = doc == null ? const [] : List<PdfPage>.of(doc.pages);
-    _freeTextFontResolver = fontManager != null ? createFreeTextFontResolverFromManager(fontManager!) : null;
+    _freeTextFontResolver = fontManager != null ? _createViewerFreeTextFontResolver(fontManager!) : null;
     _annotationsByPage.clear();
     _objectIdsByPage.clear();
     _loadingPages.clear();
@@ -300,23 +303,55 @@ class AnnotationEditorController extends ChangeNotifier {
     super.dispose();
   }
 
+  /// Registers a callback from the active inline `TextField` so closing the toolbar
+  /// via Done/Close can flush any uncommitted text before switching back to PDF rendering.
+  void registerInlineTextReader(String Function()? reader) {
+    _inlineTextReader = reader;
+  }
+
   /// Opens or closes the top annotation toolbar.
-  /// Opening enters `objectSelect`; closing clears selection, inline editor, and previews.
+  /// Opening enters `objectSelect`; closing flushes any active inline edit first.
   void setToolbarOpen(bool open) {
     if (_toolbarOpen == open) return;
-    _toolbarOpen = open;
+    if (!open && _inlineEditing != null) {
+      final text = _inlineTextReader?.call();
+      if (text != null) {
+        unawaited(_commitInlineAndCloseToolbar(text));
+        return;
+      }
+    }
+    if (!open && _pendingInlineCommit != null) {
+      unawaited(
+        _pendingInlineCommit!.whenComplete(() {
+          if (_toolbarOpen) _finishCloseToolbar();
+        }),
+      );
+      return;
+    }
     if (open) {
+      _toolbarOpen = true;
       _tool = AnnotationTool.objectSelect;
       _activeNotePopup = null;
+      notifyListeners();
     } else {
-      _tool = AnnotationTool.objectSelect;
-      _liveOverrides.clear();
-      _snapGuides = const [];
-      _snapGuidesPageNumber = null;
-      _selectedObjectIds.clear();
-      _selectionPageNumber = null;
-      _inlineEditing = null;
+      _finishCloseToolbar();
     }
+  }
+
+  Future<void> _commitInlineAndCloseToolbar(String text) async {
+    await commitInlineEdit(text);
+    _finishCloseToolbar();
+  }
+
+  void _finishCloseToolbar() {
+    _toolbarOpen = false;
+    _tool = AnnotationTool.objectSelect;
+    _liveOverrides.clear();
+    _snapGuides = const [];
+    _snapGuidesPageNumber = null;
+    _selectedObjectIds.clear();
+    _selectionPageNumber = null;
+    _inlineEditing = null;
     notifyListeners();
   }
 
@@ -951,7 +986,16 @@ class AnnotationEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> commitInlineEdit(String text) async {
+  Future<void> commitInlineEdit(String text) {
+    final future = _commitInlineEditImpl(text);
+    _pendingInlineCommit = future;
+    future.whenComplete(() {
+      if (identical(_pendingInlineCommit, future)) _pendingInlineCommit = null;
+    });
+    return future;
+  }
+
+  Future<void> _commitInlineEditImpl(String text) async {
     final target = _inlineEditing;
     if (target == null) return;
     _inlineEditing = null;
@@ -1018,10 +1062,86 @@ class AnnotationEditorController extends ChangeNotifier {
   }
 
   Future<PdfFreeTextAnnotation> _prepareFreeText(PdfFreeTextAnnotation annotation) async {
+    final languages = [for (final locale in ui.PlatformDispatcher.instance.locales) locale.toLanguageTag()];
     return prepareFreeTextAppearance(
       annotation,
-      options: PdfFreeTextAppearanceOptions(resolveFont: _freeTextFontResolver),
+      options: PdfFreeTextAppearanceOptions(
+        languages: languages,
+        measureText: _measureTextWithFlutter,
+        resolveFont: _freeTextFontResolver,
+        renderEmoji: _renderEmojiWithFlutter,
+      ),
     );
+  }
+
+  static double _measureTextWithFlutter(String text, double fontSize, String? fontFace) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(fontSize: fontSize, fontFamily: fontFace),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    return tp.width;
+  }
+
+  static Future<PdfFreeTextRunImage?> _renderEmojiWithFlutter(String grapheme, double fontSize) async {
+    const scale = 3.0;
+    final tp = TextPainter(
+      text: TextSpan(
+        text: grapheme,
+        style: TextStyle(fontSize: fontSize),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final logicalW = math.max(fontSize, tp.width + 2.0);
+    final logicalH = math.max(fontSize * 1.2, tp.height);
+    final pixelW = math.max(1, (logicalW * scale).ceil());
+    final pixelH = math.max(1, (logicalH * scale).ceil());
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.scale(scale, scale);
+    tp.paint(canvas, Offset.zero);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(pixelW, pixelH);
+    try {
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (byteData == null) return null;
+      return PdfFreeTextRunImage(
+        width: pixelW,
+        height: pixelH,
+        scale: scale,
+        pixels: byteData.buffer.asUint8List(),
+        advance: logicalW,
+      );
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }
+
+  /// Resolves script fonts via [PdfFontManager] using platform-known family hints
+  /// so Windows/macOS/Linux resolve local CJK system fonts instantaneously (0ms,
+  /// offline), while falling back to Google Fonts on Web/mobile or missing fonts.
+  static PdfFreeTextFontResolver _createViewerFreeTextFontResolver(PdfFontManager manager) {
+    final cache = <PdfFontCharset, Future<String?>>{};
+    return (PdfFontCharset charset) => cache.putIfAbsent(charset, () async {
+      final preferredFace = switch (charset) {
+        PdfFontCharset.shiftJis => 'Yu Gothic',
+        PdfFontCharset.hangul => 'Malgun Gothic',
+        PdfFontCharset.gb2312 => 'Microsoft YaHei',
+        PdfFontCharset.chineseBig5 => 'MingLiU',
+        _ => 'Arial',
+      };
+      final query = PdfFontQuery(face: preferredFace, weight: 400, isItalic: false, charset: charset, pitchFamily: 0);
+      final result = await manager.loadMissingFonts([
+        query,
+      ], context: const PdfFontResolveContext(preferFontCollections: false));
+      if (result.loaded.isNotEmpty) {
+        return result.loaded.first.targetFace;
+      }
+      return null;
+    });
   }
 
   // ---------------------------------------------------------------------------
