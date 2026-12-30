@@ -234,6 +234,7 @@ class AnnotationEditorController extends ChangeNotifier {
   bool get canUndo => _undoStack.isNotEmpty && !_isReplayingHistory;
   bool get canRedo => _redoStack.isNotEmpty && !_isReplayingHistory;
   bool get hasLivePreview => _liveOverrides.isNotEmpty;
+  bool get isCommittingInline => _pendingInlineCommit != null;
 
   List<SnapGuide> snapGuidesForPage(int pageNumber) => _snapGuidesPageNumber == pageNumber ? _snapGuides : const [];
 
@@ -783,6 +784,7 @@ class AnnotationEditorController extends ChangeNotifier {
   }
 
   void cancelLivePreview() {
+    if (_pendingInlineCommit != null) return;
     if (_liveOverrides.isEmpty && _snapGuides.isEmpty) return;
     _liveOverrides.clear();
     _snapGuides = const [];
@@ -1048,8 +1050,13 @@ class AnnotationEditorController extends ChangeNotifier {
         final ft = await _prepareFreeText(optimistic);
         final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, ft);
         if (newId != null) {
-          selectSingle(target.pageNumber, newId);
+          _selectionPageNumber = target.pageNumber;
+          _selectedObjectIds
+            ..clear()
+            ..add(newId);
         }
+      } catch (e, st) {
+        debugPrint('Failed to convert Rectangle to FreeText: $e\n$st');
       } finally {
         _liveOverrides.remove(target.objectId);
         notifyListeners();
@@ -1086,6 +1093,8 @@ class AnnotationEditorController extends ChangeNotifier {
       try {
         final updated = await _prepareFreeText(optimistic);
         await _commitUpdatesBatch(target.pageNumber, {target.objectId: updated});
+      } catch (e, st) {
+        debugPrint('Failed to update FreeText annotation: $e\n$st');
       } finally {
         _liveOverrides.remove(target.objectId);
         notifyListeners();
@@ -1277,27 +1286,32 @@ class AnnotationEditorController extends ChangeNotifier {
     final oldIdx = oldAnnot.index;
     if (oldIdx == null) return null;
 
-    final removed = await page.removeAnnotation(oldIdx);
-    if (!removed) return null;
-    final list = _annotationsByPage[pageNumber];
-    final ids = _objectIdsByPage[pageNumber];
-    if (list != null && ids != null) {
-      final pos = ids.indexOf(oldObjectId);
-      if (pos >= 0) {
-        list.removeAt(pos);
-        ids.removeAt(pos);
-      }
-    }
-    await _syncIndicesFromPage(pageNumber);
-
+    // Add the replacement BEFORE removing the old annotation so any failure
+    // leaves the original annotation intact instead of losing it.
     final stored = await page.addAnnotation(newAnnot);
     final newObjectId = _nextObjectId++;
     _annotationsByPage.putIfAbsent(pageNumber, () => []).add(stored);
     _objectIdsByPage.putIfAbsent(pageNumber, () => []).add(newObjectId);
 
+    final removed = await page.removeAnnotation(oldIdx);
+    if (removed) {
+      final list = _annotationsByPage[pageNumber];
+      final ids = _objectIdsByPage[pageNumber];
+      if (list != null && ids != null) {
+        final pos = ids.indexOf(oldObjectId);
+        if (pos >= 0) {
+          list.removeAt(pos);
+          ids.removeAt(pos);
+        }
+      }
+    }
+    await _syncIndicesFromPage(pageNumber);
+
+    final finalStored = _baseAnnotation(pageNumber, newObjectId) ?? stored;
     _recordBatch([
-      _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: oldObjectId, before: oldAnnot),
-      _HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: newObjectId, after: stored),
+      if (removed)
+        _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: oldObjectId, before: oldAnnot),
+      _HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: newObjectId, after: finalStored),
     ]);
     onDocumentMutated?.call();
     notifyListeners();
