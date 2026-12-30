@@ -160,7 +160,7 @@ class AnnotationEditorController extends ChangeNotifier {
   int? _snapGuidesPageNumber;
 
   // Inline FreeText / Rectangle editor state.
-  ({int pageNumber, int objectId})? _inlineEditing;
+  ({int pageNumber, int objectId, String? initialText})? _inlineEditing;
 
   // Read-only Note popup state (works in normal viewing mode too).
   ({int pageNumber, int objectId})? _activeNotePopup;
@@ -223,7 +223,7 @@ class AnnotationEditorController extends ChangeNotifier {
   Set<int> get selectedObjectIds => Set.unmodifiable(_selectedObjectIds);
   bool get hasSelection => _selectionPageNumber != null && _selectedObjectIds.isNotEmpty;
 
-  ({int pageNumber, int objectId})? get inlineEditing => _inlineEditing;
+  ({int pageNumber, int objectId, String? initialText})? get inlineEditing => _inlineEditing;
   ({int pageNumber, int objectId})? get activeNotePopup => _activeNotePopup;
   double get notePopupWidth => _notePopupWidth;
   double get notePopupHeight => _notePopupHeight;
@@ -929,7 +929,7 @@ class AnnotationEditorController extends ChangeNotifier {
   // Inline FreeText / Rectangle editing (Square <-> FreeText conversion)
   // ---------------------------------------------------------------------------
 
-  void beginInlineEdit(int pageNumber, int objectId) {
+  void beginInlineEdit(int pageNumber, int objectId, {String? initialText}) {
     final item = findByObjectId(pageNumber, objectId);
     if (item == null) return;
     final a = item.annotation;
@@ -941,7 +941,7 @@ class AnnotationEditorController extends ChangeNotifier {
     _selectedObjectIds
       ..clear()
       ..add(objectId);
-    _inlineEditing = (pageNumber: pageNumber, objectId: objectId);
+    _inlineEditing = (pageNumber: pageNumber, objectId: objectId, initialText: initialText);
     notifyListeners();
   }
 
