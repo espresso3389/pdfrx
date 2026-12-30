@@ -473,6 +473,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
     required bool useProgressiveLoading,
     this.disposeCallback,
   }) : permissions = parsePermissions(document) {
+    _openDocuments.add(this);
     _pages = parsePages(this, document['pages'] as List<dynamic>);
     _nativePageCount = _pages.length;
     updateMissingFonts(document['missingFonts']);
@@ -480,6 +481,8 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
       _notifyDocumentLoadComplete();
     }
   }
+
+  static final _openDocuments = <_PdfDocumentWasm>{};
 
   void _notifyDocumentLoadComplete() {
     if (!isDisposed && !_documentLoadCompleteNotified) {
@@ -533,6 +536,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
   Future<void> dispose() => _disposeFuture ??= _dispose();
 
   Future<void> _dispose() async {
+    _openDocuments.remove(this);
     isDisposed = true;
     subject.close();
     try {
@@ -774,6 +778,12 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
   }
 
   void _notifyPageContentChanged(_PdfPageWasm page) {
+    for (final doc in _openDocuments.toList()) {
+      doc._notifyOwnPageContentChanged(page);
+    }
+  }
+
+  void _notifyOwnPageContentChanged(_PdfPageWasm page) {
     if (isDisposed) return;
     final changes = <int, PdfPageStatusChange>{};
     for (var i = 0; i < _pages.length; i++) {
@@ -1197,7 +1207,7 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
   @override
   Future<PdfAnnotation> addAnnotation(PdfAnnotation annotation) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
-    _validateEditableWasmAnnotation(annotation);
+    _validateEditableWasmAnnotation(annotation, isAdd: true);
     final result = await document._runIfOpen(
       () => _sendCommand(
         'addAnnotation',
@@ -1217,7 +1227,7 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
     if (index < 0) throw RangeError.value(index, 'index', 'Must be non-negative.');
-    _validateEditableWasmAnnotation(annotation);
+    _validateEditableWasmAnnotation(annotation, isAdd: false);
     final result = await document._runIfOpen(
       () => _sendCommand(
         'updateAnnotation',
@@ -1241,6 +1251,8 @@ class _PdfPageWasm extends PdfPage with PdfPageLinkCache implements PdfPageStruc
       case 'subtypeMismatch':
       case 'quadShrink':
         throw ArgumentError(result['message'] as String?);
+      case 'unsupported':
+        throw UnsupportedError((result['message'] as String?) ?? 'Unsupported annotation update.');
       default:
         throw PdfException((result['message'] as String?) ?? 'Failed to update annotation.');
     }
@@ -1491,7 +1503,7 @@ int _wasmSubtypeToPdfium(PdfAnnotationSubtype subtype) => switch (subtype) {
   _ => throw UnsupportedError('Annotation subtype ${subtype.name} is not supported for editing.'),
 };
 
-void _validateEditableWasmAnnotation(PdfAnnotation annotation) {
+void _validateEditableWasmAnnotation(PdfAnnotation annotation, {required bool isAdd}) {
   switch (annotation) {
     case PdfTextMarkupAnnotation():
       if (annotation.rects.isEmpty) {
@@ -1517,6 +1529,12 @@ void _validateEditableWasmAnnotation(PdfAnnotation annotation) {
         );
       }
     case PdfTextAnnotation():
+      if (isAdd && annotation.iconName != null) {
+        throw UnsupportedError(
+          'PDFium does not provide an API to write sticky-note iconName as a PDF name object; '
+          'omit iconName or use the CoreGraphics backend.',
+        );
+      }
     case PdfShapeAnnotation():
       break;
     case PdfUnknownAnnotation():
@@ -1562,7 +1580,13 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
                   'x': run.x,
                   'fontFace': run.fontFace,
                   if (run.image case final img?)
-                    'image': {'width': img.width, 'height': img.height, 'scale': img.scale, 'pixels': img.pixels},
+                    'image': {
+                      'width': img.width,
+                      'height': img.height,
+                      'scale': img.scale,
+                      'pixels': img.pixels,
+                      if (img.advance != null) 'advance': img.advance,
+                    },
                 },
             ],
         ];
@@ -1666,6 +1690,7 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
                       text: ((item as Map)['text'] as String?) ?? '',
                       x: ((item['x'] as num?)?.toDouble()) ?? 0.0,
                       fontFace: item['fontFace'] as String?,
+                      image: _freeTextRunImageFromWasmMap(item['image'] as Map<Object?, dynamic>?),
                     ),
                 ],
             ];
@@ -1755,4 +1780,20 @@ PdfAnnotation _annotationFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, d
         creationDate: creationDate,
       );
   }
+}
+
+PdfFreeTextRunImage? _freeTextRunImageFromWasmMap(Map<Object?, dynamic>? raw) {
+  if (raw == null) return null;
+  final width = (raw['width'] as num?)?.toInt();
+  final height = (raw['height'] as num?)?.toInt();
+  final scale = (raw['scale'] as num?)?.toDouble();
+  final pixels = raw['pixels'];
+  if (width == null || height == null || scale == null || pixels is! Uint8List) return null;
+  return PdfFreeTextRunImage(
+    width: width,
+    height: height,
+    scale: scale,
+    pixels: pixels,
+    advance: (raw['advance'] as num?)?.toDouble(),
+  );
 }

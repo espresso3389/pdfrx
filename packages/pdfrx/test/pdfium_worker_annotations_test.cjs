@@ -88,7 +88,6 @@ test('adds, loads, and persists text markup, sticky note, shape, and multi-strok
       annotation: {
         subtype: FPDF_ANNOT_TEXT,
         rect: [20, 280, 44, 256],
-        iconName: 'Comment',
         color: 0xffffd60a,
         flags: 4,
         title: 'Alice',
@@ -145,7 +144,6 @@ test('adds, loads, and persists text markup, sticky note, shape, and multi-strok
   assert.equal(result[0].title, 'Reviewer');
 
   assert.equal(result[1].subtype, 1);
-  assert.equal(result[1].iconName, 'Comment');
   assert.equal(result[1].content, '日本語コメント');
 
   assert.equal(result[2].subtype, 5);
@@ -374,4 +372,109 @@ test('adds, renders, updates in place, round-trips, and removes FreeText with em
   assert.equal(result.removed.removed, true);
   assert.equal(result.afterRemove.length, 1);
   assert.equal(result.afterRemove[0].subtype, 5);
+});
+
+test('handles /AP colors, clearing interiorColor, /BS /W, FreeText image preservation, and cross-session IDs in WASM', async () => {
+  const result = await withWasm(`
+    const pdfStr = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R 5 0 R] >> endobj',
+      '4 0 obj << /Type /Annot /Subtype /Square /Rect [20 150 120 250] /C [1 0 0] /IC [0 1 0] /CA 0.5 /BS << /W 12 /S /S >> >> endobj',
+      '5 0 obj << /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Name /Comment /Contents (Old) >> endobj',
+      'trailer << /Root 1 0 R >>',
+      '%%EOF',
+    ].join('\\n');
+    const doc = await loadDocumentFromData({ data: new TextEncoder().encode(pdfStr).buffer });
+    documents.push(doc);
+
+    // Render to generate /AP streams.
+    await renderPage({
+      docHandle: doc.docHandle, pageIndex: 0, x: 0, y: 0, width: 200, height: 300,
+      fullWidth: 200, fullHeight: 300, backgroundColor: 0xffffffff, rotation: 0,
+      annotationRenderingMode: 2, flags: 0, formHandle: 0,
+    });
+    const initial = (await loadAnnotations({ docHandle: doc.docHandle, pageIndex: 0 })).annotations;
+
+    // Update square to clear interiorColor and change borderWidth from 12 to 2.
+    const updatedSq = await updateAnnotation({
+      docHandle: doc.docHandle,
+      pageIndex: 0,
+      index: initial[0].index,
+      annotation: {
+        subtype: FPDF_ANNOT_SQUARE,
+        rect: initial[0].rect,
+        borderWidth: 2.0,
+        color: 0xffff0000,
+        interiorColor: null,
+        flags: 4,
+      },
+    });
+    const afterSqRender = await renderPage({
+      docHandle: doc.docHandle, pageIndex: 0, x: 0, y: 0, width: 200, height: 300,
+      fullWidth: 200, fullHeight: 300, backgroundColor: 0xffffffff, rotation: 0,
+      annotationRenderingMode: 2, flags: 0, formHandle: 0,
+    });
+    const px = new Uint8Array(afterSqRender.result.imageData);
+    const center = (100 * 200 + 70) * 4;
+    const centerPixel = [px[center], px[center + 1], px[center + 2], px[center + 3]];
+
+    // Verify FreeText semantic annotation has print flag disabled and preserves image runs across title-only update.
+    const emojiPixels = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < emojiPixels.length; i += 4) {
+      emojiPixels[i] = 0; emojiPixels[i + 1] = 255; emojiPixels[i + 2] = 0; emojiPixels[i + 3] = 255;
+    }
+    const ftDoc = createDoc();
+    const addedFt = await addAnnotation({
+      docHandle: ftDoc.docHandle,
+      pageIndex: 0,
+      annotation: {
+        subtype: FPDF_ANNOT_FREETEXT,
+        rect: [20, 260, 180, 200],
+        content: 'Hi 😀',
+        fontSize: 16,
+        flags: 4,
+        appearanceRuns: [[
+          { text: 'Hi ', x: 0, fontFace: null },
+          { text: '😀', x: 30, fontFace: null, image: { width: 4, height: 4, scale: 0.25, pixels: emojiPixels } },
+        ]],
+      },
+    });
+    // Check raw semantic FreeText flags (bit 2 = print must be 0).
+    const p = Pdfium.wasmExports.FPDF_LoadPage(ftDoc.docHandle, 0);
+    const rawFt = Pdfium.wasmExports.FPDFPage_GetAnnot(p, addedFt.annotation.index);
+    const rawSemanticFlags = Pdfium.wasmExports.FPDFAnnot_GetFlags(rawFt);
+    Pdfium.wasmExports.FPDFPage_CloseAnnot(rawFt);
+    Pdfium.wasmExports.FPDF_ClosePage(p);
+
+    const reopenedFt = await reopen(ftDoc);
+    const loadedFt = (await loadAnnotations({ docHandle: reopenedFt.docHandle, pageIndex: 0 })).annotations[0];
+    const titleUpdatedFt = await updateAnnotation({
+      docHandle: reopenedFt.docHandle,
+      pageIndex: 0,
+      index: loadedFt.index,
+      annotation: { ...loadedFt, title: 'NewAuthor' },
+    });
+    const imageRunCountAfterTitleUpdate = titleUpdatedFt.annotation.appearanceRuns[0].filter((r) => r.image != null).length;
+
+    return {
+      initialSq: initial[0],
+      initialNote: initial[1],
+      updatedSq: updatedSq.annotation,
+      centerPixel,
+      rawSemanticFlags,
+      imageRunCountAfterTitleUpdate,
+    };
+  `);
+
+  assert.equal(result.initialSq.color, 0x80ff0000);
+  assert.equal(result.initialSq.interiorColor, 0x8000ff00);
+  assert.ok(Math.abs(result.initialSq.borderWidth - 12.0) < 0.1);
+  assert.equal(result.initialNote.iconName, 'Comment');
+  assert.equal(result.updatedSq.interiorColor, null);
+  assert.ok(Math.abs(result.updatedSq.borderWidth - 2.0) < 0.1);
+  assert.deepEqual(result.centerPixel, [255, 255, 255, 255]);
+  assert.equal(result.rawSemanticFlags & 4, 0);
+  assert.equal(result.imageRunCountAfterTitleUpdate, 1);
 });

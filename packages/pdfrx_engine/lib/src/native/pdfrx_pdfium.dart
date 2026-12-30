@@ -1033,6 +1033,8 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
   @override
   Stream<PdfDocumentEvent> get events => subject.stream;
 
+  static final _openDocuments = <_PdfDocumentPdfium>{};
+
   _PdfDocumentPdfium._(
     this.document, {
     required super.sourceName,
@@ -1041,7 +1043,9 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     required this.formHandle,
     required this.formInfo,
     this.disposeCallback,
-  });
+  }) {
+    _openDocuments.add(this);
+  }
 
   static Future<PdfDocument> fromPdfDocument(
     pdfium_bindings.FPDF_DOCUMENT doc, {
@@ -1706,6 +1710,12 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
 
   /// Notifies listeners that [page]'s rendered content has changed in place (for example, annotation edits).
   void _notifyPageContentChanged(_PdfPagePdfium page) {
+    for (final doc in _openDocuments.toList()) {
+      doc._notifyOwnPageContentChanged(page);
+    }
+  }
+
+  void _notifyOwnPageContentChanged(_PdfPagePdfium page) {
     if (isDisposed) return;
     final changes = <int, PdfPageStatusChange>{};
     for (var i = 0; i < _pages.length; i++) {
@@ -1764,6 +1774,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
 
   @override
   Future<void> dispose() {
+    _openDocuments.remove(this);
     if (!isDisposed) subject.close();
     _progressiveMeasurements.clear();
     return _lifetime.close(() async {
@@ -2786,7 +2797,7 @@ class _PdfPagePdfium extends PdfPage
   @override
   Future<PdfAnnotation> addAnnotation(PdfAnnotation annotation) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
-    _validateEditableAnnotation(annotation);
+    _validateEditableAnnotation(annotation, isAdd: true);
     final result = await document._computeWithArena(_addPageAnnotation, (
       document: document.document.address,
       pageNumber: pageNumber,
@@ -2802,7 +2813,7 @@ class _PdfPagePdfium extends PdfPage
   Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
     if (index < 0) throw RangeError.value(index, 'index', 'Must be non-negative.');
-    _validateEditableAnnotation(annotation);
+    _validateEditableAnnotation(annotation, isAdd: false);
     final outcome = await document._computeWithArena(_updatePageAnnotation, (
       document: document.document.address,
       pageNumber: pageNumber,
@@ -2820,6 +2831,8 @@ class _PdfPagePdfium extends PdfPage
       case _AnnotUpdateErrorKind.subtypeMismatch:
       case _AnnotUpdateErrorKind.quadShrink:
         throw ArgumentError(outcome.message);
+      case _AnnotUpdateErrorKind.unsupported:
+        throw UnsupportedError(outcome.message ?? 'Unsupported annotation update.');
       case _AnnotUpdateErrorKind.loadFailed:
         throw PdfException(outcome.message ?? 'Failed to update annotation.');
     }

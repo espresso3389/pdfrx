@@ -43,7 +43,7 @@ Check `page.supportsAnnotationEditing` before invoking annotation editing method
 
 Colors use `0xAARRGGBB` integers (matching `PdfPage.render(backgroundColor: ...)`). Coordinates use standard PDF page coordinates (origin at bottom-left, same as `PdfLink.rects` and `PdfPageRawText`).
 
-> Note: Per ISO 32000-1, PDF markup annotations share a single opacity value (`/CA`) across stroke `color` and `interiorColor`.
+> Note: Per ISO 32000-1, PDF markup annotations share a single opacity value (`/CA`) across stroke `color` and `interiorColor`. On PDFium (native and Web WASM), setting or changing `PdfTextAnnotation.iconName` throws `UnsupportedError` because PDFium's C API cannot write PDF Name objects (`/Name`); existing `/Name` entries are read and preserved when unchanged on update. Updating a shape to clear `interiorColor` (`null`) or overriding an existing `/BS` border-style dictionary may recreate the annotation and return its updated `index`.
 
 ## Adding Annotations
 
@@ -66,7 +66,6 @@ await page.addAnnotation(
 await page.addAnnotation(
   const PdfTextAnnotation(
     rect: PdfRect(320, 680, 344, 656),
-    iconName: 'Comment',
     color: 0xFFFFD60A,
     title: 'Alice',
     content: 'Review this paragraph',

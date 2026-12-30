@@ -220,7 +220,6 @@ void main() {
       final note = await page.addAnnotation(
         const PdfTextAnnotation(
           rect: PdfRect(20, 280, 44, 256),
-          iconName: 'Comment',
           color: 0xFFFFD60A,
           title: 'Alice',
           content: 'Check this section',
@@ -270,7 +269,6 @@ void main() {
 
       final loadedNote = loaded[0] as PdfTextAnnotation;
       expect(loadedNote.rect, _closeRect(20, 280, 44, 256));
-      expect(loadedNote.iconName, 'Comment');
       expect(loadedNote.color, 0xFFFFD60A);
       expect(loadedNote.title, 'Alice');
       expect(loadedNote.content, 'Check this section');
@@ -418,6 +416,173 @@ void main() {
       await expectLater(
         page.addAnnotation(PdfFreeTextAnnotation(rect: const PdfRect(10, 80, 120, 20), borderWidth: -1)),
         throwsArgumentError,
+      );
+      await expectLater(
+        page.addAnnotation(const PdfTextAnnotation(rect: PdfRect(10, 80, 34, 56), iconName: 'Comment')),
+        throwsUnsupportedError,
+      );
+    });
+
+    test('reads colors after render (/AP), clears interiorColor, honors /BS /W, and preserves /Name', () async {
+      // Build a PDF containing a Square with /C, /IC, /CA, /BS << /W 12 /S /S >> and a Text note with /Name /Comment.
+      final objects = <String>[
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R 5 0 R] >>',
+        '<< /Type /Annot /Subtype /Square /Rect [20 150 120 250] /C [1 0 0] /IC [0 1 0] /CA 0.5 /BS << /W 12 /S /S >> >>',
+        '<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Name /Comment /Contents (Old) >>',
+      ];
+      final buf = StringBuffer('%PDF-1.4\n');
+      final offsets = <int>[];
+      for (var i = 0; i < objects.length; i++) {
+        offsets.add(buf.length);
+        buf.writeln('${i + 1} 0 obj');
+        buf.writeln(objects[i]);
+        buf.writeln('endobj');
+      }
+      final xrefOffset = buf.length;
+      buf.writeln('xref');
+      buf.writeln('0 ${objects.length + 1}');
+      buf.writeln('0000000000 65535 f ');
+      for (final off in offsets) {
+        buf.writeln('${off.toString().padLeft(10, '0')} 00000 n ');
+      }
+      buf.writeln('trailer');
+      buf.writeln('<< /Size ${objects.length + 1} /Root 1 0 R >>');
+      buf.writeln('startxref');
+      buf.writeln('$xrefOffset');
+      buf.writeln('%%EOF');
+
+      final doc = await open(Uint8List.fromList(buf.toString().codeUnits));
+      final page = doc.pages.single;
+
+      // Render first so PDFium generates /AP streams on both annotations.
+      final firstRender = (await page.render())!;
+      addTearDown(firstRender.dispose);
+
+      // Even with /AP present, colors, opacity, /BS /W, and /Name must be read accurately.
+      final loaded = await page.loadAnnotations();
+      expect(loaded, hasLength(2));
+      final sq = loaded[0] as PdfShapeAnnotation;
+      expect(sq.color, 0x80FF0000);
+      expect(sq.interiorColor, 0x8000FF00);
+      expect(sq.borderWidth, closeTo(12.0, 0.1));
+
+      final note = loaded[1] as PdfTextAnnotation;
+      expect(note.iconName, 'Comment');
+      expect(note.content, 'Old');
+
+      // Updating note content while keeping iconName unchanged preserves /Name; changing iconName throws UnsupportedError.
+      final updatedNote = await page.updateAnnotation(
+        note.index!,
+        PdfTextAnnotation(rect: note.rect, iconName: 'Comment', content: 'New'),
+      ) as PdfTextAnnotation;
+      expect(updatedNote.iconName, 'Comment');
+      expect(updatedNote.content, 'New');
+      await expectLater(
+        page.updateAnnotation(updatedNote.index!, PdfTextAnnotation(rect: note.rect, iconName: 'Help', content: 'New')),
+        throwsUnsupportedError,
+      );
+
+      // Update square: clear interiorColor to null and change borderWidth from 12 to 2 (overriding /BS).
+      final updatedSq = await page.updateAnnotation(
+        sq.index!,
+        PdfShapeAnnotation(
+          shapeType: PdfShapeAnnotationType.square,
+          rect: sq.rect,
+          borderWidth: 2.0,
+          color: 0xFFFF0000,
+          interiorColor: null,
+        ),
+      ) as PdfShapeAnnotation;
+      expect(updatedSq.interiorColor, isNull);
+      expect(updatedSq.borderWidth, closeTo(2.0, 0.1));
+
+      final afterRender = (await page.render())!;
+      addTearDown(afterRender.dispose);
+      // Center of square (PDF x=70, y=200 -> image x=70, y=100) must now be white (no fill).
+      final center = (100 * afterRender.width + 70) * 4;
+      expect(afterRender.pixels[center], 255);
+      expect(afterRender.pixels[center + 1], 255);
+      expect(afterRender.pixels[center + 2], 255);
+    });
+
+    test('preserves FreeText image runs across title-only update and generates unique IDs across sessions', () async {
+      final emojiPixels = Uint8List(4 * 4 * 4);
+      for (var i = 0; i < emojiPixels.length; i += 4) {
+        emojiPixels[i] = 0;
+        emojiPixels[i + 1] = 255;
+        emojiPixels[i + 2] = 0;
+        emojiPixels[i + 3] = 255;
+      }
+
+      final doc1 = await open(_buildSinglePagePdf());
+      final prepared1 = await prepareFreeTextAppearance(
+        PdfFreeTextAnnotation(rect: const PdfRect(20, 260, 180, 200), content: 'First 😀', fontSize: 16),
+        options: PdfFreeTextAppearanceOptions(
+          renderEmoji: (g, sz) =>
+              PdfFreeTextRunImage(width: 4, height: 4, scale: 4 / sz, pixels: emojiPixels, advance: sz),
+        ),
+      );
+      final added1 = await doc1.pages.single.addAnnotation(prepared1) as PdfFreeTextAnnotation;
+      expect(added1.appearanceRuns!.single.where((r) => r.image != null), hasLength(1));
+
+      // Reopen in a fresh document and verify image run survives reload AND title-only update.
+      final doc2 = await open(await doc1.encodePdf());
+      final page2 = doc2.pages.single;
+      final loaded1 = (await page2.loadAnnotations()).single as PdfFreeTextAnnotation;
+      expect(loaded1.appearanceRuns!.single.where((r) => r.image != null), hasLength(1));
+
+      final titleUpdated = await page2.updateAnnotation(
+        loaded1.index!,
+        loaded1.copyWith(title: 'EditedAuthor'),
+      ) as PdfFreeTextAnnotation;
+      expect(titleUpdated.title, 'EditedAuthor');
+      expect(titleUpdated.appearanceRuns!.single.where((r) => r.image != null), hasLength(1));
+
+      // Add a second FreeText in the reopened document and remove the second; the first's appearance must remain.
+      final added2 = await page2.addAnnotation(
+        PdfFreeTextAnnotation(rect: const PdfRect(20, 140, 180, 80), content: 'Second', interiorColor: 0xFFFF0000),
+      );
+      expect(await page2.removeAnnotation(added2.index!), isTrue);
+      final remaining = await page2.loadAnnotations();
+      expect(remaining, hasLength(1));
+      expect((remaining.single as PdfFreeTextAnnotation).content, 'First 😀');
+
+      final rendered = (await page2.render())!;
+      addTearDown(rendered.dispose);
+      // First FreeText (PDF y=200..260 -> image y=40..100) is still rendered; second (y=160..220) is gone.
+      expect(_hasNonWhitePixelInRegion(rendered, 20, 40, 180, 100), isTrue);
+      expect(_hasNonWhitePixelInRegion(rendered, 20, 160, 180, 220), isFalse);
+    });
+
+    test('notifies destination documents when an imported page is edited', () async {
+      final sourceDoc = await open(_buildSinglePagePdf());
+      final destDoc = await open(_buildSinglePagePdf());
+      destDoc.pages = [...destDoc.pages, sourceDoc.pages.single];
+
+      final destEvents = <PdfDocumentPageStatusChangedEvent>[];
+      final sub = destDoc.events.listen((event) {
+        if (event is PdfDocumentPageStatusChangedEvent) destEvents.add(event);
+      });
+      addTearDown(sub.cancel);
+      // Drain BehaviorSubject replay of the pages-setter event before mutating.
+      await Future<void>.delayed(Duration.zero);
+      destEvents.clear();
+
+      await destDoc.pages.last.addAnnotation(
+        const PdfShapeAnnotation(
+          shapeType: PdfShapeAnnotationType.square,
+          rect: PdfRect(10, 80, 60, 20),
+          color: 0xFFFF0000,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(destEvents, hasLength(1));
+      expect(
+        destEvents.single.changes[2],
+        isA<PdfPageStatusModified>().having((c) => c.isContentChanged, 'isContentChanged', isTrue),
       );
     });
 
