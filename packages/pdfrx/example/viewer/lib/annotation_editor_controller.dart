@@ -275,13 +275,10 @@ class AnnotationEditorController extends ChangeNotifier {
     final doc = _document;
     if (doc == null) return;
     if (event is PdfDocumentPageStatusChangedEvent) {
-      // Detect page list reorders, insertions, or deletions and invalidate caches.
       final currentPages = doc.pages;
-      final structureChanged =
-          currentPages.length != _trackedPages.length ||
-          [for (var i = 0; i < currentPages.length; i++) identical(currentPages[i], _trackedPages[i])].contains(false);
+      final structureChanged = _isPageListStructureChanged(event, currentPages);
+      _trackedPages = List<PdfPage>.of(currentPages);
       if (structureChanged) {
-        _trackedPages = List<PdfPage>.of(currentPages);
         _annotationsByPage.clear();
         _objectIdsByPage.clear();
         _loadingPages.clear();
@@ -295,6 +292,25 @@ class AnnotationEditorController extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  bool _isPageListStructureChanged(PdfDocumentPageStatusChangedEvent event, List<PdfPage> currentPages) {
+    if (currentPages.length != _trackedPages.length) return true;
+    if (event.changes.values.any((c) => c is PdfPageStatusMoved)) return true;
+    // Progressive page dimension loading emits metadata-only updates (isContentChanged == false)
+    // and replaces placeholder PdfPage instances with loaded ones; never wipe annotation caches for that.
+    if (event.changes.isNotEmpty &&
+        event.changes.values.every((c) => c is PdfPageStatusModified && !c.isContentChanged)) {
+      return false;
+    }
+    for (var i = 0; i < currentPages.length; i++) {
+      final prev = _trackedPages[i];
+      final curr = currentPages[i];
+      if (!identical(prev, curr) && !(!prev.isLoaded && curr.isLoaded && prev.pageNumber == curr.pageNumber)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -607,6 +623,8 @@ class AnnotationEditorController extends ChangeNotifier {
       textAlignMixed: alignMixed,
     );
   }
+
+  bool isPageCached(int pageNumber) => _annotationsByPage.containsKey(pageNumber);
 
   /// Ensures annotations for [pageNumber] are loaded into the cache.
   Future<void> ensurePageLoaded(int pageNumber) async {
