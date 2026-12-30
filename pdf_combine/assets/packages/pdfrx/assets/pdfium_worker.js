@@ -1926,6 +1926,7 @@ function _loadDocument(docHandle, useProgressiveLoading, onDispose) {
     const formInfoSize = 35 * 4;
     formInfo = Pdfium.wasmExports.malloc(formInfoSize);
     const uint32 = new Uint32Array(Pdfium.memory.buffer, formInfo, formInfoSize >> 2);
+    uint32.fill(0); // PDFium calls any non-null callback, and malloc does not clear memory
     uint32[0] = 1; // version
     formHandle = Pdfium.wasmExports.FPDFDOC_InitFormFillEnvironment(docHandle, formInfo);
 
