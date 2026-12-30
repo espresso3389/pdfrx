@@ -206,6 +206,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
   void _onTapDown(TapDownDetails details) {
     final ctrl = widget.controller;
+    if (ctrl.isCommittingInline) return;
     if (ctrl.inlineEditing != null) {
       final openedAt = _inlineOpenedAt;
       if (openedAt == null || DateTime.now().difference(openedAt).inMilliseconds >= 150) {
