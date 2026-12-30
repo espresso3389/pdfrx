@@ -211,6 +211,52 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
       return;
     }
     final tool = ctrl.effectiveTool;
+    if (tool != AnnotationTool.objectSelect) return;
+
+    final pt = _localToPdf(details.localPosition);
+    final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
+    final now = DateTime.now();
+    final isDoubleTap =
+        hit != null &&
+        hit == _lastTapObjectId &&
+        _lastTapTime != null &&
+        now.difference(_lastTapTime!).inMilliseconds <= 400;
+    _lastTapTime = now;
+    _lastTapObjectId = hit;
+
+    if (isDoubleTap && !_isModifierPressed) {
+      _lastTapTime = null;
+      _lastTapObjectId = null;
+      final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
+      final a = item?.annotation;
+      if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
+        ctrl.beginInlineEdit(widget.page.pageNumber, hit);
+        return;
+      } else if (a is PdfTextAnnotation) {
+        ctrl.selectSingle(widget.page.pageNumber, hit);
+        unawaited(widget.onEditNoteDialog(widget.page.pageNumber, hit));
+        return;
+      }
+    }
+
+    if (hit != null) {
+      if (_isModifierPressed) {
+        ctrl.toggleSelection(widget.page.pageNumber, hit);
+      } else {
+        ctrl.selectSingle(widget.page.pageNumber, hit);
+      }
+    } else if (!_isModifierPressed) {
+      ctrl.clearSelection();
+    }
+  }
+
+  /// Handles single-click placement for FreeText and Sticky Note tools.
+  /// Using `onTapUp` (instead of `onTapDown`) ensures dragging to draw a FreeText box
+  /// does not prematurely create an empty FreeText on pointer-down.
+  void _onTapUp(TapUpDetails details) {
+    final ctrl = widget.controller;
+    if (ctrl.inlineEditing != null) return;
+    final tool = ctrl.effectiveTool;
     final pt = _localToPdf(details.localPosition);
 
     if (tool == AnnotationTool.freeText) {
@@ -264,44 +310,6 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           await widget.onEditNoteDialog(widget.page.pageNumber, id);
         }
       }());
-      return;
-    }
-
-    if (tool == AnnotationTool.objectSelect) {
-      final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
-      final now = DateTime.now();
-      final isDoubleTap =
-          hit != null &&
-          hit == _lastTapObjectId &&
-          _lastTapTime != null &&
-          now.difference(_lastTapTime!).inMilliseconds <= 400;
-      _lastTapTime = now;
-      _lastTapObjectId = hit;
-
-      if (isDoubleTap && !_isModifierPressed) {
-        _lastTapTime = null;
-        _lastTapObjectId = null;
-        final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
-        final a = item?.annotation;
-        if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
-          ctrl.beginInlineEdit(widget.page.pageNumber, hit);
-          return;
-        } else if (a is PdfTextAnnotation) {
-          ctrl.selectSingle(widget.page.pageNumber, hit);
-          unawaited(widget.onEditNoteDialog(widget.page.pageNumber, hit));
-          return;
-        }
-      }
-
-      if (hit != null) {
-        if (_isModifierPressed) {
-          ctrl.toggleSelection(widget.page.pageNumber, hit);
-        } else {
-          ctrl.selectSingle(widget.page.pageNumber, hit);
-        }
-      } else if (!_isModifierPressed) {
-        ctrl.clearSelection();
-      }
     }
   }
 
@@ -786,6 +794,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTapDown: _onTapDown,
+                onTapUp: _onTapUp,
                 onPanStart: _onPanStart,
                 onPanUpdate: _onPanUpdate,
                 onPanEnd: _onPanEnd,

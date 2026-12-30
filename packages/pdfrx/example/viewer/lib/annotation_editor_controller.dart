@@ -1011,24 +1011,30 @@ class AnnotationEditorController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      // Convert Rectangle -> FreeText in a single undoable batch.
-      final ft = await _prepareFreeText(
-        PdfFreeTextAnnotation(
-          rect: base.rect,
-          content: text,
-          color: base.color,
-          interiorColor: base.interiorColor,
-          borderWidth: base.borderWidth,
-          textColor: effectiveTextColor,
-          fontSize: _fontSize,
-          textAlign: _textAlign,
-          textVerticalAlign: _textVerticalAlign,
-          title: base.title,
-        ),
+      // Optimistically render the typed text immediately while fonts/PDF update run.
+      final optimistic = PdfFreeTextAnnotation(
+        rect: base.rect,
+        content: text,
+        color: base.color,
+        interiorColor: base.interiorColor,
+        borderWidth: base.borderWidth,
+        textColor: effectiveTextColor,
+        fontSize: _fontSize,
+        textAlign: _textAlign,
+        textVerticalAlign: _textVerticalAlign,
+        title: base.title,
       );
-      final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, ft);
-      if (newId != null) {
-        selectSingle(target.pageNumber, newId);
+      _liveOverrides[target.objectId] = optimistic;
+      notifyListeners();
+      try {
+        final ft = await _prepareFreeText(optimistic);
+        final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, ft);
+        if (newId != null) {
+          selectSingle(target.pageNumber, newId);
+        }
+      } finally {
+        _liveOverrides.remove(target.objectId);
+        notifyListeners();
       }
       return;
     }
@@ -1056,8 +1062,16 @@ class AnnotationEditorController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      final updated = await _prepareFreeText(base.copyWith(content: text, appearanceRuns: null));
-      await _commitUpdatesBatch(target.pageNumber, {target.objectId: updated});
+      final optimistic = base.copyWith(content: text, appearanceRuns: null);
+      _liveOverrides[target.objectId] = optimistic;
+      notifyListeners();
+      try {
+        final updated = await _prepareFreeText(optimistic);
+        await _commitUpdatesBatch(target.pageNumber, {target.objectId: updated});
+      } finally {
+        _liveOverrides.remove(target.objectId);
+        notifyListeners();
+      }
     }
   }
 
