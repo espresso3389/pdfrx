@@ -724,6 +724,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           params: PdfViewerParams(
             backgroundColor: canvasBg,
             darkMode: _darkModeSettings,
+            onKey: (params, key, isRealKeyPress) =>
+                (_annotationController.inlineEditing != null || _isTextInputFocused) ? false : null,
             annotationRenderingMode: _annotationController.interactiveRenderingActive
                 ? PdfAnnotationRenderingMode.none
                 : PdfAnnotationRenderingMode.annotationAndForms,
