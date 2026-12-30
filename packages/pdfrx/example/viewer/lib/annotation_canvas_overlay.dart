@@ -118,6 +118,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
       _inlineFocusNode = FocusNode();
       _inlineOpenedAt = DateTime.now();
       _committingInline = false;
+      widget.controller.registerInlineTextReader(() => _inlineTextController?.text ?? '');
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _inlineFocusNode != null) {
           _inlineFocusNode!.requestFocus();
@@ -138,6 +139,9 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   }
 
   void _disposeInlineEditor() {
+    if (_inlineObjectId != null) {
+      widget.controller.registerInlineTextReader(null);
+    }
     _inlineTextController?.dispose();
     _inlineTextController = null;
     _inlineFocusNode?.dispose();
