@@ -86,6 +86,52 @@ String _generateUniqueFreeTextNm(pdfium_bindings.FPDF_PAGE page, Arena arena) {
 /// Per-document cache of `FPDF_FONT` handles loaded for FreeText appearances (worker isolate only).
 final _freeTextFontsByDocument = <int, Map<String, pdfium_bindings.FPDF_FONT>>{};
 
+/// Extracts the first standalone SFNT (TTF/OTF) font from a TrueType Collection (`.ttc`/`.otc`),
+/// or returns [data] unchanged if it is already a single font.
+Uint8List _extractSingleFontFromTtcIfNeeded(Uint8List data) {
+  if (data.length < 16) return data;
+  // Check for 'ttcf' tag (0x74746366).
+  if (data[0] != 0x74 || data[1] != 0x74 || data[2] != 0x63 || data[3] != 0x66) {
+    return data;
+  }
+  final bd = ByteData.sublistView(data);
+  final numFonts = bd.getUint32(8, Endian.big);
+  if (numFonts < 1) return data;
+  final fontOffset = bd.getUint32(12, Endian.big);
+  if (fontOffset + 12 > data.length) return data;
+  final numTables = bd.getUint16(fontOffset + 4, Endian.big);
+  final dirEnd = fontOffset + 12 + numTables * 16;
+  if (dirEnd > data.length) return data;
+
+  var totalSize = 12 + numTables * 16;
+  for (var i = 0; i < numTables; i++) {
+    final rec = fontOffset + 12 + i * 16;
+    final tableOffset = bd.getUint32(rec + 8, Endian.big);
+    final tableLength = bd.getUint32(rec + 12, Endian.big);
+    if (tableOffset + tableLength > data.length) return data;
+    totalSize += (tableLength + 3) & ~3;
+  }
+
+  final out = Uint8List(totalSize);
+  final outBd = ByteData.sublistView(out);
+  // Copy 12-byte SFNT offset table.
+  out.setRange(0, 12, data, fontOffset);
+  var writePos = 12 + numTables * 16;
+  for (var i = 0; i < numTables; i++) {
+    final srcRec = fontOffset + 12 + i * 16;
+    final dstRec = 12 + i * 16;
+    final tableOffset = bd.getUint32(srcRec + 8, Endian.big);
+    final tableLength = bd.getUint32(srcRec + 12, Endian.big);
+    // Copy tag (4B) and checkSum (4B), write new offset (4B) and length (4B).
+    out.setRange(dstRec, dstRec + 8, data, srcRec);
+    outBd.setUint32(dstRec + 8, writePos, Endian.big);
+    outBd.setUint32(dstRec + 12, tableLength, Endian.big);
+    out.setRange(writePos, writePos + tableLength, data, tableOffset);
+    writePos += (tableLength + 3) & ~3;
+  }
+  return out;
+}
+
 pdfium_bindings.FPDF_FONT _loadFreeTextFont(pdfium_bindings.FPDF_DOCUMENT doc, String? face) {
   if (face == null || face.isEmpty) return nullptr;
   final docAddr = doc.address;
@@ -93,8 +139,9 @@ pdfium_bindings.FPDF_FONT _loadFreeTextFont(pdfium_bindings.FPDF_DOCUMENT doc, S
   final existing = fonts[face];
   if (existing != null) return existing;
 
-  final data = _fontMapper?.getFontDataForFace(face);
-  if (data == null || data.isEmpty) return nullptr;
+  final rawData = _fontMapper?.getFontDataForFace(face);
+  if (rawData == null || rawData.isEmpty) return nullptr;
+  final data = _extractSingleFontFromTtcIfNeeded(rawData);
 
   final ptr = calloc<Uint8>(data.length);
   try {
@@ -1017,10 +1064,9 @@ void _populateFreeTextCompanionStamp(
         if (loadedFont != nullptr) {
           textObj = pdfium.FPDFPageObj_CreateTextObj(doc, loadedFont, fontSize);
         } else {
-          final fallbackName = (face != null && face.isNotEmpty) ? face : 'Helvetica';
           textObj = pdfium.FPDFPageObj_NewTextObj(
             doc,
-            fallbackName.toNativeUtf8(allocator: arena).cast<Char>(),
+            'Helvetica'.toNativeUtf8(allocator: arena).cast<Char>(),
             fontSize,
           );
         }

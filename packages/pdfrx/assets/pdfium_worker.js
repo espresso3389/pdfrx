@@ -3271,6 +3271,44 @@ function _readAnnotBorderWidth(pageHandle, annot, defaultWidth) {
 /** @type {Map<number, Map<string, number>>} */
 const _freeTextFontsByDocument = new Map();
 
+function _extractSingleFontFromTtcIfNeeded(data) {
+  if (data.byteLength < 16) return data;
+  if (data[0] !== 0x74 || data[1] !== 0x74 || data[2] !== 0x63 || data[3] !== 0x66) return data;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const numFonts = view.getUint32(8, false);
+  if (numFonts < 1) return data;
+  const fontOffset = view.getUint32(12, false);
+  if (fontOffset + 12 > data.byteLength) return data;
+  const numTables = view.getUint16(fontOffset + 4, false);
+  if (fontOffset + 12 + numTables * 16 > data.byteLength) return data;
+
+  let totalSize = 12 + numTables * 16;
+  for (let i = 0; i < numTables; i++) {
+    const rec = fontOffset + 12 + i * 16;
+    const tableOffset = view.getUint32(rec + 8, false);
+    const tableLength = view.getUint32(rec + 12, false);
+    if (tableOffset + tableLength > data.byteLength) return data;
+    totalSize += (tableLength + 3) & ~3;
+  }
+
+  const out = new Uint8Array(totalSize);
+  const outView = new DataView(out.buffer);
+  out.set(data.subarray(fontOffset, fontOffset + 12), 0);
+  let writePos = 12 + numTables * 16;
+  for (let i = 0; i < numTables; i++) {
+    const srcRec = fontOffset + 12 + i * 16;
+    const dstRec = 12 + i * 16;
+    const tableOffset = view.getUint32(srcRec + 8, false);
+    const tableLength = view.getUint32(srcRec + 12, false);
+    out.set(data.subarray(srcRec, srcRec + 8), dstRec);
+    outView.setUint32(dstRec + 8, writePos, false);
+    outView.setUint32(dstRec + 12, tableLength, false);
+    out.set(data.subarray(tableOffset, tableOffset + tableLength), writePos);
+    writePos += (tableLength + 3) & ~3;
+  }
+  return out;
+}
+
 function _loadFreeTextFont(docHandle, face) {
   if (!face) return 0;
   let fonts = _freeTextFontsByDocument.get(docHandle);
@@ -3280,8 +3318,9 @@ function _loadFreeTextFont(docHandle, face) {
   }
   if (fonts.has(face)) return fonts.get(face);
   const cached = pdfFontMapper?.cachedFontsByFace[face] ?? pdfFontMapper?.aliases[face]?.font;
-  const data = cached?.data;
-  if (!data || data.byteLength === 0) return 0;
+  const rawData = cached?.data;
+  if (!rawData || rawData.byteLength === 0) return 0;
+  const data = _extractSingleFontFromTtcIfNeeded(rawData);
   const w = Pdfium.wasmExports;
   const ptr = w.malloc(data.byteLength);
   if (!ptr) return 0;
@@ -3535,7 +3574,7 @@ function _populateFreeTextCompanionStamp(docHandle, pageHandle, stamp, data, fre
         if (loadedFont) {
           textObj = w.FPDFPageObj_CreateTextObj(docHandle, loadedFont, fontSize);
         } else {
-          const fallbackName = StringUtils.allocateUTF8(face || 'Helvetica');
+          const fallbackName = StringUtils.allocateUTF8('Helvetica');
           try {
             textObj = w.FPDFPageObj_NewTextObj(docHandle, fallbackName, fontSize);
           } finally {

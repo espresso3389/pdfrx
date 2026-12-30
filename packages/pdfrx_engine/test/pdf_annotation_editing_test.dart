@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:pdfrx_engine/pdfrx_engine.dart';
@@ -690,6 +691,59 @@ void main() {
       final renderedRemoved = (await reloadedPage.render())!;
       addTearDown(renderedRemoved.dispose);
       expect(_hasNonWhitePixelInRegion(renderedRemoved, 20, 40, 180, 120), isFalse);
+    });
+
+    test('embeds transparent-background FreeText glyphs (ASCII and TTC CJK font when available)', () async {
+      final doc = await open(_buildSinglePagePdf());
+      final page = doc.pages.single;
+
+      // Transparent background, no border: only actual text glyphs can produce non-white pixels.
+      await page.addAnnotation(
+        PdfFreeTextAnnotation(
+          rect: const PdfRect(20, 260, 180, 200),
+          content: 'HELLO PDF',
+          fontSize: 18,
+          textColor: 0xFF000000,
+          interiorColor: null,
+          color: null,
+          borderWidth: 0,
+        ),
+      );
+
+      final reloaded = await open(await doc.encodePdf());
+      final img = (await reloaded.pages.single.render())!;
+      addTearDown(img.dispose);
+      expect(_hasNonWhitePixelInRegion(img, 20, 40, 180, 100), isTrue);
+
+      // If a Windows CJK .ttc system font is available, verify TTC->TTF extraction embeds Japanese glyphs.
+      final ttcCandidates = [
+        r'C:\Windows\Fonts\YuGothR.ttc',
+        r'C:\Windows\Fonts\meiryo.ttc',
+        r'C:\Windows\Fonts\msgothic.ttc',
+      ];
+      final ttcPath = ttcCandidates.where((p) => File(p).existsSync()).firstOrNull;
+      if (ttcPath != null) {
+        const face = 'test-jp-ttc';
+        await PdfrxEntryFunctions.instance.addFontFile(face: face, filePath: ttcPath);
+        final jpDoc = await open(_buildSinglePagePdf());
+        final jpPrepared = await prepareFreeTextAppearance(
+          PdfFreeTextAnnotation(
+            rect: const PdfRect(20, 260, 180, 200),
+            content: '日本語テスト',
+            fontSize: 18,
+            textColor: 0xFF000000,
+            interiorColor: null,
+            color: null,
+            borderWidth: 0,
+          ),
+          options: PdfFreeTextAppearanceOptions(resolveFont: (_) => face),
+        );
+        await jpDoc.pages.single.addAnnotation(jpPrepared);
+        final jpReloaded = await open(await jpDoc.encodePdf());
+        final jpImg = (await jpReloaded.pages.single.render())!;
+        addTearDown(jpImg.dispose);
+        expect(_hasNonWhitePixelInRegion(jpImg, 20, 40, 180, 100), isTrue);
+      }
     });
   });
 
