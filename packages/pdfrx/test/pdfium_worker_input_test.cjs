@@ -293,6 +293,33 @@ test('allocation failure and empty input leave no pending registry entry', async
   assert.equal(run(context, 'documentDataSources.size'), 0);
 });
 
+test('form-fill callbacks are cleared so closing a document never calls stale memory', async (t) => {
+  const context = await harness(t);
+  run(context, `
+    globalThis.formInfos = [];
+    globalThis.exitErrors = [];
+    const { malloc, FPDFDOC_InitFormFillEnvironment: init, FPDFDOC_ExitFormFillEnvironment: exit } = Pdfium.wasmExports;
+    // malloc reuses freed blocks, so their previous contents are arbitrary.
+    Pdfium.wasmExports.malloc = (size) => {
+      const pointer = malloc(size);
+      new Uint8Array(Pdfium.memory.buffer, pointer, size).fill(0xa5);
+      return pointer;
+    };
+    Pdfium.wasmExports.FPDFDOC_InitFormFillEnvironment = (docHandle, formInfo) => {
+      formInfos.push([...new Uint32Array(Pdfium.memory.buffer, formInfo, 35)]);
+      return init(docHandle, formInfo);
+    };
+    // closeDocument swallows errors from this call.
+    Pdfium.wasmExports.FPDFDOC_ExitFormFillEnvironment = (formHandle) => {
+      try { exit(formHandle); } catch (e) { exitErrors.push(String(e)); throw e; }
+    };
+  `);
+  close(context, openOnce(context, encryptedBytes(false)));
+  assert.equal(run(context, 'exitErrors.join()'), '');
+  assert.equal(run(context, 'formInfos.join(";")'), [1, ...Array(34).fill(0)].join());
+  assertNoOpenResources(context);
+});
+
 for (const transfer of [false, true]) {
   test(`actual communicator and structured clone send one payload across password attempts (transfer=${transfer})`, async (t) => {
     const context = await harness(t);
