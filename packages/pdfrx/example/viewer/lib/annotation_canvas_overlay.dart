@@ -1,0 +1,1069 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+import 'annotation_editor_controller.dart';
+
+/// Page-level interactive vector annotation overlay mounted inside `PdfViewerParams.pageOverlaysBuilder`.
+///
+/// - When [AnnotationEditorController.interactiveRenderingActive] is true, this overlay paints
+///   all annotations on the page in point-space (while `PdfViewer` uses `PdfAnnotationRenderingMode.none`),
+///   enabling 60fps body drag, 8-handle resize, marquee selection, snapping guides, live HSV preview,
+///   and localized inline FreeText / Rectangle editing with zero double-rendering.
+/// - When the annotation toolbar is closed, this overlay stays completely pass-through except for
+///   read-only Sticky Note hit targets wrapped in `PdfOverlayInteractionRegion`.
+class AnnotationPageOverlay extends StatefulWidget {
+  const AnnotationPageOverlay({
+    super.key,
+    required this.page,
+    required this.pageRect,
+    required this.controller,
+    required this.onEditNoteDialog,
+  });
+
+  final PdfPage page;
+  final Rect pageRect;
+  final AnnotationEditorController controller;
+  final Future<void> Function(int pageNumber, int objectId) onEditNoteDialog;
+
+  @override
+  State<AnnotationPageOverlay> createState() => _AnnotationPageOverlayState();
+}
+
+enum _DragKind { none, moveSelection, resizeHandle, marquee, drawShape, drawInk }
+
+class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
+  _DragKind _dragKind = _DragKind.none;
+  ResizeHandle? _activeHandle;
+  PdfPoint? _dragStartPdf;
+  PdfPoint? _dragCurrentPdf;
+  Map<int, PdfAnnotation> _dragInitialAnnotations = const {};
+  PdfRect? _dragInitialSelectionBounds;
+  Set<int> _marqueeBaseSelection = const {};
+  final List<PdfPoint> _activeInkStroke = [];
+  MouseCursor _cursor = SystemMouseCursors.basic;
+
+  // Inline editor state
+  TextEditingController? _inlineTextController;
+  FocusNode? _inlineFocusNode;
+  int? _inlineObjectId;
+
+  double get _scaleX => widget.page.width > 0 ? widget.pageRect.width / widget.page.width : 1.0;
+  double get _scaleY => widget.page.height > 0 ? widget.pageRect.height / widget.page.height : 1.0;
+  double get _pageScale => (_scaleX + _scaleY) / 2;
+
+  PdfPoint _localToPdf(Offset local) => PdfPoint(local.dx / _scaleX, widget.page.height - local.dy / _scaleY);
+
+  Rect _pdfToLocalRect(PdfRect r) {
+    final left = math.min(r.left, r.right) * _scaleX;
+    final right = math.max(r.left, r.right) * _scaleX;
+    final top = (widget.page.height - math.max(r.bottom, r.top)) * _scaleY;
+    final bottom = (widget.page.height - math.min(r.bottom, r.top)) * _scaleY;
+    return Rect.fromLTRB(left, top, right, bottom);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+    unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
+  }
+
+  @override
+  void didUpdateWidget(covariant AnnotationPageOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (oldWidget.page.pageNumber != widget.page.pageNumber) {
+      unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
+    }
+    _syncInlineEditor();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    _disposeInlineEditor();
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    _syncInlineEditor();
+    if (mounted) setState(() {});
+  }
+
+  void _syncInlineEditor() {
+    final editing = widget.controller.inlineEditing;
+    final activeForPage = editing != null && editing.pageNumber == widget.page.pageNumber ? editing.objectId : null;
+    if (activeForPage == _inlineObjectId) return;
+    _disposeInlineEditor();
+    _inlineObjectId = activeForPage;
+    if (activeForPage != null) {
+      final item = widget.controller.findByObjectId(widget.page.pageNumber, activeForPage);
+      final initialText = item?.annotation is PdfFreeTextAnnotation ? (item!.annotation.content ?? '') : '';
+      _inlineTextController = TextEditingController(text: initialText);
+      _inlineFocusNode = FocusNode();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _inlineFocusNode != null) {
+          _inlineFocusNode!.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _disposeInlineEditor() {
+    _inlineTextController?.dispose();
+    _inlineTextController = null;
+    _inlineFocusNode?.dispose();
+    _inlineFocusNode = null;
+    _inlineObjectId = null;
+  }
+
+  bool get _isModifierPressed => HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+
+  Map<ResizeHandle, Offset> _handlePositions(Rect localRect) => {
+    ResizeHandle.topLeft: localRect.topLeft,
+    ResizeHandle.topCenter: Offset(localRect.center.dx, localRect.top),
+    ResizeHandle.topRight: localRect.topRight,
+    ResizeHandle.middleLeft: Offset(localRect.left, localRect.center.dy),
+    ResizeHandle.middleRight: Offset(localRect.right, localRect.center.dy),
+    ResizeHandle.bottomLeft: localRect.bottomLeft,
+    ResizeHandle.bottomCenter: Offset(localRect.center.dx, localRect.bottom),
+    ResizeHandle.bottomRight: localRect.bottomRight,
+  };
+
+  ResizeHandle? _hitTestResizeHandle(Offset local) {
+    final ctrl = widget.controller;
+    if (ctrl.selectionPageNumber != widget.page.pageNumber || ctrl.selectedObjectIds.length != 1) return null;
+    final bounds = ctrl.selectedBounds;
+    if (bounds == null) return null;
+    final localRect = _pdfToLocalRect(bounds);
+    for (final entry in _handlePositions(localRect).entries) {
+      if ((entry.value - local).distance <= 10.0) return entry.key;
+    }
+    return null;
+  }
+
+  MouseCursor _cursorForHandle(ResizeHandle handle) => switch (handle) {
+    ResizeHandle.topLeft || ResizeHandle.bottomRight => SystemMouseCursors.resizeUpLeftDownRight,
+    ResizeHandle.topRight || ResizeHandle.bottomLeft => SystemMouseCursors.resizeUpRightDownLeft,
+    ResizeHandle.topCenter || ResizeHandle.bottomCenter => SystemMouseCursors.resizeUpDown,
+    ResizeHandle.middleLeft || ResizeHandle.middleRight => SystemMouseCursors.resizeLeftRight,
+  };
+
+  void _onHover(PointerHoverEvent event) {
+    final ctrl = widget.controller;
+    final tool = ctrl.effectiveTool;
+    MouseCursor next;
+    if (ctrl.isDrawingTool) {
+      next = tool == AnnotationTool.freeText ? SystemMouseCursors.text : SystemMouseCursors.precise;
+    } else if (tool == AnnotationTool.objectSelect) {
+      final handle = _hitTestResizeHandle(event.localPosition);
+      if (handle != null) {
+        next = _cursorForHandle(handle);
+      } else {
+        final hit = ctrl.hitTest(widget.page.pageNumber, _localToPdf(event.localPosition), tolerance: 6.0 / _pageScale);
+        next = hit != null ? SystemMouseCursors.move : SystemMouseCursors.basic;
+      }
+    } else {
+      next = SystemMouseCursors.basic;
+    }
+    if (next != _cursor) setState(() => _cursor = next);
+  }
+
+  void _onTapDown(TapDownDetails details) {
+    final ctrl = widget.controller;
+    if (ctrl.inlineEditing != null && _inlineTextController != null) {
+      unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+      return;
+    }
+    final tool = ctrl.effectiveTool;
+    final pt = _localToPdf(details.localPosition);
+
+    if (tool == AnnotationTool.note) {
+      const size = 24.0;
+      final rect = PdfRect(
+        (pt.x - size / 2).clamp(0.0, math.max(0.0, widget.page.width - size)),
+        (pt.y + size / 2).clamp(size, widget.page.height),
+        (pt.x + size / 2).clamp(size, widget.page.width),
+        (pt.y - size / 2).clamp(0.0, math.max(0.0, widget.page.height - size)),
+      );
+      unawaited(() async {
+        final id = await ctrl.addAnnotation(
+          widget.page.pageNumber,
+          PdfTextAnnotation(rect: rect, color: ctrl.effectiveStrokeColor, content: ''),
+        );
+        if (id != null && mounted) {
+          ctrl.selectSingle(widget.page.pageNumber, id);
+          ctrl.setTool(AnnotationTool.objectSelect);
+          await widget.onEditNoteDialog(widget.page.pageNumber, id);
+        }
+      }());
+      return;
+    }
+
+    if (tool == AnnotationTool.objectSelect) {
+      final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
+      if (hit != null) {
+        if (_isModifierPressed) {
+          ctrl.toggleSelection(widget.page.pageNumber, hit);
+        } else {
+          ctrl.selectSingle(widget.page.pageNumber, hit);
+        }
+      } else if (!_isModifierPressed) {
+        ctrl.clearSelection();
+      }
+    }
+  }
+
+  void _onDoubleTapDown(TapDownDetails details) {
+    final ctrl = widget.controller;
+    if (ctrl.effectiveTool != AnnotationTool.objectSelect) return;
+    final pt = _localToPdf(details.localPosition);
+    final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
+    if (hit == null) return;
+    final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
+    if (item == null) return;
+    final a = item.annotation;
+    if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
+      ctrl.beginInlineEdit(widget.page.pageNumber, hit);
+    } else if (a is PdfTextAnnotation) {
+      ctrl.selectSingle(widget.page.pageNumber, hit);
+      unawaited(widget.onEditNoteDialog(widget.page.pageNumber, hit));
+    }
+  }
+
+  void _onPanStart(DragStartDetails details) {
+    final ctrl = widget.controller;
+    if (ctrl.inlineEditing != null && _inlineTextController != null) {
+      unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+    }
+    final tool = ctrl.effectiveTool;
+    final pt = _localToPdf(details.localPosition);
+    _dragStartPdf = pt;
+    _dragCurrentPdf = pt;
+
+    if (tool == AnnotationTool.ink) {
+      _dragKind = _DragKind.drawInk;
+      _activeInkStroke
+        ..clear()
+        ..add(pt);
+      setState(() {});
+      return;
+    }
+
+    if (tool == AnnotationTool.rectangle || tool == AnnotationTool.ellipse || tool == AnnotationTool.freeText) {
+      _dragKind = _DragKind.drawShape;
+      setState(() {});
+      return;
+    }
+
+    if (tool == AnnotationTool.objectSelect) {
+      final handle = _hitTestResizeHandle(details.localPosition);
+      if (handle != null && ctrl.selectedObjectIds.length == 1) {
+        final selected = ctrl.selectedAnnotations.single;
+        _dragKind = _DragKind.resizeHandle;
+        _activeHandle = handle;
+        _dragInitialAnnotations = {selected.objectId: selected.annotation};
+        _dragInitialSelectionBounds = selected.annotation.rect;
+        return;
+      }
+
+      final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
+      if (hit != null) {
+        if (ctrl.selectionPageNumber != widget.page.pageNumber || !ctrl.selectedObjectIds.contains(hit)) {
+          if (_isModifierPressed) {
+            ctrl.toggleSelection(widget.page.pageNumber, hit);
+          } else {
+            ctrl.selectSingle(widget.page.pageNumber, hit);
+          }
+        }
+        _dragKind = _DragKind.moveSelection;
+        _dragInitialAnnotations = {for (final item in ctrl.selectedAnnotations) item.objectId: item.annotation};
+        _dragInitialSelectionBounds = ctrl.selectedBounds;
+        return;
+      }
+
+      // Empty page drag -> continuous marquee selection.
+      _dragKind = _DragKind.marquee;
+      _marqueeBaseSelection = _isModifierPressed && ctrl.selectionPageNumber == widget.page.pageNumber
+          ? Set<int>.of(ctrl.selectedObjectIds)
+          : <int>{};
+      if (!_isModifierPressed) ctrl.clearSelection();
+      setState(() {});
+    }
+  }
+
+  void _onPanUpdate(DragUpdateDetails details) {
+    final ctrl = widget.controller;
+    final pt = _localToPdf(details.localPosition);
+    _dragCurrentPdf = pt;
+    final start = _dragStartPdf;
+    if (start == null) return;
+
+    switch (_dragKind) {
+      case _DragKind.none:
+        return;
+
+      case _DragKind.drawInk:
+        if (_activeInkStroke.isEmpty ||
+            math.sqrt(math.pow(pt.x - _activeInkStroke.last.x, 2) + math.pow(pt.y - _activeInkStroke.last.y, 2)) >=
+                1.5 / _pageScale) {
+          _activeInkStroke.add(pt);
+          setState(() {});
+        }
+
+      case _DragKind.drawShape:
+        final rawRect = PdfRect(
+          math.min(start.x, pt.x),
+          math.max(start.y, pt.y),
+          math.max(start.x, pt.x),
+          math.min(start.y, pt.y),
+        );
+        final snap = ctrl.computeSnap(
+          widget.page.pageNumber,
+          rawRect,
+          excludeObjectIds: const {},
+          threshold: 6.0 / _pageScale,
+        );
+        _dragCurrentPdf = PdfPoint(pt.x + snap.dx, pt.y + snap.dy);
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, const {}, guides: snap.guides);
+        setState(() {});
+
+      case _DragKind.moveSelection:
+        final baseBounds = _dragInitialSelectionBounds;
+        if (baseBounds == null) return;
+        var dx = pt.x - start.x;
+        var dy = pt.y - start.y;
+        final tentative = PdfRect(
+          baseBounds.left + dx,
+          baseBounds.top + dy,
+          baseBounds.right + dx,
+          baseBounds.bottom + dy,
+        );
+        final snap = ctrl.computeSnap(
+          widget.page.pageNumber,
+          tentative,
+          excludeObjectIds: _dragInitialAnnotations.keys.toSet(),
+          threshold: 6.0 / _pageScale,
+        );
+        dx += snap.dx;
+        dy += snap.dy;
+        final overrides = <int, PdfAnnotation>{};
+        for (final entry in _dragInitialAnnotations.entries) {
+          overrides[entry.key] = AnnotationEditorController.translateAnnotation(
+            entry.value,
+            dx,
+            dy,
+            pageWidth: widget.page.width,
+            pageHeight: widget.page.height,
+          );
+        }
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, overrides, guides: snap.guides);
+
+      case _DragKind.resizeHandle:
+        final handle = _activeHandle;
+        final baseBounds = _dragInitialSelectionBounds;
+        if (handle == null || baseBounds == null || _dragInitialAnnotations.isEmpty) return;
+        final entry = _dragInitialAnnotations.entries.single;
+        final resizedRect = _computeResizedRect(baseBounds, handle, pt);
+        final snap = ctrl.computeSnap(
+          widget.page.pageNumber,
+          resizedRect,
+          excludeObjectIds: {entry.key},
+          threshold: 6.0 / _pageScale,
+        );
+        final snappedRect = _applyHandleSnap(resizedRect, handle, snap.dx, snap.dy);
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, {
+          entry.key: AnnotationEditorController.resizeAnnotation(entry.value, snappedRect),
+        }, guides: snap.guides);
+
+      case _DragKind.marquee:
+        final marquee = PdfRect(
+          math.min(start.x, pt.x),
+          math.max(start.y, pt.y),
+          math.max(start.x, pt.x),
+          math.min(start.y, pt.y),
+        );
+        final hits = ctrl.hitTestMarquee(widget.page.pageNumber, marquee, tolerance: 4.0 / _pageScale);
+        ctrl.setSelection(widget.page.pageNumber, {..._marqueeBaseSelection, ...hits});
+        setState(() {});
+    }
+  }
+
+  void _onPanEnd(DragEndDetails details) {
+    final ctrl = widget.controller;
+    final kind = _dragKind;
+    final start = _dragStartPdf;
+    final end = _dragCurrentPdf;
+    _dragKind = _DragKind.none;
+    _activeHandle = null;
+    _dragStartPdf = null;
+    _dragCurrentPdf = null;
+    _dragInitialAnnotations = const {};
+    _dragInitialSelectionBounds = null;
+    ctrl.clearSnapGuides();
+
+    switch (kind) {
+      case _DragKind.none:
+      case _DragKind.marquee:
+        setState(() {});
+        return;
+
+      case _DragKind.moveSelection:
+      case _DragKind.resizeHandle:
+        unawaited(ctrl.commitLivePreview());
+        return;
+
+      case _DragKind.drawInk:
+        final points = List<PdfPoint>.of(_activeInkStroke);
+        _activeInkStroke.clear();
+        setState(() {});
+        if (points.length >= 2) {
+          unawaited(
+            ctrl.addAnnotation(
+              widget.page.pageNumber,
+              PdfInkAnnotation(strokes: [points], borderWidth: ctrl.borderWidth, color: ctrl.effectiveStrokeColor),
+            ),
+          );
+        }
+        return;
+
+      case _DragKind.drawShape:
+        setState(() {});
+        if (start == null || end == null) return;
+        var rect = PdfRect(
+          math.min(start.x, end.x).clamp(0.0, widget.page.width),
+          math.max(start.y, end.y).clamp(0.0, widget.page.height),
+          math.max(start.x, end.x).clamp(0.0, widget.page.width),
+          math.min(start.y, end.y).clamp(0.0, widget.page.height),
+        );
+        final tool = ctrl.effectiveTool;
+        if (tool == AnnotationTool.freeText && (rect.width.abs() < 12 || rect.height.abs() < 12)) {
+          // Click-to-place FreeText with comfortable default box.
+          const w = 180.0;
+          const h = 44.0;
+          rect = PdfRect(
+            start.x.clamp(0.0, math.max(0.0, widget.page.width - w)),
+            start.y.clamp(h, widget.page.height),
+            (start.x + w).clamp(w, widget.page.width),
+            (start.y - h).clamp(0.0, math.max(0.0, widget.page.height - h)),
+          );
+        } else if (rect.width.abs() < 4 || rect.height.abs() < 4) {
+          return;
+        }
+
+        if (tool == AnnotationTool.rectangle || tool == AnnotationTool.ellipse) {
+          unawaited(() async {
+            final id = await ctrl.addAnnotation(
+              widget.page.pageNumber,
+              PdfShapeAnnotation(
+                shapeType: tool == AnnotationTool.rectangle
+                    ? PdfShapeAnnotationType.square
+                    : PdfShapeAnnotationType.circle,
+                rect: rect,
+                borderWidth: ctrl.borderWidth,
+                color: ctrl.effectiveStrokeColor,
+                interiorColor: ctrl.effectiveFillColor,
+              ),
+            );
+            if (id != null && mounted) {
+              ctrl.selectSingle(widget.page.pageNumber, id);
+              ctrl.setTool(AnnotationTool.objectSelect);
+            }
+          }());
+        } else if (tool == AnnotationTool.freeText) {
+          unawaited(() async {
+            final id = await ctrl.addAnnotation(
+              widget.page.pageNumber,
+              PdfFreeTextAnnotation(
+                rect: rect,
+                content: '',
+                fontSize: ctrl.fontSize,
+                textColor: ctrl.effectiveTextColor,
+                color: ctrl.effectiveStrokeColor,
+                interiorColor: ctrl.effectiveFillColor,
+                borderWidth: ctrl.borderWidth,
+                textAlign: ctrl.textAlign,
+                textVerticalAlign: ctrl.textVerticalAlign,
+              ),
+            );
+            if (id != null && mounted) {
+              ctrl.setTool(AnnotationTool.objectSelect);
+              ctrl.beginInlineEdit(widget.page.pageNumber, id);
+            }
+          }());
+        }
+    }
+  }
+
+  PdfRect _computeResizedRect(PdfRect base, ResizeHandle handle, PdfPoint pt) {
+    var l = math.min(base.left, base.right);
+    var r = math.max(base.left, base.right);
+    var b = math.min(base.bottom, base.top);
+    var t = math.max(base.bottom, base.top);
+    const minSize = 8.0;
+
+    switch (handle) {
+      case ResizeHandle.topLeft:
+        l = math.min(pt.x, r - minSize);
+        t = math.max(pt.y, b + minSize);
+      case ResizeHandle.topCenter:
+        t = math.max(pt.y, b + minSize);
+      case ResizeHandle.topRight:
+        r = math.max(pt.x, l + minSize);
+        t = math.max(pt.y, b + minSize);
+      case ResizeHandle.middleLeft:
+        l = math.min(pt.x, r - minSize);
+      case ResizeHandle.middleRight:
+        r = math.max(pt.x, l + minSize);
+      case ResizeHandle.bottomLeft:
+        l = math.min(pt.x, r - minSize);
+        b = math.min(pt.y, t - minSize);
+      case ResizeHandle.bottomCenter:
+        b = math.min(pt.y, t - minSize);
+      case ResizeHandle.bottomRight:
+        r = math.max(pt.x, l + minSize);
+        b = math.min(pt.y, t - minSize);
+    }
+    return PdfRect(
+      l.clamp(0.0, widget.page.width),
+      t.clamp(0.0, widget.page.height),
+      r.clamp(0.0, widget.page.width),
+      b.clamp(0.0, widget.page.height),
+    );
+  }
+
+  PdfRect _applyHandleSnap(PdfRect rect, ResizeHandle handle, double dx, double dy) {
+    var l = rect.left;
+    var t = rect.top;
+    var r = rect.right;
+    var b = rect.bottom;
+    if (handle == ResizeHandle.topLeft || handle == ResizeHandle.middleLeft || handle == ResizeHandle.bottomLeft) {
+      l += dx;
+    } else if (handle == ResizeHandle.topRight ||
+        handle == ResizeHandle.middleRight ||
+        handle == ResizeHandle.bottomRight) {
+      r += dx;
+    }
+    if (handle == ResizeHandle.topLeft || handle == ResizeHandle.topCenter || handle == ResizeHandle.topRight) {
+      t += dy;
+    } else if (handle == ResizeHandle.bottomLeft ||
+        handle == ResizeHandle.bottomCenter ||
+        handle == ResizeHandle.bottomRight) {
+      b += dy;
+    }
+    return PdfRect(l, t, r, b);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final items = ctrl.annotationsForPage(widget.page.pageNumber);
+
+    // Normal viewing mode: PDFium renders real annotations; only expose Note click targets.
+    if (!ctrl.interactiveRenderingActive) {
+      final notes = [
+        for (final item in items)
+          if (item.annotation is PdfTextAnnotation) item,
+      ];
+      if (notes.isEmpty) return const SizedBox.shrink();
+      return Stack(
+        children: [
+          for (final item in notes)
+            Positioned.fromRect(
+              rect: _pdfToLocalRect(item.annotation.rect!).inflate(4),
+              child: PdfOverlayInteractionRegion(
+                onTap: (_) {
+                  ctrl.toggleNotePopup(widget.page.pageNumber, item.objectId);
+                  return true;
+                },
+                child: const MouseRegion(cursor: SystemMouseCursors.click, child: SizedBox.expand()),
+              ),
+            ),
+        ],
+      );
+    }
+
+    final isTextSelect = ctrl.effectiveTool == AnnotationTool.textSelect;
+    final selectedIds = ctrl.selectionPageNumber == widget.page.pageNumber ? ctrl.selectedObjectIds : const <int>{};
+    final editingObjectId = ctrl.inlineEditing?.pageNumber == widget.page.pageNumber
+        ? ctrl.inlineEditing!.objectId
+        : null;
+
+    final vectorLayer = CustomPaint(
+      size: widget.pageRect.size,
+      painter: _VectorAnnotationsPainter(
+        page: widget.page,
+        pageSize: widget.pageRect.size,
+        items: items,
+        selectedIds: selectedIds,
+        inlineEditingObjectId: editingObjectId,
+        snapGuides: ctrl.snapGuidesForPage(widget.page.pageNumber),
+        marqueeRect: _dragKind == _DragKind.marquee && _dragStartPdf != null && _dragCurrentPdf != null
+            ? _pdfToLocalRect(
+                PdfRect(
+                  math.min(_dragStartPdf!.x, _dragCurrentPdf!.x),
+                  math.max(_dragStartPdf!.y, _dragCurrentPdf!.y),
+                  math.max(_dragStartPdf!.x, _dragCurrentPdf!.x),
+                  math.min(_dragStartPdf!.y, _dragCurrentPdf!.y),
+                ),
+              )
+            : null,
+        drawShapeRect: _dragKind == _DragKind.drawShape && _dragStartPdf != null && _dragCurrentPdf != null
+            ? _pdfToLocalRect(
+                PdfRect(
+                  math.min(_dragStartPdf!.x, _dragCurrentPdf!.x),
+                  math.max(_dragStartPdf!.y, _dragCurrentPdf!.y),
+                  math.max(_dragStartPdf!.x, _dragCurrentPdf!.x),
+                  math.min(_dragStartPdf!.y, _dragCurrentPdf!.y),
+                ),
+              )
+            : null,
+        drawTool: ctrl.effectiveTool,
+        activeInkPoints: [
+          for (final pt in _activeInkStroke) Offset(pt.x * _scaleX, (widget.page.height - pt.y) * _scaleY),
+        ],
+        previewStrokeColor: Color(ctrl.effectiveStrokeColor),
+        previewFillColor: ctrl.effectiveFillColor != null ? Color(ctrl.effectiveFillColor!) : null,
+        previewStrokeWidth: math.max(1.0, ctrl.borderWidth * _pageScale),
+      ),
+    );
+
+    Widget? inlineEditorWidget;
+    if (editingObjectId != null && _inlineTextController != null && _inlineFocusNode != null) {
+      final editingItem = ctrl.findByObjectId(widget.page.pageNumber, editingObjectId);
+      if (editingItem?.annotation.rect != null) {
+        final a = editingItem!.annotation;
+        final localRect = _pdfToLocalRect(a.rect!);
+        final ft = a is PdfFreeTextAnnotation ? a : null;
+        final sq = a is PdfShapeAnnotation ? a : null;
+        final fillInt = ft?.interiorColor ?? sq?.interiorColor;
+        final strokeInt = a.color;
+        final borderW = (ft?.borderWidth ?? sq?.borderWidth ?? 0.0) * _pageScale;
+        final textCol = Color(ft?.textColor ?? ctrl.effectiveTextColor);
+        final fSize = (ft?.fontSize ?? ctrl.fontSize) * _pageScale;
+        final hAlign = switch (ft?.textAlign ?? ctrl.textAlign) {
+          PdfTextAlignment.center => TextAlign.center,
+          PdfTextAlignment.right => TextAlign.right,
+          PdfTextAlignment.left => TextAlign.left,
+        };
+        final vAlign = switch (ft?.textVerticalAlign ?? ctrl.textVerticalAlign) {
+          PdfTextVerticalAlignment.middle => Alignment.center,
+          PdfTextVerticalAlignment.bottom => Alignment.bottomCenter,
+          PdfTextVerticalAlignment.top => Alignment.topCenter,
+        };
+
+        inlineEditorWidget = Positioned.fromRect(
+          rect: localRect,
+          child: Focus(
+            onKeyEvent: (node, event) {
+              if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+                ctrl.cancelInlineEdit();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                color: fillInt != null ? Color(0xFF000000 | (fillInt & 0x00FFFFFF)) : Colors.white,
+                border: Border.all(
+                  color: strokeInt != null ? Color(strokeInt) : const Color(0xFF2563EB),
+                  width: math.max(1.5, borderW),
+                ),
+              ),
+              padding: EdgeInsets.all(3.0 * _pageScale),
+              alignment: vAlign,
+              child: TextField(
+                controller: _inlineTextController,
+                focusNode: _inlineFocusNode,
+                maxLines: null,
+                textAlign: hAlign,
+                style: TextStyle(color: textCol, fontSize: fSize, height: 1.2),
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                  hintText: 'Type text...',
+                ),
+                onTapOutside: (_) {
+                  if (_inlineTextController != null) {
+                    unawaited(ctrl.commitInlineEdit(_inlineTextController!.text));
+                  }
+                },
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (isTextSelect)
+          Positioned.fill(child: IgnorePointer(child: vectorLayer))
+        else
+          Positioned.fill(
+            child: MouseRegion(
+              cursor: _cursor,
+              onHover: _onHover,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapDown: _onTapDown,
+                onDoubleTapDown: _onDoubleTapDown,
+                onDoubleTap: () {},
+                onPanStart: _onPanStart,
+                onPanUpdate: _onPanUpdate,
+                onPanEnd: _onPanEnd,
+                child: vectorLayer,
+              ),
+            ),
+          ),
+        ?inlineEditorWidget,
+      ],
+    );
+  }
+}
+
+class _VectorAnnotationsPainter extends CustomPainter {
+  _VectorAnnotationsPainter({
+    required this.page,
+    required this.pageSize,
+    required this.items,
+    required this.selectedIds,
+    required this.inlineEditingObjectId,
+    required this.snapGuides,
+    required this.marqueeRect,
+    required this.drawShapeRect,
+    required this.drawTool,
+    required this.activeInkPoints,
+    required this.previewStrokeColor,
+    required this.previewFillColor,
+    required this.previewStrokeWidth,
+  });
+
+  final PdfPage page;
+  final Size pageSize;
+  final List<({int objectId, PdfAnnotation annotation})> items;
+  final Set<int> selectedIds;
+  final int? inlineEditingObjectId;
+  final List<SnapGuide> snapGuides;
+  final Rect? marqueeRect;
+  final Rect? drawShapeRect;
+  final AnnotationTool drawTool;
+  final List<Offset> activeInkPoints;
+  final Color previewStrokeColor;
+  final Color? previewFillColor;
+  final double previewStrokeWidth;
+
+  double get _scaleX => page.width > 0 ? pageSize.width / page.width : 1.0;
+  double get _scaleY => page.height > 0 ? pageSize.height / page.height : 1.0;
+  double get _scale => (_scaleX + _scaleY) / 2;
+
+  Rect _toLocal(PdfRect r) => Rect.fromLTRB(
+    math.min(r.left, r.right) * _scaleX,
+    (page.height - math.max(r.bottom, r.top)) * _scaleY,
+    math.max(r.left, r.right) * _scaleX,
+    (page.height - math.min(r.bottom, r.top)) * _scaleY,
+  );
+
+  Offset _toLocalPt(PdfPoint pt) => Offset(pt.x * _scaleX, (page.height - pt.y) * _scaleY);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 1. Paint all annotations in point-space.
+    for (final item in items) {
+      if (item.objectId == inlineEditingObjectId) continue;
+      _paintAnnotation(canvas, item.annotation);
+    }
+
+    // 2. Paint active creation preview.
+    if (drawShapeRect != null) {
+      if (previewFillColor != null) {
+        final fillPaint = Paint()
+          ..color = previewFillColor!
+          ..style = PaintingStyle.fill;
+        if (drawTool == AnnotationTool.ellipse) {
+          canvas.drawOval(drawShapeRect!, fillPaint);
+        } else {
+          canvas.drawRect(drawShapeRect!, fillPaint);
+        }
+      }
+      final strokePaint = Paint()
+        ..color = previewStrokeColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = previewStrokeWidth;
+      if (drawTool == AnnotationTool.ellipse) {
+        canvas.drawOval(drawShapeRect!, strokePaint);
+      } else {
+        canvas.drawRect(drawShapeRect!, strokePaint);
+      }
+    }
+    if (activeInkPoints.length >= 2) {
+      final path = Path()..moveTo(activeInkPoints.first.dx, activeInkPoints.first.dy);
+      for (var i = 1; i < activeInkPoints.length; i++) {
+        path.lineTo(activeInkPoints[i].dx, activeInkPoints[i].dy);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = previewStrokeColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = previewStrokeWidth
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // 3. Paint magenta snap alignment guides.
+    if (snapGuides.isNotEmpty) {
+      final guidePaint = Paint()
+        ..color = const Color(0xFFEC4899)
+        ..strokeWidth = 1.0;
+      for (final g in snapGuides) {
+        if (g.isVertical) {
+          final x = g.coordinate * _scaleX;
+          canvas.drawLine(Offset(x, 0), Offset(x, size.height), guidePaint);
+        } else {
+          final y = (page.height - g.coordinate) * _scaleY;
+          canvas.drawLine(Offset(0, y), Offset(size.width, y), guidePaint);
+        }
+      }
+    }
+
+    // 4. Paint selection boxes & 8 handles (for single selection).
+    if (selectedIds.isNotEmpty) {
+      final selectedItems = [
+        for (final i in items)
+          if (selectedIds.contains(i.objectId)) i,
+      ];
+      final selPaint = Paint()
+        ..color = const Color(0xFF2563EB)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5;
+      for (final s in selectedItems) {
+        final r = s.annotation.rect;
+        if (r == null) continue;
+        final lr = _toLocal(r);
+        canvas.drawRect(lr, selPaint);
+        if (selectedItems.length == 1 && s.objectId != inlineEditingObjectId) {
+          final handles = [
+            lr.topLeft,
+            Offset(lr.center.dx, lr.top),
+            lr.topRight,
+            Offset(lr.left, lr.center.dy),
+            Offset(lr.right, lr.center.dy),
+            lr.bottomLeft,
+            Offset(lr.center.dx, lr.bottom),
+            lr.bottomRight,
+          ];
+          final fill = Paint()..color = Colors.white;
+          final border = Paint()
+            ..color = const Color(0xFF2563EB)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.6;
+          for (final h in handles) {
+            canvas.drawCircle(h, 4.5, fill);
+            canvas.drawCircle(h, 4.5, border);
+          }
+        }
+      }
+    }
+
+    // 5. Paint marquee selection rectangle.
+    if (marqueeRect != null) {
+      canvas.drawRect(marqueeRect!, Paint()..color = const Color(0x222563EB));
+      canvas.drawRect(
+        marqueeRect!,
+        Paint()
+          ..color = const Color(0xFF2563EB)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+    }
+  }
+
+  void _paintAnnotation(Canvas canvas, PdfAnnotation a) {
+    switch (a) {
+      case PdfShapeAnnotation():
+        final lr = _toLocal(a.rect);
+        if (a.interiorColor != null) {
+          final fill = Paint()
+            ..color = Color(a.interiorColor!)
+            ..style = PaintingStyle.fill;
+          if (a.shapeType == PdfShapeAnnotationType.circle) {
+            canvas.drawOval(lr, fill);
+          } else {
+            canvas.drawRect(lr, fill);
+          }
+        }
+        if (a.color != null && a.borderWidth > 0) {
+          final stroke = Paint()
+            ..color = Color(a.color!)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = math.max(1.0, a.borderWidth * _scale);
+          if (a.shapeType == PdfShapeAnnotationType.circle) {
+            canvas.drawOval(lr, stroke);
+          } else {
+            canvas.drawRect(lr, stroke);
+          }
+        }
+
+      case PdfFreeTextAnnotation():
+        final lr = _toLocal(a.rect);
+        if (a.interiorColor != null) {
+          canvas.drawRect(lr, Paint()..color = Color(a.interiorColor!));
+        }
+        if (a.color != null && a.borderWidth > 0) {
+          canvas.drawRect(
+            lr,
+            Paint()
+              ..color = Color(a.color!)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.0, a.borderWidth * _scale),
+          );
+        }
+        final text = a.content ?? '';
+        if (text.isNotEmpty) {
+          final pad = (a.borderWidth + 3.0) * _scale;
+          final innerW = math.max(1.0, lr.width - pad * 2);
+          final innerH = math.max(1.0, lr.height - pad * 2);
+          final tp = TextPainter(
+            text: TextSpan(
+              text: text,
+              style: TextStyle(color: Color(a.textColor ?? 0xFF000000), fontSize: a.fontSize * _scale, height: 1.2),
+            ),
+            textDirection: TextDirection.ltr,
+            textAlign: switch (a.textAlign) {
+              PdfTextAlignment.center => TextAlign.center,
+              PdfTextAlignment.right => TextAlign.right,
+              PdfTextAlignment.left => TextAlign.left,
+            },
+          )..layout(minWidth: innerW, maxWidth: innerW);
+          final dy = switch (a.textVerticalAlign) {
+            PdfTextVerticalAlignment.top => 0.0,
+            PdfTextVerticalAlignment.middle => math.max(0.0, (innerH - tp.height) / 2),
+            PdfTextVerticalAlignment.bottom => math.max(0.0, innerH - tp.height),
+          };
+          canvas.save();
+          canvas.clipRect(lr);
+          tp.paint(canvas, Offset(lr.left + pad, lr.top + pad + dy));
+          canvas.restore();
+        }
+
+      case PdfInkAnnotation():
+        final paint = Paint()
+          ..color = Color(a.color ?? 0xFFE53935)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.0, a.borderWidth * _scale)
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round;
+        for (final stroke in a.strokes) {
+          if (stroke.isEmpty) continue;
+          if (stroke.length == 1) {
+            canvas.drawCircle(_toLocalPt(stroke.first), paint.strokeWidth / 2, paint..style = PaintingStyle.fill);
+            paint.style = PaintingStyle.stroke;
+            continue;
+          }
+          final path = Path();
+          final p0 = _toLocalPt(stroke.first);
+          path.moveTo(p0.dx, p0.dy);
+          for (var i = 1; i < stroke.length; i++) {
+            final p = _toLocalPt(stroke[i]);
+            path.lineTo(p.dx, p.dy);
+          }
+          canvas.drawPath(path, paint);
+        }
+
+      case PdfTextMarkupAnnotation():
+        final baseColor = Color(a.color ?? 0x66FBC02D);
+        for (final qr in a.rects) {
+          final lr = _toLocal(qr);
+          switch (a.markupType) {
+            case PdfTextMarkupType.highlight:
+              canvas.drawRect(
+                lr,
+                Paint()
+                  ..color = baseColor.withValues(alpha: (baseColor.a * 0.65).clamp(0.2, 0.55))
+                  ..blendMode = BlendMode.multiply,
+              );
+            case PdfTextMarkupType.underline:
+              canvas.drawLine(
+                Offset(lr.left, lr.bottom),
+                Offset(lr.right, lr.bottom),
+                Paint()
+                  ..color = baseColor
+                  ..strokeWidth = math.max(1.5, 1.5 * _scale),
+              );
+            case PdfTextMarkupType.strikeOut:
+              canvas.drawLine(
+                Offset(lr.left, lr.center.dy),
+                Offset(lr.right, lr.center.dy),
+                Paint()
+                  ..color = baseColor
+                  ..strokeWidth = math.max(1.5, 1.5 * _scale),
+              );
+            case PdfTextMarkupType.squiggly:
+              final path = Path()..moveTo(lr.left, lr.bottom);
+              final step = math.max(3.0, 3.0 * _scale);
+              final amp = math.max(1.5, 1.5 * _scale);
+              var x = lr.left;
+              var up = true;
+              while (x < lr.right) {
+                x = math.min(lr.right, x + step);
+                path.lineTo(x, lr.bottom + (up ? -amp : amp));
+                up = !up;
+              }
+              canvas.drawPath(
+                path,
+                Paint()
+                  ..color = baseColor
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = math.max(1.2, 1.2 * _scale),
+              );
+          }
+        }
+
+      case PdfTextAnnotation():
+        final lr = _toLocal(a.rect);
+        final rrect = RRect.fromRectAndRadius(lr, Radius.circular(math.max(3.0, 4.0 * _scale)));
+        canvas.drawRRect(rrect, Paint()..color = Color(a.color ?? 0xFFFBC02D));
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.45)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2,
+        );
+        // Subtle inner lines resembling a sticky note icon.
+        final linePaint = Paint()
+          ..color = Colors.black.withValues(alpha: 0.5)
+          ..strokeWidth = math.max(1.0, 1.2 * _scale);
+        final pad = lr.width * 0.22;
+        if (lr.width > 10 && lr.height > 10) {
+          canvas.drawLine(
+            Offset(lr.left + pad, lr.top + lr.height * 0.38),
+            Offset(lr.right - pad, lr.top + lr.height * 0.38),
+            linePaint,
+          );
+          canvas.drawLine(
+            Offset(lr.left + pad, lr.top + lr.height * 0.62),
+            Offset(lr.right - pad * 1.4, lr.top + lr.height * 0.62),
+            linePaint,
+          );
+        }
+
+      case PdfUnknownAnnotation():
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _VectorAnnotationsPainter oldDelegate) => true;
+}
