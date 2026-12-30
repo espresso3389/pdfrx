@@ -95,7 +95,7 @@ const List<double> kAnnotationThicknessPresets = [1, 2, 3, 4, 6, 8];
 const List<double> kAnnotationOpacityPresets = [0.25, 0.5, 0.75, 1.0];
 const List<double> kAnnotationFontSizePresets = [10, 12, 14, 18, 24, 32];
 
-enum _HistoryOpType { add, update, remove }
+enum _HistoryOpType { add, update, replace, remove }
 
 class _HistoryOp {
   _HistoryOp({required this.type, required this.pageNumber, required this.objectId, this.before, this.after});
@@ -145,11 +145,19 @@ class AnnotationEditorController extends ChangeNotifier {
   PdfTextVerticalAlignment _textVerticalAlign = PdfTextVerticalAlignment.top;
   final List<int> _recentCustomColors = [];
 
-  // Per-page cached annotations & stable object IDs for Undo/Redo tracking.
+  // Per-page cached annotations & stable object IDs backed by PDF /NM names.
   final Map<int, List<PdfAnnotation>> _annotationsByPage = {};
   final Map<int, List<int>> _objectIdsByPage = {};
+  final Map<String, int> _nameToObjectId = {};
   final Set<int> _loadingPages = {};
   int _nextObjectId = 1;
+  int _nextNameCounter = 1;
+  final math.Random _nameRandom = math.Random.secure();
+
+  // Single serial queue for all PDF annotation reads/writes so concurrent UI
+  // events never race on PDF /Annots indices or shadow caches.
+  Future<void> _mutationQueue = Future.value();
+  int _activeMutations = 0;
 
   // Multi-selection on a single active page (or across pages).
   int? _selectionPageNumber;
@@ -236,6 +244,95 @@ class AnnotationEditorController extends ChangeNotifier {
   bool get hasLivePreview => _liveOverrides.isNotEmpty;
   bool get isCommittingInline => _pendingInlineCommit != null;
 
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _activeMutations++;
+    _mutationQueue = _mutationQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      } finally {
+        _activeMutations--;
+      }
+    });
+    return completer.future;
+  }
+
+  String _generateAnnotationName() {
+    final salt = _nameRandom.nextInt(0x100000000).toRadixString(16).padLeft(8, '0');
+    return 'pdfrx-viewer-${_nextNameCounter++}-$salt';
+  }
+
+  PdfAnnotation _withName(PdfAnnotation annotation, String name) {
+    switch (annotation) {
+      case PdfShapeAnnotation():
+        return PdfShapeAnnotation(
+          index: annotation.index,
+          name: name,
+          shapeType: annotation.shapeType,
+          rect: annotation.rect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          interiorColor: annotation.interiorColor,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfFreeTextAnnotation():
+        return annotation.copyWith(name: name);
+      case PdfTextAnnotation():
+        return PdfTextAnnotation(
+          index: annotation.index,
+          name: name,
+          rect: annotation.rect,
+          iconName: annotation.iconName,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfInkAnnotation():
+        return PdfInkAnnotation(
+          index: annotation.index,
+          name: name,
+          strokes: annotation.strokes,
+          rect: annotation.rect,
+          borderWidth: annotation.borderWidth,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfTextMarkupAnnotation():
+        return PdfTextMarkupAnnotation(
+          index: annotation.index,
+          name: name,
+          markupType: annotation.markupType,
+          rects: annotation.rects,
+          rect: annotation.rect,
+          color: annotation.color,
+          flags: annotation.flags,
+          title: annotation.title,
+          content: annotation.content,
+          subject: annotation.subject,
+          modificationDate: annotation.modificationDate,
+          creationDate: annotation.creationDate,
+        );
+      case PdfUnknownAnnotation():
+        return annotation;
+    }
+  }
+
   List<SnapGuide> snapGuidesForPage(int pageNumber) => _snapGuidesPageNumber == pageNumber ? _snapGuides : const [];
 
   static int _withAlpha(int rgb, double opacity) {
@@ -253,6 +350,7 @@ class AnnotationEditorController extends ChangeNotifier {
     _freeTextFontResolver = fontManager != null ? _createViewerFreeTextFontResolver(fontManager!) : null;
     _annotationsByPage.clear();
     _objectIdsByPage.clear();
+    _nameToObjectId.clear();
     _loadingPages.clear();
     _liveOverrides.clear();
     _snapGuides = const [];
@@ -282,6 +380,7 @@ class AnnotationEditorController extends ChangeNotifier {
       if (structureChanged) {
         _annotationsByPage.clear();
         _objectIdsByPage.clear();
+        _nameToObjectId.clear();
         _loadingPages.clear();
         _liveOverrides.clear();
         _selectedObjectIds.clear();
@@ -327,7 +426,8 @@ class AnnotationEditorController extends ChangeNotifier {
   }
 
   /// Opens or closes the top annotation toolbar.
-  /// Opening enters `objectSelect`; closing flushes any active inline edit first.
+  /// Opening enters `objectSelect`; closing flushes any active inline edit and
+  /// awaits all queued PDF mutations before switching back to PDF raster rendering.
   void setToolbarOpen(bool open) {
     if (_toolbarOpen == open) return;
     if (!open && _inlineEditing != null) {
@@ -337,9 +437,9 @@ class AnnotationEditorController extends ChangeNotifier {
         return;
       }
     }
-    if (!open && _pendingInlineCommit != null) {
+    if (!open && (_pendingInlineCommit != null || _activeMutations > 0)) {
       unawaited(
-        _pendingInlineCommit!.whenComplete(() {
+        _mutationQueue.whenComplete(() {
           if (_toolbarOpen) _finishCloseToolbar();
         }),
       );
@@ -357,7 +457,8 @@ class AnnotationEditorController extends ChangeNotifier {
 
   Future<void> _commitInlineAndCloseToolbar(String text) async {
     await commitInlineEdit(text);
-    _finishCloseToolbar();
+    await _mutationQueue;
+    if (_toolbarOpen) _finishCloseToolbar();
   }
 
   void _finishCloseToolbar() {
@@ -633,22 +734,16 @@ class AnnotationEditorController extends ChangeNotifier {
     await reloadPage(pageNumber);
   }
 
-  Future<void> reloadPage(int pageNumber) async {
+  Future<void> reloadPage(int pageNumber) => _enqueue(() => _reloadPageUnqueued(pageNumber));
+
+  Future<void> _reloadPageUnqueued(int pageNumber) async {
     final doc = _document;
     if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final page = doc.pages[pageNumber - 1];
     if (!page.supportsAnnotationEditing) return;
     _loadingPages.add(pageNumber);
     try {
-      final loaded = await page.loadAnnotations();
-      if (!identical(_document, doc)) return;
-      final existingIds = _objectIdsByPage[pageNumber];
-      final newIds = <int>[
-        for (var i = 0; i < loaded.length; i++)
-          if (existingIds != null && i < existingIds.length) existingIds[i] else _nextObjectId++,
-      ];
-      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(loaded);
-      _objectIdsByPage[pageNumber] = newIds;
+      await _syncPageFromPdf(pageNumber);
     } catch (e) {
       debugPrint('Failed to load annotations for page $pageNumber: $e');
       _annotationsByPage.putIfAbsent(pageNumber, () => []);
@@ -913,6 +1008,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfShapeAnnotation():
         return PdfShapeAnnotation(
           index: base.index,
+          name: base.name,
           shapeType: base.shapeType,
           rect: base.rect,
           borderWidth: borderWidth ?? base.borderWidth,
@@ -939,6 +1035,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfInkAnnotation():
         return PdfInkAnnotation(
           index: base.index,
+          name: base.name,
           strokes: base.strokes,
           rect: base.rect,
           borderWidth: borderWidth ?? base.borderWidth,
@@ -953,6 +1050,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfTextMarkupAnnotation():
         return PdfTextMarkupAnnotation(
           index: base.index,
+          name: base.name,
           markupType: base.markupType,
           rects: base.rects,
           rect: base.rect,
@@ -967,6 +1065,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfTextAnnotation():
         return PdfTextAnnotation(
           index: base.index,
+          name: base.name,
           rect: base.rect,
           iconName: base.iconName,
           color: recolor(base.color, strokeRgb, opacity),
@@ -1021,86 +1120,104 @@ class AnnotationEditorController extends ChangeNotifier {
     final target = _inlineEditing;
     if (target == null) return;
     _inlineEditing = null;
-    final base = _baseAnnotation(target.pageNumber, target.objectId);
-    if (base == null) {
+
+    final previewBase = _baseAnnotation(target.pageNumber, target.objectId);
+    if (previewBase == null) {
       notifyListeners();
       return;
     }
 
     final trimmed = text.trim();
-    if (base is PdfShapeAnnotation && base.shapeType == PdfShapeAnnotationType.square) {
+    if (previewBase is PdfShapeAnnotation && previewBase.shapeType == PdfShapeAnnotationType.square) {
       if (trimmed.isEmpty) {
         notifyListeners();
         return;
       }
-      // Optimistically render the typed text immediately while fonts/PDF update run.
+      final stableName = (previewBase.name != null && previewBase.name!.isNotEmpty)
+          ? previewBase.name!
+          : _generateAnnotationName();
+      _nameToObjectId[stableName] = target.objectId;
       final optimistic = PdfFreeTextAnnotation(
-        rect: base.rect,
+        name: stableName,
+        rect: previewBase.rect,
         content: text,
-        color: base.color,
-        interiorColor: base.interiorColor,
-        borderWidth: base.borderWidth,
+        color: previewBase.color,
+        interiorColor: previewBase.interiorColor,
+        borderWidth: previewBase.borderWidth,
         textColor: effectiveTextColor,
         fontSize: _fontSize,
         textAlign: _textAlign,
         textVerticalAlign: _textVerticalAlign,
-        title: base.title,
+        title: previewBase.title,
       );
       _liveOverrides[target.objectId] = optimistic;
       notifyListeners();
-      try {
-        final ft = await _prepareFreeText(optimistic);
-        final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, ft);
-        if (newId != null) {
+
+      await _enqueue(() async {
+        try {
+          final currentBase = _baseAnnotation(target.pageNumber, target.objectId);
+          if (currentBase == null) return;
+          final ft = await _prepareFreeText(optimistic);
+          await _replaceAnnotationUnqueued(target.pageNumber, target.objectId, currentBase, ft);
           _selectionPageNumber = target.pageNumber;
           _selectedObjectIds
             ..clear()
-            ..add(newId);
+            ..add(target.objectId);
+        } catch (e, st) {
+          debugPrint('Failed to convert Rectangle to FreeText: $e\n$st');
+        } finally {
+          _liveOverrides.remove(target.objectId);
+          notifyListeners();
         }
-      } catch (e, st) {
-        debugPrint('Failed to convert Rectangle to FreeText: $e\n$st');
-      } finally {
-        _liveOverrides.remove(target.objectId);
-        notifyListeners();
-      }
+      });
       return;
     }
 
-    if (base is PdfFreeTextAnnotation) {
+    if (previewBase is PdfFreeTextAnnotation) {
       if (trimmed.isEmpty) {
-        // Convert empty FreeText back to Square if it has border/fill, otherwise remove.
-        if (base.interiorColor != null || (base.color != null && base.borderWidth > 0)) {
+        if (previewBase.interiorColor != null || (previewBase.color != null && previewBase.borderWidth > 0)) {
+          final stableName = (previewBase.name != null && previewBase.name!.isNotEmpty)
+              ? previewBase.name!
+              : _generateAnnotationName();
+          _nameToObjectId[stableName] = target.objectId;
           final sq = PdfShapeAnnotation(
+            name: stableName,
             shapeType: PdfShapeAnnotationType.square,
-            rect: base.rect,
-            color: base.color,
-            interiorColor: base.interiorColor,
-            borderWidth: base.borderWidth > 0 ? base.borderWidth : _borderWidth,
-            title: base.title,
+            rect: previewBase.rect,
+            color: previewBase.color,
+            interiorColor: previewBase.interiorColor,
+            borderWidth: previewBase.borderWidth > 0 ? previewBase.borderWidth : _borderWidth,
+            title: previewBase.title,
           );
-          final newId = await _replaceAnnotationType(target.pageNumber, target.objectId, base, sq);
-          if (newId != null) selectSingle(target.pageNumber, newId);
+          await _enqueue(() async {
+            final currentBase = _baseAnnotation(target.pageNumber, target.objectId);
+            if (currentBase == null) return;
+            await _replaceAnnotationUnqueued(target.pageNumber, target.objectId, currentBase, sq);
+            selectSingle(target.pageNumber, target.objectId);
+          });
         } else {
           await deleteObjects(target.pageNumber, {target.objectId});
         }
         return;
       }
-      if (base.content == text) {
+      if (previewBase.content == text) {
         notifyListeners();
         return;
       }
-      final optimistic = base.copyWith(content: text, appearanceRuns: null);
+      final optimistic = previewBase.copyWith(content: text, appearanceRuns: null);
       _liveOverrides[target.objectId] = optimistic;
       notifyListeners();
-      try {
-        final updated = await _prepareFreeText(optimistic);
-        await _commitUpdatesBatch(target.pageNumber, {target.objectId: updated});
-      } catch (e, st) {
-        debugPrint('Failed to update FreeText annotation: $e\n$st');
-      } finally {
-        _liveOverrides.remove(target.objectId);
-        notifyListeners();
-      }
+      await _enqueue(() async {
+        try {
+          final updated = await _prepareFreeText(optimistic);
+          await _commitUpdatesBatchUnqueued(target.pageNumber, {target.objectId: updated});
+        } catch (e, st) {
+          debugPrint('Failed to update FreeText annotation: $e\n$st');
+        } finally {
+          _liveOverrides.remove(target.objectId);
+          notifyListeners();
+        }
+      });
     }
   }
 
@@ -1201,35 +1318,42 @@ class AnnotationEditorController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // CRUD + Batch Undo / Redo
+  // CRUD + Batch Undo / Redo (serialized through _mutationQueue)
   // ---------------------------------------------------------------------------
 
-  Future<int?> addAnnotation(int pageNumber, PdfAnnotation annotation) async {
+  Future<int?> addAnnotation(int pageNumber, PdfAnnotation annotation) => _enqueue(() async {
     final doc = _document;
     if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return null;
     final page = doc.pages[pageNumber - 1];
     if (!page.supportsAnnotationEditing) return null;
-    await ensurePageLoaded(pageNumber);
+    if (!_annotationsByPage.containsKey(pageNumber)) {
+      await _syncPageFromPdf(pageNumber);
+    }
 
-    final prepared = annotation is PdfFreeTextAnnotation ? await _prepareFreeText(annotation) : annotation;
+    final name = (annotation.name != null && annotation.name!.isNotEmpty)
+        ? annotation.name!
+        : _generateAnnotationName();
+    final withName = _withName(annotation, name);
+    final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
+
+    final prepared = withName is PdfFreeTextAnnotation ? await _prepareFreeText(withName) : withName;
     final stored = await page.addAnnotation(prepared);
-    final objectId = _nextObjectId++;
-    final list = _annotationsByPage.putIfAbsent(pageNumber, () => []);
-    final ids = _objectIdsByPage.putIfAbsent(pageNumber, () => []);
-    list.add(stored);
-    ids.add(objectId);
+    await _syncPageFromPdf(pageNumber);
 
-    _recordBatch([_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: stored)]);
+    final synced = _baseAnnotation(pageNumber, objectId) ?? stored;
+    _recordBatch([_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: synced)]);
     onDocumentMutated?.call();
     notifyListeners();
     return objectId;
-  }
+  });
 
-  Future<void> updateSingleObject(int pageNumber, int objectId, PdfAnnotation updated) async {
-    await _commitUpdatesBatch(pageNumber, {objectId: updated});
-  }
+  Future<void> updateSingleObject(int pageNumber, int objectId, PdfAnnotation updated) =>
+      _commitUpdatesBatch(pageNumber, {objectId: updated});
 
-  Future<void> _commitUpdatesBatch(int pageNumber, Map<int, PdfAnnotation> updates) async {
+  Future<void> _commitUpdatesBatch(int pageNumber, Map<int, PdfAnnotation> updates) =>
+      _enqueue(() => _commitUpdatesBatchUnqueued(pageNumber, updates));
+
+  Future<void> _commitUpdatesBatchUnqueued(int pageNumber, Map<int, PdfAnnotation> updates) async {
     final doc = _document;
     if (doc == null || updates.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final page = doc.pages[pageNumber - 1];
@@ -1243,37 +1367,23 @@ class AnnotationEditorController extends ChangeNotifier {
       final pdfIndex = before.index;
       if (pdfIndex == null) continue;
 
-      final prepared =
-          entry.value is PdfFreeTextAnnotation && (entry.value as PdfFreeTextAnnotation).appearanceRuns == null
-          ? await _prepareFreeText(entry.value as PdfFreeTextAnnotation)
+      final target =
+          (before.name != null && before.name!.isNotEmpty && (entry.value.name == null || entry.value.name!.isEmpty))
+          ? _withName(entry.value, before.name!)
           : entry.value;
+      final prepared = target is PdfFreeTextAnnotation && target.appearanceRuns == null
+          ? await _prepareFreeText(target)
+          : target;
       final stored = await page.updateAnnotation(pdfIndex, prepared);
-
-      // Update cache (handles rare PDFium index shift when recreating /IC or /BS).
-      final list = _annotationsByPage[pageNumber];
-      final ids = _objectIdsByPage[pageNumber];
-      if (list != null && ids != null) {
-        final pos = ids.indexOf(objectId);
-        if (pos >= 0 && pos < list.length) {
-          if (stored.index != pdfIndex) {
-            // Reload page annotations while keeping objectId mapping intact.
-            final oldId = ids.removeAt(pos);
-            list.removeAt(pos);
-            list.add(stored);
-            ids.add(oldId);
-            await _syncIndicesFromPage(pageNumber);
-          } else {
-            list[pos] = stored;
-          }
-        }
-      }
+      await _syncPageFromPdf(pageNumber);
+      final synced = _baseAnnotation(pageNumber, objectId) ?? stored;
       ops.add(
         _HistoryOp(
           type: _HistoryOpType.update,
           pageNumber: pageNumber,
           objectId: objectId,
           before: before,
-          after: stored,
+          after: synced,
         ),
       );
     }
@@ -1285,49 +1395,34 @@ class AnnotationEditorController extends ChangeNotifier {
     }
   }
 
-  Future<int?> _replaceAnnotationType(
+  Future<void> _replaceAnnotationUnqueued(
     int pageNumber,
-    int oldObjectId,
+    int objectId,
     PdfAnnotation oldAnnot,
     PdfAnnotation newAnnot,
   ) async {
     final doc = _document;
-    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return null;
+    if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final page = doc.pages[pageNumber - 1];
-    if (!page.supportsAnnotationEditing) return null;
+    if (!page.supportsAnnotationEditing) return;
     final oldIdx = oldAnnot.index;
-    if (oldIdx == null) return null;
+    if (oldIdx == null) return;
 
-    // Add the replacement BEFORE removing the old annotation so any failure
-    // leaves the original annotation intact instead of losing it.
-    final stored = await page.addAnnotation(newAnnot);
-    final newObjectId = _nextObjectId++;
-    _annotationsByPage.putIfAbsent(pageNumber, () => []).add(stored);
-    _objectIdsByPage.putIfAbsent(pageNumber, () => []).add(newObjectId);
+    final stored = await page.replaceAnnotation(oldIdx, newAnnot);
+    await _syncPageFromPdf(pageNumber);
 
-    final removed = await page.removeAnnotation(oldIdx);
-    if (removed) {
-      final list = _annotationsByPage[pageNumber];
-      final ids = _objectIdsByPage[pageNumber];
-      if (list != null && ids != null) {
-        final pos = ids.indexOf(oldObjectId);
-        if (pos >= 0) {
-          list.removeAt(pos);
-          ids.removeAt(pos);
-        }
-      }
-    }
-    await _syncIndicesFromPage(pageNumber);
-
-    final finalStored = _baseAnnotation(pageNumber, newObjectId) ?? stored;
+    final finalStored = _baseAnnotation(pageNumber, objectId) ?? stored;
     _recordBatch([
-      if (removed)
-        _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: oldObjectId, before: oldAnnot),
-      _HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: newObjectId, after: finalStored),
+      _HistoryOp(
+        type: _HistoryOpType.replace,
+        pageNumber: pageNumber,
+        objectId: objectId,
+        before: oldAnnot,
+        after: finalStored,
+      ),
     ]);
     onDocumentMutated?.call();
     notifyListeners();
-    return newObjectId;
   }
 
   Future<void> deleteSelected() async {
@@ -1336,7 +1431,7 @@ class AnnotationEditorController extends ChangeNotifier {
     await deleteObjects(p, Set<int>.of(_selectedObjectIds));
   }
 
-  Future<void> deleteObjects(int pageNumber, Set<int> objectIds) async {
+  Future<void> deleteObjects(int pageNumber, Set<int> objectIds) => _enqueue(() async {
     final doc = _document;
     if (doc == null || objectIds.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final page = doc.pages[pageNumber - 1];
@@ -1354,15 +1449,6 @@ class AnnotationEditorController extends ChangeNotifier {
     for (final t in targets) {
       final removed = await page.removeAnnotation(t.annot.index!);
       if (!removed) continue;
-      final list = _annotationsByPage[pageNumber];
-      final ids = _objectIdsByPage[pageNumber];
-      if (list != null && ids != null) {
-        final pos = ids.indexOf(t.objectId);
-        if (pos >= 0) {
-          list.removeAt(pos);
-          ids.removeAt(pos);
-        }
-      }
       _selectedObjectIds.remove(t.objectId);
       if (_inlineEditing?.objectId == t.objectId) _inlineEditing = null;
       if (_activeNotePopup?.objectId == t.objectId) _activeNotePopup = null;
@@ -1371,12 +1457,12 @@ class AnnotationEditorController extends ChangeNotifier {
 
     if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
     if (ops.isNotEmpty) {
-      await _syncIndicesFromPage(pageNumber);
+      await _syncPageFromPdf(pageNumber);
       _recordBatch(ops);
       onDocumentMutated?.call();
       notifyListeners();
     }
-  }
+  });
 
   Future<void> nudgeSelected(double dx, double dy) async {
     final p = _selectionPageNumber;
@@ -1392,8 +1478,8 @@ class AnnotationEditorController extends ChangeNotifier {
     await _commitUpdatesBatch(p, updates);
   }
 
-  Future<void> undo() async {
-    if (!canUndo) return;
+  Future<void> undo() => _enqueue(() async {
+    if (_undoStack.isEmpty || _isReplayingHistory) return;
     cancelLivePreview();
     _inlineEditing = null;
     final batch = _undoStack.removeLast();
@@ -1409,10 +1495,10 @@ class AnnotationEditorController extends ChangeNotifier {
       _isReplayingHistory = false;
       notifyListeners();
     }
-  }
+  });
 
-  Future<void> redo() async {
-    if (!canRedo) return;
+  Future<void> redo() => _enqueue(() async {
+    if (_redoStack.isEmpty || _isReplayingHistory) return;
     cancelLivePreview();
     _inlineEditing = null;
     final batch = _redoStack.removeLast();
@@ -1428,7 +1514,7 @@ class AnnotationEditorController extends ChangeNotifier {
       _isReplayingHistory = false;
       notifyListeners();
     }
-  }
+  });
 
   Future<void> _replayOpInverse(_HistoryOp op) async {
     final doc = _document;
@@ -1439,21 +1525,32 @@ class AnnotationEditorController extends ChangeNotifier {
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null) {
           await page.removeAnnotation(current!.index!);
-          _removeFromCache(op.pageNumber, op.objectId);
-          await _syncIndicesFromPage(op.pageNumber);
+          _selectedObjectIds.remove(op.objectId);
+          if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+          await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.update:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null && op.before != null) {
-          final stored = await page.updateAnnotation(current!.index!, op.before!);
-          _replaceInCache(op.pageNumber, op.objectId, stored);
-          await _syncIndicesFromPage(op.pageNumber);
+          await page.updateAnnotation(current!.index!, op.before!);
+          await _syncPageFromPdf(op.pageNumber);
+        }
+      case _HistoryOpType.replace:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null && op.before != null) {
+          if (op.before!.name case final nm? when nm.isNotEmpty) {
+            _nameToObjectId[nm] = op.objectId;
+          }
+          await page.replaceAnnotation(current!.index!, op.before!);
+          await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.remove:
         if (op.before != null) {
-          final stored = await page.addAnnotation(op.before!);
-          _annotationsByPage.putIfAbsent(op.pageNumber, () => []).add(stored);
-          _objectIdsByPage.putIfAbsent(op.pageNumber, () => []).add(op.objectId);
+          if (op.before!.name case final nm? when nm.isNotEmpty) {
+            _nameToObjectId[nm] = op.objectId;
+          }
+          await page.addAnnotation(op.before!);
+          await _syncPageFromPdf(op.pageNumber);
         }
     }
   }
@@ -1465,62 +1562,72 @@ class AnnotationEditorController extends ChangeNotifier {
     switch (op.type) {
       case _HistoryOpType.add:
         if (op.after != null) {
-          final stored = await page.addAnnotation(op.after!);
-          _annotationsByPage.putIfAbsent(op.pageNumber, () => []).add(stored);
-          _objectIdsByPage.putIfAbsent(op.pageNumber, () => []).add(op.objectId);
+          if (op.after!.name case final nm? when nm.isNotEmpty) {
+            _nameToObjectId[nm] = op.objectId;
+          }
+          await page.addAnnotation(op.after!);
+          await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.update:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null && op.after != null) {
-          final stored = await page.updateAnnotation(current!.index!, op.after!);
-          _replaceInCache(op.pageNumber, op.objectId, stored);
-          await _syncIndicesFromPage(op.pageNumber);
+          await page.updateAnnotation(current!.index!, op.after!);
+          await _syncPageFromPdf(op.pageNumber);
+        }
+      case _HistoryOpType.replace:
+        final current = _baseAnnotation(op.pageNumber, op.objectId);
+        if (current?.index != null && op.after != null) {
+          if (op.after!.name case final nm? when nm.isNotEmpty) {
+            _nameToObjectId[nm] = op.objectId;
+          }
+          await page.replaceAnnotation(current!.index!, op.after!);
+          await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.remove:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null) {
           await page.removeAnnotation(current!.index!);
-          _removeFromCache(op.pageNumber, op.objectId);
-          await _syncIndicesFromPage(op.pageNumber);
+          _selectedObjectIds.remove(op.objectId);
+          if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+          await _syncPageFromPdf(op.pageNumber);
         }
     }
   }
 
-  Future<void> _syncIndicesFromPage(int pageNumber) async {
+  /// Reloads [pageNumber] from the PDF (single source of truth) and maps each
+  /// annotation to its stable `objectId` via `/NM` (`PdfAnnotation.name`).
+  Future<void> _syncPageFromPdf(int pageNumber) async {
     final doc = _document;
     if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final fresh = await doc.pages[pageNumber - 1].loadAnnotations();
-    final ids = _objectIdsByPage[pageNumber];
-    if (ids != null && ids.length == fresh.length) {
-      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(fresh);
-    } else {
-      _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(fresh);
-      _objectIdsByPage[pageNumber] = [for (var i = 0; i < fresh.length; i++) _nextObjectId++];
-      _selectedObjectIds.clear();
-      _selectionPageNumber = null;
+    if (!identical(_document, doc)) return;
+    final prevIds = _objectIdsByPage[pageNumber];
+    final prevAnnots = _annotationsByPage[pageNumber];
+    final newIds = <int>[];
+    final usedIds = <int>{};
+    for (var i = 0; i < fresh.length; i++) {
+      final a = fresh[i];
+      int id;
+      if (a.name case final nm? when nm.isNotEmpty) {
+        id = _nameToObjectId.putIfAbsent(nm, () => _nextObjectId++);
+      } else if (prevIds != null &&
+          prevAnnots != null &&
+          i < prevIds.length &&
+          i < prevAnnots.length &&
+          prevAnnots[i].subtype == a.subtype &&
+          !usedIds.contains(prevIds[i])) {
+        id = prevIds[i];
+      } else {
+        id = _nextObjectId++;
+      }
+      usedIds.add(id);
+      newIds.add(id);
     }
-  }
-
-  void _removeFromCache(int pageNumber, int objectId) {
-    final list = _annotationsByPage[pageNumber];
-    final ids = _objectIdsByPage[pageNumber];
-    if (list == null || ids == null) return;
-    final pos = ids.indexOf(objectId);
-    if (pos >= 0) {
-      list.removeAt(pos);
-      ids.removeAt(pos);
-    }
-    _selectedObjectIds.remove(objectId);
-    if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
-  }
-
-  void _replaceInCache(int pageNumber, int objectId, PdfAnnotation stored) {
-    final list = _annotationsByPage[pageNumber];
-    final ids = _objectIdsByPage[pageNumber];
-    if (list == null || ids == null) return;
-    final pos = ids.indexOf(objectId);
-    if (pos >= 0 && pos < list.length) {
-      list[pos] = stored;
+    _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(fresh);
+    _objectIdsByPage[pageNumber] = newIds;
+    if (_selectionPageNumber == pageNumber) {
+      _selectedObjectIds.removeWhere((id) => !usedIds.contains(id));
+      if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
     }
   }
 
@@ -1644,6 +1751,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfShapeAnnotation():
         return PdfShapeAnnotation(
           index: annotation.index,
+          name: annotation.name,
           shapeType: annotation.shapeType,
           rect: newRect,
           borderWidth: annotation.borderWidth,
@@ -1661,6 +1769,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfTextAnnotation():
         return PdfTextAnnotation(
           index: annotation.index,
+          name: annotation.name,
           rect: newRect,
           iconName: annotation.iconName,
           color: annotation.color,
@@ -1674,6 +1783,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfInkAnnotation():
         return PdfInkAnnotation(
           index: annotation.index,
+          name: annotation.name,
           strokes: [
             for (final stroke in annotation.strokes)
               [for (final pt in stroke) PdfPoint(pt.x + clampedDx, pt.y + clampedDy)],
@@ -1691,6 +1801,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfTextMarkupAnnotation():
         return PdfTextMarkupAnnotation(
           index: annotation.index,
+          name: annotation.name,
           markupType: annotation.markupType,
           rects: [
             for (final qr in annotation.rects)
@@ -1724,6 +1835,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfShapeAnnotation():
         return PdfShapeAnnotation(
           index: annotation.index,
+          name: annotation.name,
           shapeType: annotation.shapeType,
           rect: clampedRect,
           borderWidth: annotation.borderWidth,
@@ -1741,6 +1853,7 @@ class AnnotationEditorController extends ChangeNotifier {
       case PdfTextAnnotation():
         return PdfTextAnnotation(
           index: annotation.index,
+          name: annotation.name,
           rect: clampedRect,
           iconName: annotation.iconName,
           color: annotation.color,
@@ -1756,6 +1869,7 @@ class AnnotationEditorController extends ChangeNotifier {
         final sy = newH / oldH;
         return PdfInkAnnotation(
           index: annotation.index,
+          name: annotation.name,
           strokes: [
             for (final stroke in annotation.strokes)
               [
@@ -1778,6 +1892,7 @@ class AnnotationEditorController extends ChangeNotifier {
         final sy = newH / oldH;
         return PdfTextMarkupAnnotation(
           index: annotation.index,
+          name: annotation.name,
           markupType: annotation.markupType,
           rects: [
             for (final qr in annotation.rects)
