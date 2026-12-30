@@ -1,3 +1,7 @@
+# 0.11.2
+
+- Require `pdfium_dart` 0.4.6 or later to bundle PDFium chromium/8244. [#943](https://github.com/espresso3389/pdfrx/issues/943)
+
 # 0.11.1
 
 - Prevent `PdfDocument.loadOutline()` from looping forever on PDFs with circular outline references (`/Next` or `/First` cycles) by tracking visited bookmark entries during traversal. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)

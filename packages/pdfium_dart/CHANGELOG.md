@@ -1,3 +1,7 @@
+# 0.4.6
+
+- Updated the bundled PDFium binaries to chromium/8244 ([#943](https://github.com/espresso3389/pdfrx/issues/943)).
+
 # 0.4.5
 
 - Added `PdfiumFontTrampoline` native C trampoline for PDFium's `FPDF_SYSFONTINFO` callbacks so font lookups from non-worker threads or isolates safely fall back to PDFium's default system font info instead of aborting the Dart VM ([#928](https://github.com/espresso3389/pdfrx/issues/928)).

@@ -1,3 +1,8 @@
+# 0.7.2
+
+- Collapse the active clip region when a clipping operator (`W` / `W*`) is applied to an empty path during `PdfPage.loadImages()` scanning. [#938](https://github.com/espresso3389/pdfrx/issues/938)
+- Updated to `pdfrx_engine` 0.11.2.
+
 # 0.7.1
 
 - Prevent `PdfDocument.loadOutline()` on iOS and macOS from looping forever on PDFs with circular outline references by tracking visited outline dictionaries during traversal. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)

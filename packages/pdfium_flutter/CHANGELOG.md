@@ -1,3 +1,8 @@
+# 0.4.5
+
+- Updated PDFium Darwin XCFramework and `pdfium_dart` dependency to chromium/8244 (`pdfium_dart` 0.4.6) ([#943](https://github.com/espresso3389/pdfrx/issues/943)).
+- Marked CocoaPods support as deprecated in favor of Swift Package Manager.
+
 # 0.4.4
 
 - Requires Flutter 3.50 / Dart 3.14 or later.

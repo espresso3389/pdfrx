@@ -1,3 +1,7 @@
+# 3.9.2
+
+- Updated bundled native PDFium binaries and Web WASM (`pdfium.wasm`) to chromium/8244 (`pdfium_flutter` 0.4.5, `pdfrx_engine` 0.11.2). [#943](https://github.com/espresso3389/pdfrx/issues/943)
+
 # 3.9.1
 
 - Prevent `PdfDocument.loadOutline()` from looping forever on PDFs with circular outline references on native PDFium and Web. [#940](https://github.com/espresso3389/pdfrx/issues/940), [#941](https://github.com/espresso3389/pdfrx/pull/941)
