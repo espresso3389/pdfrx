@@ -99,9 +99,6 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   }
 
   void _onControllerChanged() {
-    if (!widget.controller.isPageCached(widget.page.pageNumber)) {
-      unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
-    }
     _syncInlineEditor();
     if (mounted) setState(() {});
   }

@@ -649,8 +649,10 @@ class AnnotationEditorController extends ChangeNotifier {
       ];
       _annotationsByPage[pageNumber] = List<PdfAnnotation>.of(loaded);
       _objectIdsByPage[pageNumber] = newIds;
-    } catch (_) {
-      // Ignore transient disposal/backend errors.
+    } catch (e) {
+      debugPrint('Failed to load annotations for page $pageNumber: $e');
+      _annotationsByPage.putIfAbsent(pageNumber, () => []);
+      _objectIdsByPage.putIfAbsent(pageNumber, () => []);
     } finally {
       _loadingPages.remove(pageNumber);
       notifyListeners();
@@ -1182,9 +1184,11 @@ class AnnotationEditorController extends ChangeNotifier {
         _ => 'Arial',
       };
       final query = PdfFontQuery(face: preferredFace, weight: 400, isItalic: false, charset: charset, pitchFamily: 0);
-      final result = await manager.loadMissingFonts([
-        query,
-      ], context: const PdfFontResolveContext(preferFontCollections: false));
+      final result = await manager.loadMissingFonts(
+        [query],
+        context: const PdfFontResolveContext(preferFontCollections: false),
+        reloadFonts: false,
+      );
       if (result.loaded.isNotEmpty) {
         return result.loaded.first.targetFace;
       }
@@ -1239,7 +1243,8 @@ class AnnotationEditorController extends ChangeNotifier {
       final pdfIndex = before.index;
       if (pdfIndex == null) continue;
 
-      final prepared = entry.value is PdfFreeTextAnnotation
+      final prepared =
+          entry.value is PdfFreeTextAnnotation && (entry.value as PdfFreeTextAnnotation).appearanceRuns == null
           ? await _prepareFreeText(entry.value as PdfFreeTextAnnotation)
           : entry.value;
       final stored = await page.updateAnnotation(pdfIndex, prepared);
