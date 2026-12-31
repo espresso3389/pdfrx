@@ -843,7 +843,14 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
                 focusNode: _inlineFocusNode,
                 maxLines: null,
                 textAlign: hAlign,
-                style: TextStyle(color: textCol, fontSize: fSize, height: 1.2),
+                style: TextStyle(
+                  color: textCol,
+                  fontSize: fSize,
+                  height: 1.2,
+                  fontFamily: ft?.fontFace ?? 'Arial',
+                  fontFamilyFallback: AnnotationEditorController.freeTextFontFallback,
+                ),
+                strutStyle: StrutStyle(fontSize: fSize, height: 1.2, forceStrutHeight: true),
                 decoration: const InputDecoration(
                   border: InputBorder.none,
                   isDense: true,
@@ -1114,15 +1121,64 @@ class _VectorAnnotationsPainter extends CustomPainter {
           );
         }
         final text = a.content ?? '';
-        if (text.isNotEmpty) {
+        final runs = a.appearanceRuns;
+        if (runs != null && runs.isNotEmpty) {
+          // Paint pre-laid-out runs using the exact same baseline & line-height
+          // math as PDFium's companion appearance stamp so edit mode matches the exported PDF.
+          final pad = (a.borderWidth + 3.0) * _scale;
+          final fontSizePx = math.max(1.0, a.fontSize) * _scale;
+          final lineHeightPx = fontSizePx * 1.2;
+          final descentPx = fontSizePx * 0.15;
+          final contentHeight = fontSizePx + (runs.length - 1) * lineHeightPx + descentPx;
+          final availableHeight = math.max(0.0, lr.height - pad * 2);
+          final verticalOffset = switch (a.textVerticalAlign) {
+            PdfTextVerticalAlignment.bottom => math.max(0.0, availableHeight - contentHeight),
+            PdfTextVerticalAlignment.middle => math.max(0.0, (availableHeight - contentHeight) / 2),
+            PdfTextVerticalAlignment.top => 0.0,
+          };
+          final textColor = Color(a.textColor ?? 0xFF000000);
+          canvas.save();
+          canvas.clipRect(lr);
+          for (var lineIndex = 0; lineIndex < runs.length; lineIndex++) {
+            final lineTop = lr.top + pad + verticalOffset + lineIndex * lineHeightPx;
+            for (final run in runs[lineIndex]) {
+              if (run.text.isEmpty) continue;
+              final tp = TextPainter(
+                text: TextSpan(
+                  text: run.text,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: fontSizePx,
+                    fontFamily: run.fontFace ?? a.fontFace ?? 'Arial',
+                    fontFamilyFallback: AnnotationEditorController.freeTextFontFallback,
+                    height: 1.0,
+                  ),
+                ),
+                textDirection: TextDirection.ltr,
+              )..layout();
+              final baseline = tp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+              final y = run.image != null ? lineTop : (lineTop + fontSizePx - baseline);
+              tp.paint(canvas, Offset(lr.left + pad + run.x * _scale, y));
+            }
+          }
+          canvas.restore();
+        } else if (text.isNotEmpty) {
           final pad = (a.borderWidth + 3.0) * _scale;
           final innerW = math.max(1.0, lr.width - pad * 2);
           final innerH = math.max(1.0, lr.height - pad * 2);
+          final fontSizePx = math.max(1.0, a.fontSize) * _scale;
           final tp = TextPainter(
             text: TextSpan(
               text: text,
-              style: TextStyle(color: Color(a.textColor ?? 0xFF000000), fontSize: a.fontSize * _scale, height: 1.2),
+              style: TextStyle(
+                color: Color(a.textColor ?? 0xFF000000),
+                fontSize: fontSizePx,
+                fontFamily: a.fontFace ?? 'Arial',
+                fontFamilyFallback: AnnotationEditorController.freeTextFontFallback,
+                height: 1.2,
+              ),
             ),
+            strutStyle: StrutStyle(fontSize: fontSizePx, height: 1.2, forceStrutHeight: true),
             textDirection: TextDirection.ltr,
             textAlign: switch (a.textAlign) {
               PdfTextAlignment.center => TextAlign.center,

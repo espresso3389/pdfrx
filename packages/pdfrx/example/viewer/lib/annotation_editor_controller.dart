@@ -1305,11 +1305,24 @@ class AnnotationEditorController extends ChangeNotifier {
     );
   }
 
+  /// Shared font fallback list used identically by Flutter's edit overlay, inline
+  /// `TextField`, text measurement, and PDF font embedding so on-screen editing
+  /// matches the exported PDF closely.
+  static const List<String> freeTextFontFallback = [
+    'Arial',
+    'Meiryo',
+    'Yu Gothic',
+    'Hiragino Sans',
+    'Malgun Gothic',
+    'Microsoft YaHei',
+    'MingLiU',
+  ];
+
   static double _measureTextWithFlutter(String text, double fontSize, String? fontFace) {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(fontSize: fontSize, fontFamily: fontFace),
+        style: TextStyle(fontSize: fontSize, fontFamily: fontFace ?? 'Arial', fontFamilyFallback: freeTextFontFallback),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -1358,7 +1371,7 @@ class AnnotationEditorController extends ChangeNotifier {
     final cache = <PdfFontCharset, Future<String?>>{};
     return (PdfFontCharset charset) => cache.putIfAbsent(charset, () async {
       final preferredFace = switch (charset) {
-        PdfFontCharset.shiftJis => 'Yu Gothic',
+        PdfFontCharset.shiftJis => 'Meiryo',
         PdfFontCharset.hangul => 'Malgun Gothic',
         PdfFontCharset.gb2312 => 'Microsoft YaHei',
         PdfFontCharset.chineseBig5 => 'MingLiU',
