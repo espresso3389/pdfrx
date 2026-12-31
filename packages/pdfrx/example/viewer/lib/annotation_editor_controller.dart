@@ -912,10 +912,19 @@ class AnnotationEditorController extends ChangeNotifier {
       return;
     }
     final pending = Map<int, PdfAnnotation>.of(_liveOverrides);
-    _liveOverrides.clear();
     _snapGuides = const [];
     _snapGuidesPageNumber = null;
-    await _commitUpdatesBatch(p, pending);
+    notifyListeners();
+    try {
+      await _commitUpdatesBatch(p, pending);
+    } finally {
+      for (final entry in pending.entries) {
+        if (identical(_liveOverrides[entry.key], entry.value)) {
+          _liveOverrides.remove(entry.key);
+        }
+      }
+      notifyListeners();
+    }
   }
 
   // ---------------------------------------------------------------------------
