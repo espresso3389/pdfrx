@@ -85,7 +85,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
     }
-    if (oldWidget.page.pageNumber != widget.page.pageNumber) {
+    if (oldWidget.page.pageNumber != widget.page.pageNumber || (!oldWidget.page.isLoaded && widget.page.isLoaded)) {
       unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
     }
     _syncInlineEditor();
