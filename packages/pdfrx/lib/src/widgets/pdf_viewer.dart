@@ -904,9 +904,17 @@ class _PdfViewerState extends State<PdfViewer>
         _imageCache.cancelPendingRenderings(change.key);
         _magnifierImageCache.cancelPendingRenderings(change.key);
         final status = change.value;
-        final metadataOnly = status is PdfPageStatusModified && !status.isContentChanged;
-        _imageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
-        _magnifierImageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
+        final modified = status is PdfPageStatusModified ? status : null;
+        _imageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceDirty: modified?.isContentChanged ?? false,
+        );
+        _magnifierImageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceDirty: modified?.isContentChanged ?? false,
+        );
         _canvasLinkPainter.releaseLinksForPage(change.key);
         _textCache?.invalidate(change.key);
         _textSelectionIndexes.invalidate(change.key);

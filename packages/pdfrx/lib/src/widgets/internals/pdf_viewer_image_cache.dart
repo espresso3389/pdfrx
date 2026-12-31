@@ -161,15 +161,19 @@ class _PdfPageImageCache {
     }
   }
 
-  /// Keeps fallback bitmaps only for metadata-only changes, which supply [page].
-  void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page}) {
+  /// Keeps fallback bitmaps when [page] is supplied (in-place page updates), removing them only when [page] is `null`
+  /// (for example, when a different page moved into this slot).
+  ///
+  /// When [forceDirty] is `true`, existing bitmaps are always marked dirty so they are re-rendered in the background
+  /// without flashing blank while the new image is being produced.
+  void makeCacheImageForPageDirty(int pageNumber, {PdfPage? page, bool forceDirty = false}) {
     if (page == null) {
       // A changed slot can now contain a different page.
       removeCacheImagesForPage(pageNumber);
       return;
     }
     final geometry = _pageGeometryOf(page);
-    bool stillValid(_PdfImageWithScale image) => image.pageGeometry == geometry;
+    bool stillValid(_PdfImageWithScale image) => !forceDirty && image.pageGeometry == geometry;
 
     final image = pageImages[pageNumber];
     if (image != null && !stillValid(image)) {
