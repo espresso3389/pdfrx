@@ -15,6 +15,7 @@ class AnnotationTopToolbar extends StatelessWidget {
     required this.controller,
     required this.hasTextSelection,
     required this.onApplyTextMarkup,
+    required this.onPaste,
     this.activeTextMarkups = const {},
   });
 
@@ -22,6 +23,7 @@ class AnnotationTopToolbar extends StatelessWidget {
   final bool hasTextSelection;
   final Set<PdfTextMarkupType> activeTextMarkups;
   final Future<void> Function(PdfTextMarkupType type) onApplyTextMarkup;
+  final VoidCallback onPaste;
 
   @override
   Widget build(BuildContext context) {
@@ -123,6 +125,22 @@ class AnnotationTopToolbar extends StatelessWidget {
                     onPressed: hasTextSelection
                         ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.strikeOut))
                         : null,
+                  ),
+                  const _ToolbarDivider(),
+                  _ToolButton(
+                    icon: Icons.content_copy,
+                    tooltip: 'Copy selected (Ctrl+C)',
+                    onPressed: controller.canCopy ? () => controller.copySelected() : null,
+                  ),
+                  _ToolButton(
+                    icon: Icons.content_cut,
+                    tooltip: 'Cut selected (Ctrl+X)',
+                    onPressed: controller.canCut ? () => unawaited(controller.cutSelected()) : null,
+                  ),
+                  _ToolButton(
+                    icon: Icons.content_paste,
+                    tooltip: 'Paste annotation (Ctrl+V)',
+                    onPressed: controller.canPaste ? onPaste : null,
                   ),
                   const _ToolbarDivider(),
                   _ToolButton(
