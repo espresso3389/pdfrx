@@ -853,15 +853,28 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            linkHandlerParams: PdfLinkHandlerParams(
-              onLinkTap: (link) {
-                if (link.url != null) {
-                  navigateToUrl(link.url!);
-                } else if (link.dest != null) {
-                  controller.goToDest(link.dest);
-                }
-              },
-            ),
+            linkHandlerParams: _annotationController.interactiveRenderingActive
+                ? null
+                : PdfLinkHandlerParams(
+                    customPainter: (canvas, pageRect, page, links) {
+                      final paint = Paint()
+                        ..color = Colors.blue.withAlpha(50)
+                        ..style = PaintingStyle.fill;
+                      for (final link in links) {
+                        if (link.url == null && link.dest == null) continue;
+                        for (final rect in link.rects) {
+                          canvas.drawRect(rect.toRectInDocument(page: page, pageRect: pageRect), paint);
+                        }
+                      }
+                    },
+                    onLinkTap: (link) {
+                      if (link.url != null) {
+                        navigateToUrl(link.url!);
+                      } else if (link.dest != null) {
+                        controller.goToDest(link.dest);
+                      }
+                    },
+                  ),
             pagePaintCallbacks: [
               if (textSearcher.value != null) textSearcher.value!.pageTextMatchPaintCallback,
               _paintMarkers,
