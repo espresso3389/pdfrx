@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -42,6 +43,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   PdfPoint? _dragCurrentPdf;
   Map<int, PdfAnnotation> _dragInitialAnnotations = const {};
   PdfRect? _dragInitialSelectionBounds;
+  bool _dragRawMoved = false;
   Set<int> _marqueeBaseSelection = const {};
   final List<PdfPoint> _activeInkStroke = [];
   MouseCursor _cursor = SystemMouseCursors.basic;
@@ -164,7 +166,11 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
   ResizeHandle? _hitTestResizeHandle(Offset local) {
     final ctrl = widget.controller;
-    if (ctrl.selectionPageNumber != widget.page.pageNumber || ctrl.selectedObjectIds.length != 1) return null;
+    if (ctrl.selectionPageNumber != widget.page.pageNumber ||
+        ctrl.selectedObjectIds.isEmpty ||
+        ctrl.inlineEditing != null) {
+      return null;
+    }
     final bounds = ctrl.selectedBounds;
     if (bounds == null) return null;
     final localRect = _pdfToLocalRect(bounds);
@@ -342,12 +348,14 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
     if (tool == AnnotationTool.objectSelect) {
       final handle = _hitTestResizeHandle(details.localPosition);
-      if (handle != null && ctrl.selectedObjectIds.length == 1) {
-        final selected = ctrl.selectedAnnotations.single;
+      if (handle != null && ctrl.selectedObjectIds.isNotEmpty) {
         _dragKind = _DragKind.resizeHandle;
         _activeHandle = handle;
-        _dragInitialAnnotations = {selected.objectId: selected.annotation};
-        _dragInitialSelectionBounds = selected.annotation.rect;
+        _dragRawMoved = false;
+        _dragInitialAnnotations = {for (final item in ctrl.selectedAnnotations) item.objectId: item.annotation};
+        _dragInitialSelectionBounds = ctrl.selectedBounds;
+        _cursor = _cursorForHandle(handle);
+        setState(() {});
         return;
       }
 
@@ -361,8 +369,11 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           }
         }
         _dragKind = _DragKind.moveSelection;
+        _dragRawMoved = false;
         _dragInitialAnnotations = {for (final item in ctrl.selectedAnnotations) item.objectId: item.annotation};
         _dragInitialSelectionBounds = ctrl.selectedBounds;
+        _cursor = SystemMouseCursors.grabbing;
+        setState(() {});
         return;
       }
 
@@ -396,69 +407,93 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
         }
 
       case _DragKind.drawShape:
-        final rawRect = PdfRect(
-          math.min(start.x, pt.x),
-          math.max(start.y, pt.y),
-          math.max(start.x, pt.x),
-          math.min(start.y, pt.y),
-        );
-        final snap = ctrl.computeSnap(
+        final snapped = ctrl.snapAnnotationPoint(
           widget.page.pageNumber,
-          rawRect,
+          pt,
           excludeObjectIds: const {},
           threshold: 6.0 / _pageScale,
         );
-        _dragCurrentPdf = PdfPoint(pt.x + snap.dx, pt.y + snap.dy);
-        ctrl.setLiveGeometryPreview(widget.page.pageNumber, const {}, guides: snap.guides);
+        _dragCurrentPdf = snapped.point;
+        final guides = <SnapGuide>[
+          if (snapped.guideX != null) SnapGuide.vertical(snapped.guideX!),
+          if (snapped.guideY != null) SnapGuide.horizontal(snapped.guideY!),
+        ];
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, const {}, guides: guides);
         setState(() {});
 
       case _DragKind.moveSelection:
         final baseBounds = _dragInitialSelectionBounds;
         if (baseBounds == null) return;
-        var dx = pt.x - start.x;
-        var dy = pt.y - start.y;
-        final tentative = PdfRect(
-          baseBounds.left + dx,
-          baseBounds.top + dy,
-          baseBounds.right + dx,
-          baseBounds.bottom + dy,
-        );
-        final snap = ctrl.computeSnap(
+        final rawDx = pt.x - start.x;
+        final rawDy = pt.y - start.y;
+        if ((rawDx * _scaleX).abs() >= 0.5 || (rawDy * _scaleY).abs() >= 0.5) {
+          _dragRawMoved = true;
+        }
+        final snapped = ctrl.snapAnnotationTranslation(
           widget.page.pageNumber,
-          tentative,
+          baseBounds,
+          rawDx,
+          rawDy,
           excludeObjectIds: _dragInitialAnnotations.keys.toSet(),
           threshold: 6.0 / _pageScale,
         );
-        dx += snap.dx;
-        dy += snap.dy;
+        final constrained = AnnotationEditorController.constrainAnnotationTranslation(
+          baseBounds,
+          snapped.dx,
+          snapped.dy,
+          pageWidth: widget.page.width,
+          pageHeight: widget.page.height,
+        );
+        final guides = <SnapGuide>[
+          if (snapped.guideX != null && constrained.dx == snapped.dx) SnapGuide.vertical(snapped.guideX!),
+          if (snapped.guideY != null && constrained.dy == snapped.dy) SnapGuide.horizontal(snapped.guideY!),
+        ];
         final overrides = <int, PdfAnnotation>{};
         for (final entry in _dragInitialAnnotations.entries) {
-          overrides[entry.key] = AnnotationEditorController.translateAnnotation(
+          overrides[entry.key] = AnnotationEditorController.translateAnnotationUnclamped(
             entry.value,
-            dx,
-            dy,
-            pageWidth: widget.page.width,
-            pageHeight: widget.page.height,
+            constrained.dx,
+            constrained.dy,
           );
         }
-        ctrl.setLiveGeometryPreview(widget.page.pageNumber, overrides, guides: snap.guides);
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, overrides, guides: guides);
 
       case _DragKind.resizeHandle:
         final handle = _activeHandle;
         final baseBounds = _dragInitialSelectionBounds;
         if (handle == null || baseBounds == null || _dragInitialAnnotations.isEmpty) return;
-        final entry = _dragInitialAnnotations.entries.single;
-        final resizedRect = _computeResizedRect(baseBounds, handle, pt);
-        final snap = ctrl.computeSnap(
+        final rawDx = pt.x - start.x;
+        final rawDy = pt.y - start.y;
+        if ((rawDx * _scaleX).abs() >= 0.5 || (rawDy * _scaleY).abs() >= 0.5) {
+          _dragRawMoved = true;
+        }
+        final axes = AnnotationEditorController.handleMovableAxes(handle);
+        final snapped = ctrl.snapAnnotationPoint(
           widget.page.pageNumber,
-          resizedRect,
-          excludeObjectIds: {entry.key},
+          pt,
+          excludeObjectIds: _dragInitialAnnotations.keys.toSet(),
           threshold: 6.0 / _pageScale,
+          snapX: axes.x,
+          snapY: axes.y,
         );
-        final snappedRect = _applyHandleSnap(resizedRect, handle, snap.dx, snap.dy);
-        ctrl.setLiveGeometryPreview(widget.page.pageNumber, {
-          entry.key: AnnotationEditorController.resizeAnnotation(entry.value, snappedRect),
-        }, guides: snap.guides);
+        final newBox = AnnotationEditorController.resizeBoxByHandle(
+          baseBounds,
+          handle,
+          snapped.point,
+          preserveAspectRatio: HardwareKeyboard.instance.isShiftPressed,
+        );
+        final displayHandle = AnnotationEditorController.handlePoint(newBox, handle);
+        final guides = <SnapGuide>[
+          if (snapped.guideX != null && (displayHandle.x - snapped.guideX!).abs() * _scaleX < 0.5)
+            SnapGuide.vertical(snapped.guideX!),
+          if (snapped.guideY != null && (displayHandle.y - snapped.guideY!).abs() * _scaleY < 0.5)
+            SnapGuide.horizontal(snapped.guideY!),
+        ];
+        final overrides = <int, PdfAnnotation>{};
+        for (final entry in _dragInitialAnnotations.entries) {
+          overrides[entry.key] = AnnotationEditorController.scaleAnnotation(entry.value, baseBounds, newBox);
+        }
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, overrides, guides: guides);
 
       case _DragKind.marquee:
         final marquee = PdfRect(
@@ -481,7 +516,9 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _dragCurrentPdf = null;
     _dragInitialAnnotations = const {};
     _dragInitialSelectionBounds = null;
+    _dragRawMoved = false;
     _activeInkStroke.clear();
+    _cursor = SystemMouseCursors.basic;
     widget.controller.cancelLivePreview();
     setState(() {});
   }
@@ -491,12 +528,15 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     final kind = _dragKind;
     final start = _dragStartPdf;
     final end = _dragCurrentPdf;
+    final rawMoved = _dragRawMoved;
     _dragKind = _DragKind.none;
     _activeHandle = null;
     _dragStartPdf = null;
     _dragCurrentPdf = null;
     _dragInitialAnnotations = const {};
     _dragInitialSelectionBounds = null;
+    _dragRawMoved = false;
+    _cursor = SystemMouseCursors.basic;
     ctrl.clearSnapGuides();
 
     switch (kind) {
@@ -507,7 +547,12 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
       case _DragKind.moveSelection:
       case _DragKind.resizeHandle:
-        unawaited(ctrl.commitLivePreview());
+        if (!rawMoved) {
+          ctrl.cancelLivePreview();
+        } else {
+          unawaited(ctrl.commitLivePreview());
+        }
+        setState(() {});
         return;
 
       case _DragKind.drawInk:
@@ -590,65 +635,6 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           }());
         }
     }
-  }
-
-  PdfRect _computeResizedRect(PdfRect base, ResizeHandle handle, PdfPoint pt) {
-    var l = math.min(base.left, base.right);
-    var r = math.max(base.left, base.right);
-    var b = math.min(base.bottom, base.top);
-    var t = math.max(base.bottom, base.top);
-    const minSize = 8.0;
-
-    switch (handle) {
-      case ResizeHandle.topLeft:
-        l = math.min(pt.x, r - minSize);
-        t = math.max(pt.y, b + minSize);
-      case ResizeHandle.topCenter:
-        t = math.max(pt.y, b + minSize);
-      case ResizeHandle.topRight:
-        r = math.max(pt.x, l + minSize);
-        t = math.max(pt.y, b + minSize);
-      case ResizeHandle.middleLeft:
-        l = math.min(pt.x, r - minSize);
-      case ResizeHandle.middleRight:
-        r = math.max(pt.x, l + minSize);
-      case ResizeHandle.bottomLeft:
-        l = math.min(pt.x, r - minSize);
-        b = math.min(pt.y, t - minSize);
-      case ResizeHandle.bottomCenter:
-        b = math.min(pt.y, t - minSize);
-      case ResizeHandle.bottomRight:
-        r = math.max(pt.x, l + minSize);
-        b = math.min(pt.y, t - minSize);
-    }
-    return PdfRect(
-      l.clamp(0.0, widget.page.width),
-      t.clamp(0.0, widget.page.height),
-      r.clamp(0.0, widget.page.width),
-      b.clamp(0.0, widget.page.height),
-    );
-  }
-
-  PdfRect _applyHandleSnap(PdfRect rect, ResizeHandle handle, double dx, double dy) {
-    var l = rect.left;
-    var t = rect.top;
-    var r = rect.right;
-    var b = rect.bottom;
-    if (handle == ResizeHandle.topLeft || handle == ResizeHandle.middleLeft || handle == ResizeHandle.bottomLeft) {
-      l += dx;
-    } else if (handle == ResizeHandle.topRight ||
-        handle == ResizeHandle.middleRight ||
-        handle == ResizeHandle.bottomRight) {
-      r += dx;
-    }
-    if (handle == ResizeHandle.topLeft || handle == ResizeHandle.topCenter || handle == ResizeHandle.topRight) {
-      t += dy;
-    } else if (handle == ResizeHandle.bottomLeft ||
-        handle == ResizeHandle.bottomCenter ||
-        handle == ResizeHandle.bottomRight) {
-      b += dy;
-    }
-    return PdfRect(l, t, r, b);
   }
 
   @override
@@ -807,6 +793,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
               onHover: _onHover,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
+                dragStartBehavior: DragStartBehavior.down,
                 onTapDown: _onTapDown,
                 onTapUp: _onTapUp,
                 onPanStart: _onPanStart,
@@ -929,7 +916,7 @@ class _VectorAnnotationsPainter extends CustomPainter {
       }
     }
 
-    // 4. Paint selection boxes & 8 handles (for single selection).
+    // 4. Paint selection boxes & 8 handles (for both single and multi-selection group box).
     if (selectedIds.isNotEmpty) {
       final selectedItems = [
         for (final i in items)
@@ -939,31 +926,42 @@ class _VectorAnnotationsPainter extends CustomPainter {
         ..color = const Color(0xFF2563EB)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5;
+      Rect? groupLocalRect;
       for (final s in selectedItems) {
         final r = s.annotation.rect;
         if (r == null) continue;
         final lr = _toLocal(r);
         canvas.drawRect(lr, selPaint);
-        if (selectedItems.length == 1 && s.objectId != inlineEditingObjectId) {
-          final handles = [
-            lr.topLeft,
-            Offset(lr.center.dx, lr.top),
-            lr.topRight,
-            Offset(lr.left, lr.center.dy),
-            Offset(lr.right, lr.center.dy),
-            lr.bottomLeft,
-            Offset(lr.center.dx, lr.bottom),
-            lr.bottomRight,
-          ];
-          final fill = Paint()..color = Colors.white;
-          final border = Paint()
-            ..color = const Color(0xFF2563EB)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6;
-          for (final h in handles) {
-            canvas.drawCircle(h, 4.5, fill);
-            canvas.drawCircle(h, 4.5, border);
-          }
+        groupLocalRect = groupLocalRect == null ? lr : groupLocalRect.expandToInclude(lr);
+      }
+      if (groupLocalRect != null && inlineEditingObjectId == null) {
+        if (selectedItems.length > 1) {
+          canvas.drawRect(
+            groupLocalRect,
+            Paint()
+              ..color = const Color(0xFF2563EB)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.2,
+          );
+        }
+        final handles = [
+          groupLocalRect.topLeft,
+          Offset(groupLocalRect.center.dx, groupLocalRect.top),
+          groupLocalRect.topRight,
+          Offset(groupLocalRect.left, groupLocalRect.center.dy),
+          Offset(groupLocalRect.right, groupLocalRect.center.dy),
+          groupLocalRect.bottomLeft,
+          Offset(groupLocalRect.center.dx, groupLocalRect.bottom),
+          groupLocalRect.bottomRight,
+        ];
+        final fill = Paint()..color = Colors.white;
+        final border = Paint()
+          ..color = const Color(0xFF2563EB)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6;
+        for (final h in handles) {
+          canvas.drawCircle(h, 4.5, fill);
+          canvas.drawCircle(h, 4.5, border);
         }
       }
     }
