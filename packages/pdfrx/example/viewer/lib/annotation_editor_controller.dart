@@ -189,6 +189,9 @@ class AnnotationEditorController extends ChangeNotifier {
   bool _clipboardWasCut = false;
   int _pasteCascadeCount = 0;
 
+  // State used by Ctrl/Cmd+D after a Ctrl/Cmd-drag (or Ctrl/Cmd+D) duplication.
+  ({int pageNumber, Set<int> selectedIds, List<PdfAnnotation> annotations, double dx, double dy})? _duplicateRepeat;
+
   PdfDocument? get document => _document;
   bool get supportsEditing =>
       _document != null && _document!.pages.isNotEmpty && _document!.pages.first.supportsAnnotationEditing;
@@ -251,6 +254,15 @@ class AnnotationEditorController extends ChangeNotifier {
   bool get canCut => hasSelection && _inlineEditing == null;
   bool get canPaste =>
       _clipboardAnnotations.isNotEmpty && _document != null && supportsEditing && _inlineEditing == null;
+  bool get canRepeatDuplicate {
+    final repeat = _duplicateRepeat;
+    return repeat != null &&
+        _inlineEditing == null &&
+        _selectionPageNumber == repeat.pageNumber &&
+        _selectedObjectIds.length == repeat.selectedIds.length &&
+        _selectedObjectIds.containsAll(repeat.selectedIds);
+  }
+
   bool get hasLivePreview => _liveOverrides.isNotEmpty;
   bool get isCommittingInline => _pendingInlineCommit != null;
 
@@ -375,6 +387,7 @@ class AnnotationEditorController extends ChangeNotifier {
     _clipboardSourcePageNumber = null;
     _clipboardWasCut = false;
     _pasteCascadeCount = 0;
+    _duplicateRepeat = null;
     if (doc != null) {
       _docEventSub = doc.events.listen(_handleDocumentEvent);
     } else {
@@ -845,6 +858,7 @@ class AnnotationEditorController extends ChangeNotifier {
     _inlineEditing = null;
     _selectionPageNumber = null;
     _selectedObjectIds.clear();
+    _duplicateRepeat = null;
     notifyListeners();
   }
 
@@ -1638,43 +1652,128 @@ class AnnotationEditorController extends ChangeNotifier {
   });
 
   /// Duplicates [sources] shifted by ([dx], [dy]) in PDF coordinates as one undoable batch,
-  /// selecting the newly created copies.
+  /// selecting the newly created copies and arming Ctrl/Cmd+D repeat with the same ([dx], [dy]).
   Future<void> duplicateObjects(int pageNumber, List<PdfAnnotation> sources, double dx, double dy) =>
-      _enqueue(() async {
-        final doc = _document;
-        if (doc == null || sources.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
-        final page = doc.pages[pageNumber - 1];
-        if (!page.supportsAnnotationEditing) return;
-        if (!_annotationsByPage.containsKey(pageNumber)) {
-          await _syncPageFromPdf(pageNumber);
-        }
+      _enqueue(() => _duplicateObjectsUnqueued(pageNumber, sources, dx, dy));
 
-        final ops = <_HistoryOp>[];
-        final newIds = <int>{};
-        for (final src in sources) {
-          final shifted = translateAnnotationUnclamped(src, dx, dy);
-          final name = _generateAnnotationName();
-          final withName = _withName(shifted, name);
-          final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
-          final prepared = withName is PdfFreeTextAnnotation
-              ? await _prepareFreeText(withName.copyWith(appearanceRuns: null))
-              : withName;
-          final stored = await page.addAnnotation(prepared);
-          newIds.add(objectId);
-          ops.add(_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: stored));
-        }
+  /// Duplicates the currently selected annotations at a default (+12pt, -12pt) offset and arms Ctrl/Cmd+D.
+  Future<void> duplicateSelected({double dx = 12.0, double dy = -12.0}) => _enqueue(() async {
+    final p = _selectionPageNumber;
+    final doc = _document;
+    final bounds = selectedBounds;
+    if (p == null || doc == null || bounds == null || _selectedObjectIds.isEmpty) return;
+    final page = doc.pages[p - 1];
+    final constrained = constrainAnnotationTranslation(bounds, dx, dy, pageWidth: page.width, pageHeight: page.height);
+    final sources = <PdfAnnotation>[
+      for (final id in _selectedObjectIds)
+        if (_baseAnnotation(p, id) case final a? when a is! PdfUnknownAnnotation) a,
+    ];
+    if (sources.isEmpty) return;
+    await _duplicateObjectsUnqueued(p, sources, constrained.dx, constrained.dy);
+  });
 
-        if (ops.isNotEmpty) {
-          await _syncPageFromPdf(pageNumber);
-          _selectionPageNumber = pageNumber;
-          _selectedObjectIds
-            ..clear()
-            ..addAll(newIds);
-          _recordBatch(ops);
-          onDocumentMutated?.call();
-          notifyListeners();
-        }
-      });
+  /// Repeats the immediately preceding Ctrl/Cmd-drag (or Ctrl/Cmd+D) duplication
+  /// using the exact same (`dx`, `dy`) displacement.
+  Future<bool> repeatDuplicate() => _enqueue(() async {
+    final repeat = _duplicateRepeat;
+    final doc = _document;
+    if (repeat == null || doc == null || !canRepeatDuplicate) return false;
+    if (repeat.pageNumber < 1 || repeat.pageNumber > doc.pages.length) return false;
+    final page = doc.pages[repeat.pageNumber - 1];
+    if (!page.isLoaded || !page.supportsAnnotationEditing) return false;
+
+    var minL = double.infinity;
+    var maxT = double.negativeInfinity;
+    var maxR = double.negativeInfinity;
+    var minB = double.infinity;
+    var hasBounds = false;
+    for (final a in repeat.annotations) {
+      final r = a.rect;
+      if (r == null) continue;
+      final nr = _normalizeRect(r);
+      minL = math.min(minL, nr.left);
+      maxR = math.max(maxR, nr.right);
+      minB = math.min(minB, nr.bottom);
+      maxT = math.max(maxT, nr.top);
+      hasBounds = true;
+    }
+    var stepDx = repeat.dx;
+    var stepDy = repeat.dy;
+    if (hasBounds) {
+      final constrained = constrainAnnotationTranslation(
+        PdfRect(minL, maxT, maxR, minB),
+        stepDx,
+        stepDy,
+        pageWidth: page.width,
+        pageHeight: page.height,
+      );
+      stepDx = constrained.dx;
+      stepDy = constrained.dy;
+    }
+    if (stepDx.abs() < 1e-3 && stepDy.abs() < 1e-3) return false;
+    await _duplicateObjectsUnqueued(
+      repeat.pageNumber,
+      repeat.annotations,
+      stepDx,
+      stepDy,
+      repeatDx: repeat.dx,
+      repeatDy: repeat.dy,
+    );
+    return true;
+  });
+
+  Future<void> _duplicateObjectsUnqueued(
+    int pageNumber,
+    List<PdfAnnotation> sources,
+    double dx,
+    double dy, {
+    double? repeatDx,
+    double? repeatDy,
+  }) async {
+    final doc = _document;
+    if (doc == null || sources.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final page = doc.pages[pageNumber - 1];
+    if (!page.isLoaded || !page.supportsAnnotationEditing) return;
+    if (!_annotationsByPage.containsKey(pageNumber)) {
+      await _syncPageFromPdf(pageNumber);
+    }
+
+    final ops = <_HistoryOp>[];
+    final newIds = <int>{};
+    final created = <PdfAnnotation>[];
+    for (final src in sources) {
+      final shifted = translateAnnotationUnclamped(src, dx, dy);
+      final name = _generateAnnotationName();
+      final withName = _withName(shifted, name);
+      final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
+      final prepared = withName is PdfFreeTextAnnotation
+          ? await _prepareFreeText(withName.copyWith(appearanceRuns: null))
+          : withName;
+      final stored = await page.addAnnotation(prepared);
+      newIds.add(objectId);
+      created.add(stored);
+      ops.add(_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: stored));
+    }
+
+    if (ops.isNotEmpty) {
+      await _syncPageFromPdf(pageNumber);
+      _selectionPageNumber = pageNumber;
+      _selectedObjectIds
+        ..clear()
+        ..addAll(newIds);
+      final syncedCreated = <PdfAnnotation>[for (final id in newIds) ?_baseAnnotation(pageNumber, id)];
+      _duplicateRepeat = (
+        pageNumber: pageNumber,
+        selectedIds: Set<int>.of(newIds),
+        annotations: syncedCreated.isNotEmpty ? syncedCreated : created,
+        dx: repeatDx ?? dx,
+        dy: repeatDy ?? dy,
+      );
+      _recordBatch(ops);
+      onDocumentMutated?.call();
+      notifyListeners();
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Multi-line text markup extraction, deduplication & toggle

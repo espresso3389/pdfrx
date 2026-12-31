@@ -34,7 +34,7 @@ class AnnotationPageOverlay extends StatefulWidget {
   State<AnnotationPageOverlay> createState() => _AnnotationPageOverlayState();
 }
 
-enum _DragKind { none, moveSelection, resizeHandle, marquee, drawShape, drawInk }
+enum _DragKind { none, moveSelection, duplicateSelection, resizeHandle, marquee, drawShape, drawInk }
 
 class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   _DragKind _dragKind = _DragKind.none;
@@ -44,6 +44,9 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   Map<int, PdfAnnotation> _dragInitialAnnotations = const {};
   PdfRect? _dragInitialSelectionBounds;
   bool _dragRawMoved = false;
+  ({double dx, double dy}) _duplicateDelta = (dx: 0.0, dy: 0.0);
+  List<PdfAnnotation> _duplicatePreviews = const [];
+  int? _pendingModDeselectId;
   Set<int> _marqueeBaseSelection = const {};
   final List<PdfPoint> _activeInkStroke = [];
   MouseCursor _cursor = SystemMouseCursors.basic;
@@ -246,9 +249,15 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
       }
     }
 
+    _pendingModDeselectId = null;
     if (hit != null) {
       if (_isModifierPressed) {
-        ctrl.toggleSelection(widget.page.pageNumber, hit);
+        if (ctrl.selectionPageNumber == widget.page.pageNumber && ctrl.selectedObjectIds.contains(hit)) {
+          // Defer deselection until tap-up so Ctrl/Cmd+dragging an already-selected object duplicates it.
+          _pendingModDeselectId = hit;
+        } else {
+          ctrl.toggleSelection(widget.page.pageNumber, hit);
+        }
       } else {
         ctrl.selectSingle(widget.page.pageNumber, hit);
       }
@@ -262,6 +271,12 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   /// does not prematurely create an empty FreeText on pointer-down.
   void _onTapUp(TapUpDetails details) {
     final ctrl = widget.controller;
+    if (_pendingModDeselectId != null) {
+      final id = _pendingModDeselectId!;
+      _pendingModDeselectId = null;
+      ctrl.toggleSelection(widget.page.pageNumber, id);
+      return;
+    }
     if (ctrl.inlineEditing != null) return;
     final tool = ctrl.effectiveTool;
     final pt = _localToPdf(details.localPosition);
@@ -361,18 +376,18 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
       final hit = ctrl.hitTest(widget.page.pageNumber, pt, tolerance: 6.0 / _pageScale);
       if (hit != null) {
+        _pendingModDeselectId = null;
+        final isDuplicate = _isModifierPressed;
         if (ctrl.selectionPageNumber != widget.page.pageNumber || !ctrl.selectedObjectIds.contains(hit)) {
-          if (_isModifierPressed) {
-            ctrl.toggleSelection(widget.page.pageNumber, hit);
-          } else {
-            ctrl.selectSingle(widget.page.pageNumber, hit);
-          }
+          ctrl.selectSingle(widget.page.pageNumber, hit);
         }
-        _dragKind = _DragKind.moveSelection;
+        _dragKind = isDuplicate ? _DragKind.duplicateSelection : _DragKind.moveSelection;
         _dragRawMoved = false;
+        _duplicateDelta = (dx: 0.0, dy: 0.0);
+        _duplicatePreviews = const [];
         _dragInitialAnnotations = {for (final item in ctrl.selectedAnnotations) item.objectId: item.annotation};
         _dragInitialSelectionBounds = ctrl.selectedBounds;
-        _cursor = SystemMouseCursors.grabbing;
+        _cursor = isDuplicate ? SystemMouseCursors.copy : SystemMouseCursors.grabbing;
         setState(() {});
         return;
       }
@@ -458,6 +473,48 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
         }
         ctrl.setLiveGeometryPreview(widget.page.pageNumber, overrides, guides: guides);
 
+      case _DragKind.duplicateSelection:
+        final baseBounds = _dragInitialSelectionBounds;
+        if (baseBounds == null) return;
+        var rawDx = pt.x - start.x;
+        var rawDy = pt.y - start.y;
+        if ((rawDx * _scaleX).abs() >= 0.5 || (rawDy * _scaleY).abs() >= 0.5) {
+          _dragRawMoved = true;
+        }
+        if (HardwareKeyboard.instance.isShiftPressed) {
+          if ((rawDx * _scaleX).abs() >= (rawDy * _scaleY).abs()) {
+            rawDy = 0.0;
+          } else {
+            rawDx = 0.0;
+          }
+        }
+        final snapped = ctrl.snapAnnotationTranslation(
+          widget.page.pageNumber,
+          baseBounds,
+          rawDx,
+          rawDy,
+          excludeObjectIds: const {},
+          threshold: 6.0 / _pageScale,
+        );
+        final constrained = AnnotationEditorController.constrainAnnotationTranslation(
+          baseBounds,
+          snapped.dx,
+          snapped.dy,
+          pageWidth: widget.page.width,
+          pageHeight: widget.page.height,
+        );
+        final guides = <SnapGuide>[
+          if (snapped.guideX != null && constrained.dx == snapped.dx) SnapGuide.vertical(snapped.guideX!),
+          if (snapped.guideY != null && constrained.dy == snapped.dy) SnapGuide.horizontal(snapped.guideY!),
+        ];
+        _duplicateDelta = constrained;
+        _duplicatePreviews = [
+          for (final base in _dragInitialAnnotations.values)
+            AnnotationEditorController.translateAnnotationUnclamped(base, constrained.dx, constrained.dy),
+        ];
+        ctrl.setLiveGeometryPreview(widget.page.pageNumber, const {}, guides: guides);
+        setState(() {});
+
       case _DragKind.resizeHandle:
         final handle = _activeHandle;
         final baseBounds = _dragInitialSelectionBounds;
@@ -517,6 +574,9 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _dragInitialAnnotations = const {};
     _dragInitialSelectionBounds = null;
     _dragRawMoved = false;
+    _duplicateDelta = (dx: 0.0, dy: 0.0);
+    _duplicatePreviews = const [];
+    _pendingModDeselectId = null;
     _activeInkStroke.clear();
     _cursor = SystemMouseCursors.basic;
     widget.controller.cancelLivePreview();
@@ -529,6 +589,10 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     final start = _dragStartPdf;
     final end = _dragCurrentPdf;
     final rawMoved = _dragRawMoved;
+    final dupSources = kind == _DragKind.duplicateSelection
+        ? List<PdfAnnotation>.of(_dragInitialAnnotations.values)
+        : const <PdfAnnotation>[];
+    final dupDelta = _duplicateDelta;
     _dragKind = _DragKind.none;
     _activeHandle = null;
     _dragStartPdf = null;
@@ -536,6 +600,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _dragInitialAnnotations = const {};
     _dragInitialSelectionBounds = null;
     _dragRawMoved = false;
+    _pendingModDeselectId = null;
     _cursor = SystemMouseCursors.basic;
     ctrl.clearSnapGuides();
 
@@ -553,6 +618,23 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           unawaited(ctrl.commitLivePreview());
         }
         setState(() {});
+        return;
+
+      case _DragKind.duplicateSelection:
+        if (!rawMoved || dupSources.isEmpty) {
+          _duplicatePreviews = const [];
+          setState(() {});
+          return;
+        }
+        // Keep ghost previews visible until duplicateObjects finishes so there is no gap.
+        final previewsSnapshot = _duplicatePreviews;
+        unawaited(
+          ctrl.duplicateObjects(widget.page.pageNumber, dupSources, dupDelta.dx, dupDelta.dy).whenComplete(() {
+            if (mounted && identical(_duplicatePreviews, previewsSnapshot)) {
+              setState(() => _duplicatePreviews = const []);
+            }
+          }),
+        );
         return;
 
       case _DragKind.drawInk:
@@ -678,6 +760,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
         page: widget.page,
         pageSize: widget.pageRect.size,
         items: items,
+        duplicatePreviews: _duplicatePreviews,
         selectedIds: selectedIds,
         inlineEditingObjectId: editingObjectId,
         snapGuides: ctrl.snapGuidesForPage(widget.page.pageNumber),
@@ -815,6 +898,7 @@ class _VectorAnnotationsPainter extends CustomPainter {
     required this.page,
     required this.pageSize,
     required this.items,
+    required this.duplicatePreviews,
     required this.selectedIds,
     required this.inlineEditingObjectId,
     required this.snapGuides,
@@ -830,6 +914,7 @@ class _VectorAnnotationsPainter extends CustomPainter {
   final PdfPage page;
   final Size pageSize;
   final List<({int objectId, PdfAnnotation annotation})> items;
+  final List<PdfAnnotation> duplicatePreviews;
   final Set<int> selectedIds;
   final int? inlineEditingObjectId;
   final List<SnapGuide> snapGuides;
@@ -860,6 +945,11 @@ class _VectorAnnotationsPainter extends CustomPainter {
     for (final item in items) {
       if (item.objectId == inlineEditingObjectId) continue;
       _paintAnnotation(canvas, item.annotation);
+    }
+
+    // 1b. Paint live duplicate ghost previews during Ctrl/Cmd+drag.
+    for (final dup in duplicatePreviews) {
+      _paintAnnotation(canvas, dup);
     }
 
     // 2. Paint active creation preview.
