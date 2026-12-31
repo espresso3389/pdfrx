@@ -37,139 +37,148 @@ class AnnotationTopToolbar extends StatelessWidget {
         return Material(
           color: colorScheme.surfaceContainerHigh,
           elevation: 2,
-          child: Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.6))),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _ToolButton(
-                    icon: Icons.near_me_outlined,
-                    tooltip: 'Object selection (hold Alt to swap)',
-                    selected: effectiveTool == AnnotationTool.objectSelect,
-                    onPressed: () => controller.setTool(AnnotationTool.objectSelect),
-                  ),
-                  _ToolButton(
-                    icon: Icons.text_fields,
-                    tooltip: 'Text selection (hold Alt to swap)',
-                    selected: effectiveTool == AnnotationTool.textSelect,
-                    onPressed: () => controller.setTool(AnnotationTool.textSelect),
-                  ),
-                  const _ToolbarDivider(),
-                  _ToolButton(
-                    icon: Icons.draw_outlined,
-                    tooltip: 'Pen (Ink)',
-                    selected: effectiveTool == AnnotationTool.ink,
-                    onPressed: () => controller.setTool(AnnotationTool.ink),
-                  ),
-                  _ToolButton(
-                    icon: Icons.crop_square,
-                    tooltip: 'Rectangle (double-click to type text)',
-                    selected: effectiveTool == AnnotationTool.rectangle,
-                    onPressed: () => controller.setTool(AnnotationTool.rectangle),
-                  ),
-                  _ToolButton(
-                    icon: Icons.circle_outlined,
-                    tooltip: 'Ellipse',
-                    selected: effectiveTool == AnnotationTool.ellipse,
-                    onPressed: () => controller.setTool(AnnotationTool.ellipse),
-                  ),
-                  _ToolButton(
-                    icon: Icons.title,
-                    tooltip: 'FreeText box',
-                    selected: effectiveTool == AnnotationTool.freeText,
-                    onPressed: () => controller.setTool(AnnotationTool.freeText),
-                  ),
-                  _ToolButton(
-                    icon: Icons.sticky_note_2_outlined,
-                    tooltip: 'Sticky Note',
-                    selected: effectiveTool == AnnotationTool.note,
-                    onPressed: () => controller.setTool(AnnotationTool.note),
-                  ),
-                  const _ToolbarDivider(),
-                  _ToolButton(
-                    icon: Icons.border_color,
-                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.highlight),
-                    tooltip: !hasTextSelection
-                        ? 'Select text first to highlight'
-                        : activeTextMarkups.contains(PdfTextMarkupType.highlight)
-                        ? 'Remove highlight from selected text'
-                        : 'Highlight selected text',
-                    onPressed: hasTextSelection
-                        ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.highlight))
-                        : null,
-                  ),
-                  _ToolButton(
-                    icon: Icons.format_underlined,
-                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.underline),
-                    tooltip: !hasTextSelection
-                        ? 'Select text first to underline'
-                        : activeTextMarkups.contains(PdfTextMarkupType.underline)
-                        ? 'Remove underline from selected text'
-                        : 'Underline selected text',
-                    onPressed: hasTextSelection
-                        ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.underline))
-                        : null,
-                  ),
-                  _ToolButton(
-                    icon: Icons.format_strikethrough,
-                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.strikeOut),
-                    tooltip: !hasTextSelection
-                        ? 'Select text first to strike out'
-                        : activeTextMarkups.contains(PdfTextMarkupType.strikeOut)
-                        ? 'Remove strikeout from selected text'
-                        : 'Strike out selected text',
-                    onPressed: hasTextSelection
-                        ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.strikeOut))
-                        : null,
-                  ),
-                  const _ToolbarDivider(),
-                  _ToolButton(
-                    icon: Icons.content_copy,
-                    tooltip: 'Copy selected (Ctrl+C)',
-                    onPressed: controller.canCopy ? () => controller.copySelected() : null,
-                  ),
-                  _ToolButton(
-                    icon: Icons.content_cut,
-                    tooltip: 'Cut selected (Ctrl+X)',
-                    onPressed: controller.canCut ? () => unawaited(controller.cutSelected()) : null,
-                  ),
-                  _ToolButton(
-                    icon: Icons.content_paste,
-                    tooltip: 'Paste annotation (Ctrl+V)',
-                    onPressed: controller.canPaste ? onPaste : null,
-                  ),
-                  const _ToolbarDivider(),
-                  _ToolButton(
-                    icon: Icons.undo,
-                    tooltip: 'Undo (Ctrl+Z)',
-                    onPressed: controller.canUndo ? () => unawaited(controller.undo()) : null,
-                  ),
-                  _ToolButton(
-                    icon: Icons.redo,
-                    tooltip: 'Redo (Ctrl+Shift+Z / Ctrl+Y)',
-                    onPressed: controller.canRedo ? () => unawaited(controller.redo()) : null,
-                  ),
-                  const _ToolbarDivider(),
-                  _ToolButton(
-                    icon: Icons.delete_outline,
-                    tooltip: 'Delete selected (Delete)',
-                    destructive: true,
-                    onPressed: controller.hasSelection ? () => unawaited(controller.deleteSelected()) : null,
-                  ),
-                  const SizedBox(width: 4),
-                  _ToolButton(
-                    icon: Icons.close,
-                    tooltip: 'Close annotation toolbar (Esc)',
-                    onPressed: () => controller.setToolbarOpen(false),
-                  ),
-                ],
-              ),
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 640;
+              final toolItems = <Widget>[
+                _ToolButton(
+                  icon: Icons.near_me_outlined,
+                  tooltip: 'Object selection (hold Alt to swap)',
+                  selected: effectiveTool == AnnotationTool.objectSelect,
+                  onPressed: () => controller.setTool(AnnotationTool.objectSelect),
+                ),
+                _ToolButton(
+                  icon: Icons.text_fields,
+                  tooltip: 'Text selection (hold Alt to swap)',
+                  selected: effectiveTool == AnnotationTool.textSelect,
+                  onPressed: () => controller.setTool(AnnotationTool.textSelect),
+                ),
+                if (!isCompact) const _ToolbarDivider(),
+                _ToolButton(
+                  icon: Icons.draw_outlined,
+                  tooltip: 'Pen (Ink)',
+                  selected: effectiveTool == AnnotationTool.ink,
+                  onPressed: () => controller.setTool(AnnotationTool.ink),
+                ),
+                _ToolButton(
+                  icon: Icons.crop_square,
+                  tooltip: 'Rectangle (double-click to type text)',
+                  selected: effectiveTool == AnnotationTool.rectangle,
+                  onPressed: () => controller.setTool(AnnotationTool.rectangle),
+                ),
+                _ToolButton(
+                  icon: Icons.circle_outlined,
+                  tooltip: 'Ellipse',
+                  selected: effectiveTool == AnnotationTool.ellipse,
+                  onPressed: () => controller.setTool(AnnotationTool.ellipse),
+                ),
+                _ToolButton(
+                  icon: Icons.title,
+                  tooltip: 'FreeText box',
+                  selected: effectiveTool == AnnotationTool.freeText,
+                  onPressed: () => controller.setTool(AnnotationTool.freeText),
+                ),
+                _ToolButton(
+                  icon: Icons.sticky_note_2_outlined,
+                  tooltip: 'Sticky Note',
+                  selected: effectiveTool == AnnotationTool.note,
+                  onPressed: () => controller.setTool(AnnotationTool.note),
+                ),
+                if (!isCompact) const _ToolbarDivider(),
+                _ToolButton(
+                  icon: Icons.border_color,
+                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.highlight),
+                  tooltip: !hasTextSelection
+                      ? 'Select text first to highlight'
+                      : activeTextMarkups.contains(PdfTextMarkupType.highlight)
+                      ? 'Remove highlight from selected text'
+                      : 'Highlight selected text',
+                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.highlight)) : null,
+                ),
+                _ToolButton(
+                  icon: Icons.format_underlined,
+                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.underline),
+                  tooltip: !hasTextSelection
+                      ? 'Select text first to underline'
+                      : activeTextMarkups.contains(PdfTextMarkupType.underline)
+                      ? 'Remove underline from selected text'
+                      : 'Underline selected text',
+                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.underline)) : null,
+                ),
+                _ToolButton(
+                  icon: Icons.format_strikethrough,
+                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.strikeOut),
+                  tooltip: !hasTextSelection
+                      ? 'Select text first to strike out'
+                      : activeTextMarkups.contains(PdfTextMarkupType.strikeOut)
+                      ? 'Remove strikeout from selected text'
+                      : 'Strike out selected text',
+                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.strikeOut)) : null,
+                ),
+                if (!isCompact) const _ToolbarDivider(),
+                _ToolButton(
+                  icon: Icons.content_copy,
+                  tooltip: 'Copy selected (Ctrl+C)',
+                  onPressed: controller.canCopy ? () => controller.copySelected() : null,
+                ),
+                _ToolButton(
+                  icon: Icons.content_cut,
+                  tooltip: 'Cut selected (Ctrl+X)',
+                  onPressed: controller.canCut ? () => unawaited(controller.cutSelected()) : null,
+                ),
+                _ToolButton(
+                  icon: Icons.content_paste,
+                  tooltip: 'Paste annotation (Ctrl+V)',
+                  onPressed: controller.canPaste ? onPaste : null,
+                ),
+                if (!isCompact) const _ToolbarDivider(),
+                _ToolButton(
+                  icon: Icons.undo,
+                  tooltip: 'Undo (Ctrl+Z)',
+                  onPressed: controller.canUndo ? () => unawaited(controller.undo()) : null,
+                ),
+                _ToolButton(
+                  icon: Icons.redo,
+                  tooltip: 'Redo (Ctrl+Shift+Z / Ctrl+Y)',
+                  onPressed: controller.canRedo ? () => unawaited(controller.redo()) : null,
+                ),
+                if (!isCompact) const _ToolbarDivider(),
+                _ToolButton(
+                  icon: Icons.delete_outline,
+                  tooltip: 'Delete selected (Delete)',
+                  destructive: true,
+                  onPressed: controller.hasSelection ? () => unawaited(controller.deleteSelected()) : null,
+                ),
+              ];
+
+              final closeButton = _ToolButton(
+                icon: Icons.close,
+                tooltip: 'Close annotation toolbar (Esc)',
+                onPressed: () => controller.setToolbarOpen(false),
+              );
+
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.6))),
+                ),
+                child: Row(
+                  crossAxisAlignment: isCompact ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: isCompact
+                          ? Wrap(spacing: 2, runSpacing: 2, children: toolItems)
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(children: toolItems),
+                            ),
+                    ),
+                    const SizedBox(width: 4),
+                    closeButton,
+                  ],
+                ),
+              );
+            },
           ),
         );
       },
@@ -409,7 +418,8 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
     final pillTop = (above ? objRect.top - gap - pillHeight : objRect.bottom + gap)
         .clamp(margin, math.max(margin, vp.height - margin - pillHeight))
         .toDouble();
-    const estWidth = 360.0;
+    final maxPillWidth = math.max(120.0, vp.width - margin * 2);
+    final estWidth = math.min(360.0, maxPillWidth);
     final pillLeft = (objRect.center.dx - estWidth / 2)
         .clamp(margin, math.max(margin, vp.width - estWidth - margin))
         .toDouble();
@@ -427,117 +437,128 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
         Positioned(
           left: pillLeft,
           top: pillTop,
-          child: Material(
-            color: const Color(0xFF1F2937),
-            elevation: 8,
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (c.stroke)
-                    _ColorPillButton(
-                      tooltip: 'Stroke color',
-                      rgb: summary.strokeColor,
-                      mixed: summary.strokeMixed,
-                      isHollow: false,
-                      active: _openPanel == _FloatingPanel.stroke,
-                      onPressed: () => _togglePanel(_FloatingPanel.stroke, summary.strokeColor),
-                    ),
-                  if (c.fill)
-                    _ColorPillButton(
-                      tooltip: 'Fill color',
-                      rgb: summary.fillColor,
-                      mixed: summary.fillMixed,
-                      isHollow: summary.fillColor == null && !summary.fillMixed,
-                      active: _openPanel == _FloatingPanel.fill,
-                      onPressed: () => _togglePanel(_FloatingPanel.fill, summary.fillColor),
-                    ),
-                  if (c.opacity)
-                    _TextPillButton(
-                      tooltip: 'Opacity',
-                      label: summary.opacityMixed ? '—%' : '${((summary.opacity ?? 1.0) * 100).round()}%',
-                      active: _openPanel == _FloatingPanel.opacity,
-                      onPressed: () => _togglePanel(_FloatingPanel.opacity, null),
-                    ),
-                  if (c.width)
-                    _TextPillButton(
-                      tooltip: 'Border thickness',
-                      label: summary.borderWidthMixed ? '—pt' : '${(summary.borderWidth ?? 2).round()}pt',
-                      active: _openPanel == _FloatingPanel.width,
-                      onPressed: () => _togglePanel(_FloatingPanel.width, null),
-                    ),
-                  if (c.text) ...[
-                    _ColorPillButton(
-                      tooltip: 'Text color',
-                      rgb: summary.textColor,
-                      mixed: summary.textColorMixed,
-                      isHollow: false,
-                      isTextIcon: true,
-                      active: _openPanel == _FloatingPanel.textColor,
-                      onPressed: () => _togglePanel(_FloatingPanel.textColor, summary.textColor),
-                    ),
-                    _TextPillButton(
-                      tooltip: 'Font size',
-                      label: summary.fontSizeMixed ? '—' : '${(summary.fontSize ?? 14).round()}',
-                      active: _openPanel == _FloatingPanel.fontSize,
-                      onPressed: () => _togglePanel(_FloatingPanel.fontSize, null),
-                    ),
-                    _IconPillButton(
-                      tooltip: 'Text alignment (3x3)',
-                      icon: Icons.grid_3x3,
-                      active: _openPanel == _FloatingPanel.align,
-                      onPressed: () => _togglePanel(_FloatingPanel.align, null),
-                    ),
-                    if (ctrl.selectedObjectIds.length == 1)
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxPillWidth),
+            child: Material(
+              color: const Color(0xFF1F2937),
+              elevation: 8,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (c.stroke)
+                        _ColorPillButton(
+                          tooltip: 'Stroke color',
+                          rgb: summary.strokeColor,
+                          mixed: summary.strokeMixed,
+                          isHollow: false,
+                          active: _openPanel == _FloatingPanel.stroke,
+                          onPressed: () => _togglePanel(_FloatingPanel.stroke, summary.strokeColor),
+                        ),
+                      if (c.fill)
+                        _ColorPillButton(
+                          tooltip: 'Fill color',
+                          rgb: summary.fillColor,
+                          mixed: summary.fillMixed,
+                          isHollow: summary.fillColor == null && !summary.fillMixed,
+                          active: _openPanel == _FloatingPanel.fill,
+                          onPressed: () => _togglePanel(_FloatingPanel.fill, summary.fillColor),
+                        ),
+                      if (c.opacity)
+                        _TextPillButton(
+                          tooltip: 'Opacity',
+                          label: summary.opacityMixed ? '—%' : '${((summary.opacity ?? 1.0) * 100).round()}%',
+                          active: _openPanel == _FloatingPanel.opacity,
+                          onPressed: () => _togglePanel(_FloatingPanel.opacity, null),
+                        ),
+                      if (c.width)
+                        _TextPillButton(
+                          tooltip: 'Border thickness',
+                          label: summary.borderWidthMixed ? '—pt' : '${(summary.borderWidth ?? 2).round()}pt',
+                          active: _openPanel == _FloatingPanel.width,
+                          onPressed: () => _togglePanel(_FloatingPanel.width, null),
+                        ),
+                      if (c.text) ...[
+                        _ColorPillButton(
+                          tooltip: 'Text color',
+                          rgb: summary.textColor,
+                          mixed: summary.textColorMixed,
+                          isHollow: false,
+                          isTextIcon: true,
+                          active: _openPanel == _FloatingPanel.textColor,
+                          onPressed: () => _togglePanel(_FloatingPanel.textColor, summary.textColor),
+                        ),
+                        _TextPillButton(
+                          tooltip: 'Font size',
+                          label: summary.fontSizeMixed ? '—' : '${(summary.fontSize ?? 14).round()}',
+                          active: _openPanel == _FloatingPanel.fontSize,
+                          onPressed: () => _togglePanel(_FloatingPanel.fontSize, null),
+                        ),
+                        _IconPillButton(
+                          tooltip: 'Text alignment (3x3)',
+                          icon: Icons.grid_3x3,
+                          active: _openPanel == _FloatingPanel.align,
+                          onPressed: () => _togglePanel(_FloatingPanel.align, null),
+                        ),
+                        if (ctrl.selectedObjectIds.length == 1)
+                          _IconPillButton(
+                            tooltip: 'Edit text (double-click)',
+                            icon: Icons.edit,
+                            onPressed: () {
+                              final p = ctrl.selectionPageNumber;
+                              final id = ctrl.selectedObjectIds.firstOrNull;
+                              if (p != null && id != null) ctrl.beginInlineEdit(p, id);
+                            },
+                          ),
+                      ],
+                      if (c.isSingleNote)
+                        _IconPillButton(
+                          tooltip: 'Edit note text',
+                          icon: Icons.edit_note,
+                          onPressed: () {
+                            final p = ctrl.selectionPageNumber;
+                            final id = ctrl.selectedObjectIds.firstOrNull;
+                            if (p != null && id != null) unawaited(widget.onEditNoteDialog(p, id));
+                          },
+                        ),
+                      if (c.hasAnyProperty)
+                        Container(
+                          width: 1,
+                          height: 18,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          color: Colors.white24,
+                        ),
                       _IconPillButton(
-                        tooltip: 'Edit text (double-click)',
-                        icon: Icons.edit,
-                        onPressed: () {
-                          final p = ctrl.selectionPageNumber;
-                          final id = ctrl.selectedObjectIds.firstOrNull;
-                          if (p != null && id != null) ctrl.beginInlineEdit(p, id);
-                        },
+                        tooltip: 'Delete',
+                        icon: Icons.delete_outline,
+                        color: const Color(0xFFF87171),
+                        onPressed: () => unawaited(ctrl.deleteSelected()),
                       ),
-                  ],
-                  if (c.isSingleNote)
-                    _IconPillButton(
-                      tooltip: 'Edit note text',
-                      icon: Icons.edit_note,
-                      onPressed: () {
-                        final p = ctrl.selectionPageNumber;
-                        final id = ctrl.selectedObjectIds.firstOrNull;
-                        if (p != null && id != null) unawaited(widget.onEditNoteDialog(p, id));
-                      },
-                    ),
-                  if (c.hasAnyProperty)
-                    Container(
-                      width: 1,
-                      height: 18,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      color: Colors.white24,
-                    ),
-                  _IconPillButton(
-                    tooltip: 'Delete',
-                    icon: Icons.delete_outline,
-                    color: const Color(0xFFF87171),
-                    onPressed: () => unawaited(ctrl.deleteSelected()),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
         ),
         if (panelWidget != null)
           Positioned(
-            left: pillLeft.clamp(margin, math.max(margin, vp.width - 250 - margin)).toDouble(),
+            left: pillLeft
+                .clamp(margin, math.max(margin, vp.width - math.min(250.0, maxPillWidth) - margin))
+                .toDouble(),
             top: panelTop,
-            child: Material(
-              color: const Color(0xFF1F2937),
-              elevation: 10,
-              borderRadius: BorderRadius.circular(10),
-              child: Padding(padding: const EdgeInsets.all(10), child: panelWidget),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxPillWidth),
+              child: Material(
+                color: const Color(0xFF1F2937),
+                elevation: 10,
+                borderRadius: BorderRadius.circular(10),
+                child: Padding(padding: const EdgeInsets.all(10), child: panelWidget),
+              ),
             ),
           ),
       ],
