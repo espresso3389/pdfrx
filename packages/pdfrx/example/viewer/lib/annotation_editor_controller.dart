@@ -893,7 +893,15 @@ class AnnotationEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void previewSelectionStyle({int? strokeRgb, int? fillRgb, bool clearFill = false, int? textRgb}) {
+  void previewSelectionStyle({
+    int? strokeRgb,
+    int? fillRgb,
+    bool clearFill = false,
+    int? textRgb,
+    double? opacity,
+    double? borderWidth,
+    double? fontSize,
+  }) {
     final p = _selectionPageNumber;
     if (p == null || _selectedObjectIds.isEmpty) return;
     for (final id in _selectedObjectIds) {
@@ -905,6 +913,9 @@ class AnnotationEditorController extends ChangeNotifier {
         fillRgb: fillRgb,
         clearFill: clearFill,
         textRgb: textRgb,
+        opacity: opacity,
+        borderWidth: borderWidth,
+        fontSize: fontSize,
       );
     }
     notifyListeners();

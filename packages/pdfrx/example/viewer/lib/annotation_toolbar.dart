@@ -695,63 +695,44 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
         );
 
       case _FloatingPanel.opacity:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final op in kAnnotationOpacityPresets)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: _ChoiceChipDark(
-                  label: '${(op * 100).round()}%',
-                  selected: !summary.opacityMixed && summary.opacity != null && (summary.opacity! - op).abs() < 0.05,
-                  onTap: () {
-                    setState(() => _openPanel = null);
-                    unawaited(ctrl.applyOpacity(op));
-                  },
-                ),
-              ),
-          ],
+        final currentOpacity = (summary.opacity ?? ctrl.opacity).clamp(0.1, 1.0);
+        return _DarkSliderPanel(
+          label: 'Opacity',
+          valueLabel: '${(currentOpacity * 100).round()}%',
+          value: currentOpacity,
+          min: 0.1,
+          max: 1.0,
+          divisions: 90,
+          onChanged: (v) => ctrl.previewSelectionStyle(opacity: v),
+          onChangeEnd: (v) => unawaited(ctrl.applyOpacity(v)),
         );
 
       case _FloatingPanel.width:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final w in kAnnotationThicknessPresets)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: _ChoiceChipDark(
-                  label: '${w.round()}',
-                  selected:
-                      !summary.borderWidthMixed &&
-                      summary.borderWidth != null &&
-                      (summary.borderWidth! - w).abs() < 0.3,
-                  onTap: () {
-                    setState(() => _openPanel = null);
-                    unawaited(ctrl.applyBorderWidth(w));
-                  },
-                ),
-              ),
-          ],
+        final currentWidth = (summary.borderWidth ?? ctrl.borderWidth).clamp(0.0, 16.0);
+        return _DarkSliderPanel(
+          label: 'Border',
+          valueLabel: currentWidth == currentWidth.roundToDouble()
+              ? '${currentWidth.round()}pt'
+              : '${currentWidth.toStringAsFixed(1)}pt',
+          value: currentWidth,
+          min: 0.0,
+          max: 16.0,
+          divisions: 32,
+          onChanged: (v) => ctrl.previewSelectionStyle(borderWidth: v),
+          onChangeEnd: (v) => unawaited(ctrl.applyBorderWidth(v)),
         );
 
       case _FloatingPanel.fontSize:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final fs in kAnnotationFontSizePresets)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: _ChoiceChipDark(
-                  label: '${fs.round()}',
-                  selected: !summary.fontSizeMixed && summary.fontSize != null && (summary.fontSize! - fs).abs() < 0.5,
-                  onTap: () {
-                    setState(() => _openPanel = null);
-                    unawaited(ctrl.applyFontSize(fs));
-                  },
-                ),
-              ),
-          ],
+        final currentFontSize = (summary.fontSize ?? ctrl.fontSize).clamp(8.0, 72.0);
+        return _DarkSliderPanel(
+          label: 'Font size',
+          valueLabel: '${currentFontSize.round()}pt',
+          value: currentFontSize,
+          min: 8.0,
+          max: 72.0,
+          divisions: 64,
+          onChanged: (v) => ctrl.previewSelectionStyle(fontSize: v),
+          onChangeEnd: (v) => unawaited(ctrl.applyFontSize(v)),
         );
 
       case _FloatingPanel.align:
@@ -976,28 +957,66 @@ class _SwatchDot extends StatelessWidget {
   }
 }
 
-class _ChoiceChipDark extends StatelessWidget {
-  const _ChoiceChipDark({required this.label, required this.selected, required this.onTap});
+class _DarkSliderPanel extends StatelessWidget {
+  const _DarkSliderPanel({
+    required this.label,
+    required this.valueLabel,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
 
   final String label;
-  final bool selected;
-  final VoidCallback onTap;
+  final String valueLabel;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onChangeEnd;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFF2563EB) : Colors.white12,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-        ),
+    return SizedBox(
+      width: 210,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                label,
+                style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w500),
+              ),
+              const Spacer(),
+              Text(
+                valueLabel,
+                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+              activeTrackColor: const Color(0xFF3B82F6),
+              inactiveTrackColor: Colors.white24,
+              thumbColor: Colors.white,
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
+          ),
+        ],
       ),
     );
   }
