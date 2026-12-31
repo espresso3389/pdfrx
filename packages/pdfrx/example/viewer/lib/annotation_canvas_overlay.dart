@@ -473,6 +473,19 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     }
   }
 
+  void _onPanCancel() {
+    if (_dragKind == _DragKind.none) return;
+    _dragKind = _DragKind.none;
+    _activeHandle = null;
+    _dragStartPdf = null;
+    _dragCurrentPdf = null;
+    _dragInitialAnnotations = const {};
+    _dragInitialSelectionBounds = null;
+    _activeInkStroke.clear();
+    widget.controller.cancelLivePreview();
+    setState(() {});
+  }
+
   void _onPanEnd(DragEndDetails details) {
     final ctrl = widget.controller;
     final kind = _dragKind;
@@ -799,6 +812,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
                 onPanStart: _onPanStart,
                 onPanUpdate: _onPanUpdate,
                 onPanEnd: _onPanEnd,
+                onPanCancel: _onPanCancel,
                 child: vectorLayer,
               ),
             ),
