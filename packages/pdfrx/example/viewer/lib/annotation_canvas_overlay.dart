@@ -947,9 +947,13 @@ class _VectorAnnotationsPainter extends CustomPainter {
       _paintAnnotation(canvas, item.annotation);
     }
 
-    // 1b. Paint live duplicate ghost previews during Ctrl/Cmd+drag.
-    for (final dup in duplicatePreviews) {
-      _paintAnnotation(canvas, dup);
+    // 1b. Paint translucent live duplicate ghost previews during Ctrl/Cmd+drag.
+    if (duplicatePreviews.isNotEmpty) {
+      canvas.saveLayer(Offset.zero & size, Paint()..color = const Color.fromARGB(140, 255, 255, 255));
+      for (final dup in duplicatePreviews) {
+        _paintAnnotation(canvas, dup);
+      }
+      canvas.restore();
     }
 
     // 2. Paint active creation preview.
