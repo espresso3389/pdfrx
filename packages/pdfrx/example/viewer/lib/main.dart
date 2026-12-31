@@ -334,19 +334,12 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   Future<void> _applyTextMarkupFromSelection(PdfTextMarkupType type) async {
     final ranges = _textSelections;
     if (ranges == null || ranges.isEmpty) return;
-    final byPage = <int, List<PdfRect>>{};
-    for (final range in ranges) {
-      byPage.putIfAbsent(range.pageNumber, () => []).add(range.bounds);
-    }
+    final lineRectsByPage = AnnotationEditorController.extractSelectionLineRects(ranges);
+    if (lineRectsByPage.isEmpty) return;
     final color = type == PdfTextMarkupType.highlight
         ? ((0x66 << 24) | (_annotationController.strokeRgb & 0x00FFFFFF))
         : _annotationController.effectiveStrokeColor;
-    for (final entry in byPage.entries) {
-      await _annotationController.addAnnotation(
-        entry.key,
-        PdfTextMarkupAnnotation(markupType: type, rects: entry.value, color: color),
-      );
-    }
+    await _annotationController.toggleTextMarkup(lineRectsByPage, type, color: color);
   }
 
   void _disposeAuxiliaryDocuments() {
@@ -518,6 +511,11 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   AnnotationTopToolbar(
                     controller: _annotationController,
                     hasTextSelection: _textSelections != null && _textSelections!.isNotEmpty,
+                    activeTextMarkups: _textSelections != null && _textSelections!.isNotEmpty
+                        ? _annotationController.activeTextMarkupsForRects(
+                            AnnotationEditorController.extractSelectionLineRects(_textSelections!),
+                          )
+                        : const {},
                     onApplyTextMarkup: _applyTextMarkupFromSelection,
                   ),
                 Expanded(
