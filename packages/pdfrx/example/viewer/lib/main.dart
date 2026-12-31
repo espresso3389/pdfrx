@@ -263,6 +263,18 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         final p = _annotationController.selectionPageNumber ?? _currentPageNumber;
         _annotationController.selectAllOnPage(p);
         return true;
+      } else if (event is KeyDownEvent && _annotationController.toolbarOpen) {
+        if (key == LogicalKeyboardKey.keyC && _annotationController.canCopy) {
+          _annotationController.copySelected();
+          return true;
+        } else if (key == LogicalKeyboardKey.keyX && _annotationController.canCut) {
+          unawaited(_annotationController.cutSelected());
+          return true;
+        } else if (key == LogicalKeyboardKey.keyV && _annotationController.canPaste) {
+          final targetPage = _annotationController.selectionPageNumber ?? _currentPageNumber;
+          unawaited(_annotationController.pasteAnnotations(targetPage));
+          return true;
+        }
       }
     }
 
@@ -517,6 +529,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                           )
                         : const {},
                     onApplyTextMarkup: _applyTextMarkupFromSelection,
+                    onPaste: () {
+                      final targetPage = _annotationController.selectionPageNumber ?? _currentPageNumber;
+                      unawaited(_annotationController.pasteAnnotations(targetPage));
+                    },
                   ),
                 Expanded(
                   child: Stack(

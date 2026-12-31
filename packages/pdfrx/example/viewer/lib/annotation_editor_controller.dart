@@ -183,6 +183,12 @@ class AnnotationEditorController extends ChangeNotifier {
   final List<_HistoryBatch> _redoStack = [];
   bool _isReplayingHistory = false;
 
+  // In-memory annotation clipboard for Copy / Cut / Paste.
+  List<PdfAnnotation> _clipboardAnnotations = const [];
+  int? _clipboardSourcePageNumber;
+  bool _clipboardWasCut = false;
+  int _pasteCascadeCount = 0;
+
   PdfDocument? get document => _document;
   bool get supportsEditing =>
       _document != null && _document!.pages.isNotEmpty && _document!.pages.first.supportsAnnotationEditing;
@@ -241,6 +247,10 @@ class AnnotationEditorController extends ChangeNotifier {
 
   bool get canUndo => _undoStack.isNotEmpty && !_isReplayingHistory;
   bool get canRedo => _redoStack.isNotEmpty && !_isReplayingHistory;
+  bool get canCopy => hasSelection && _inlineEditing == null;
+  bool get canCut => hasSelection && _inlineEditing == null;
+  bool get canPaste =>
+      _clipboardAnnotations.isNotEmpty && _document != null && supportsEditing && _inlineEditing == null;
   bool get hasLivePreview => _liveOverrides.isNotEmpty;
   bool get isCommittingInline => _pendingInlineCommit != null;
 
@@ -361,6 +371,10 @@ class AnnotationEditorController extends ChangeNotifier {
     _activeNotePopup = null;
     _undoStack.clear();
     _redoStack.clear();
+    _clipboardAnnotations = const [];
+    _clipboardSourcePageNumber = null;
+    _clipboardWasCut = false;
+    _pasteCascadeCount = 0;
     if (doc != null) {
       _docEventSub = doc.events.listen(_handleDocumentEvent);
     } else {
@@ -1508,6 +1522,109 @@ class AnnotationEditorController extends ChangeNotifier {
     }
     await _commitUpdatesBatch(p, updates);
   }
+
+  /// Copies the currently selected annotations to the in-memory clipboard.
+  bool copySelected() {
+    final p = _selectionPageNumber;
+    if (p == null || _selectedObjectIds.isEmpty || _inlineEditing != null) return false;
+    final items = <PdfAnnotation>[];
+    for (final id in _selectedObjectIds) {
+      final base = _baseAnnotation(p, id);
+      if (base != null && base is! PdfUnknownAnnotation) {
+        items.add(base);
+      }
+    }
+    if (items.isEmpty) return false;
+    _clipboardAnnotations = List<PdfAnnotation>.unmodifiable(items);
+    _clipboardSourcePageNumber = p;
+    _clipboardWasCut = false;
+    _pasteCascadeCount = 0;
+    notifyListeners();
+    return true;
+  }
+
+  /// Cuts the currently selected annotations to the in-memory clipboard and removes them.
+  Future<bool> cutSelected() async {
+    if (!copySelected()) return false;
+    _clipboardWasCut = true;
+    await deleteSelected();
+    return true;
+  }
+
+  /// Pastes clipboard annotations onto [targetPageNumber] as one undoable batch,
+  /// cascading repeated pastes by (+12pt, -12pt) and clamping to the target page bounds.
+  Future<void> pasteAnnotations(int targetPageNumber) => _enqueue(() async {
+    final doc = _document;
+    if (doc == null || _clipboardAnnotations.isEmpty) return;
+    if (targetPageNumber < 1 || targetPageNumber > doc.pages.length) return;
+    final page = doc.pages[targetPageNumber - 1];
+    if (!page.isLoaded || !page.supportsAnnotationEditing) return;
+    if (!_annotationsByPage.containsKey(targetPageNumber)) {
+      await _syncPageFromPdf(targetPageNumber);
+    }
+
+    // Compute union bounding box of the clipboard items.
+    var minL = double.infinity;
+    var maxT = double.negativeInfinity;
+    var maxR = double.negativeInfinity;
+    var minB = double.infinity;
+    var hasBounds = false;
+    for (final a in _clipboardAnnotations) {
+      final r = a.rect;
+      if (r == null) continue;
+      final nr = _normalizeRect(r);
+      minL = math.min(minL, nr.left);
+      maxR = math.max(maxR, nr.right);
+      minB = math.min(minB, nr.bottom);
+      maxT = math.max(maxT, nr.top);
+      hasBounds = true;
+    }
+
+    final samePage = _clipboardSourcePageNumber == targetPageNumber;
+    final step = (samePage && !_clipboardWasCut) ? (_pasteCascadeCount + 1) : _pasteCascadeCount;
+    const cascadeStepPt = 12.0;
+    var dx = cascadeStepPt * step;
+    var dy = -cascadeStepPt * step;
+    if (hasBounds) {
+      final groupBounds = PdfRect(minL, maxT, maxR, minB);
+      final constrained = constrainAnnotationTranslation(
+        groupBounds,
+        dx,
+        dy,
+        pageWidth: page.width,
+        pageHeight: page.height,
+      );
+      dx = constrained.dx;
+      dy = constrained.dy;
+    }
+
+    final ops = <_HistoryOp>[];
+    final newIds = <int>{};
+    for (final src in _clipboardAnnotations) {
+      final shifted = translateAnnotationUnclamped(src, dx, dy);
+      final name = _generateAnnotationName();
+      final withName = _withName(shifted, name);
+      final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
+      final prepared = withName is PdfFreeTextAnnotation
+          ? await _prepareFreeText(withName.copyWith(appearanceRuns: null))
+          : withName;
+      final stored = await page.addAnnotation(prepared);
+      newIds.add(objectId);
+      ops.add(_HistoryOp(type: _HistoryOpType.add, pageNumber: targetPageNumber, objectId: objectId, after: stored));
+    }
+
+    if (ops.isNotEmpty) {
+      _pasteCascadeCount++;
+      await _syncPageFromPdf(targetPageNumber);
+      _selectionPageNumber = targetPageNumber;
+      _selectedObjectIds
+        ..clear()
+        ..addAll(newIds);
+      _recordBatch(ops);
+      onDocumentMutated?.call();
+      notifyListeners();
+    }
+  });
 
   /// Duplicates [sources] shifted by ([dx], [dy]) in PDF coordinates as one undoable batch,
   /// selecting the newly created copies.
