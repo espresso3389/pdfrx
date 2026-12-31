@@ -374,6 +374,7 @@ class AnnotationEditorController extends ChangeNotifier {
     final doc = _document;
     if (doc == null) return;
     if (event is PdfDocumentPageStatusChangedEvent) {
+      final prevPages = _trackedPages;
       final currentPages = doc.pages;
       final structureChanged = _isPageListStructureChanged(event, currentPages);
       _trackedPages = List<PdfPage>.of(currentPages);
@@ -390,6 +391,15 @@ class AnnotationEditorController extends ChangeNotifier {
         _undoStack.clear();
         _redoStack.clear();
         notifyListeners();
+      } else {
+        // When progressive loading finishes a page, load its annotations if not yet cached.
+        for (var i = 0; i < currentPages.length; i++) {
+          final curr = currentPages[i];
+          final wasLoaded = i < prevPages.length && prevPages[i].isLoaded;
+          if (!wasLoaded && curr.isLoaded && !_annotationsByPage.containsKey(curr.pageNumber)) {
+            unawaited(ensurePageLoaded(curr.pageNumber));
+          }
+        }
       }
     }
   }
@@ -449,6 +459,14 @@ class AnnotationEditorController extends ChangeNotifier {
       _toolbarOpen = true;
       _tool = AnnotationTool.objectSelect;
       _activeNotePopup = null;
+      final doc = _document;
+      if (doc != null) {
+        for (final page in doc.pages) {
+          if (page.isLoaded && !_annotationsByPage.containsKey(page.pageNumber)) {
+            unawaited(ensurePageLoaded(page.pageNumber));
+          }
+        }
+      }
       notifyListeners();
     } else {
       _finishCloseToolbar();
@@ -740,14 +758,12 @@ class AnnotationEditorController extends ChangeNotifier {
     final doc = _document;
     if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final page = doc.pages[pageNumber - 1];
-    if (!page.supportsAnnotationEditing) return;
+    if (!page.isLoaded || !page.supportsAnnotationEditing) return;
     _loadingPages.add(pageNumber);
     try {
       await _syncPageFromPdf(pageNumber);
     } catch (e) {
       debugPrint('Failed to load annotations for page $pageNumber: $e');
-      _annotationsByPage.putIfAbsent(pageNumber, () => []);
-      _objectIdsByPage.putIfAbsent(pageNumber, () => []);
     } finally {
       _loadingPages.remove(pageNumber);
       notifyListeners();
@@ -1371,8 +1387,11 @@ class AnnotationEditorController extends ChangeNotifier {
           (before.name != null && before.name!.isNotEmpty && (entry.value.name == null || entry.value.name!.isEmpty))
           ? _withName(entry.value, before.name!)
           : entry.value;
-      final prepared = target is PdfFreeTextAnnotation && target.appearanceRuns == null
-          ? await _prepareFreeText(target)
+      // Always re-prepare FreeText appearances so fonts referenced by reopened
+      // PDFs are registered in the current session's font mapper before PDFium
+      // rebuilds the companion appearance stamp.
+      final prepared = target is PdfFreeTextAnnotation
+          ? await _prepareFreeText(target.copyWith(appearanceRuns: null))
           : target;
       final stored = await page.updateAnnotation(pdfIndex, prepared);
       await _syncPageFromPdf(pageNumber);
@@ -1532,7 +1551,10 @@ class AnnotationEditorController extends ChangeNotifier {
       case _HistoryOpType.update:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null && op.before != null) {
-          await page.updateAnnotation(current!.index!, op.before!);
+          final before = op.before is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.before! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.before!;
+          await page.updateAnnotation(current!.index!, before);
           await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.replace:
@@ -1541,7 +1563,10 @@ class AnnotationEditorController extends ChangeNotifier {
           if (op.before!.name case final nm? when nm.isNotEmpty) {
             _nameToObjectId[nm] = op.objectId;
           }
-          await page.replaceAnnotation(current!.index!, op.before!);
+          final before = op.before is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.before! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.before!;
+          await page.replaceAnnotation(current!.index!, before);
           await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.remove:
@@ -1549,7 +1574,10 @@ class AnnotationEditorController extends ChangeNotifier {
           if (op.before!.name case final nm? when nm.isNotEmpty) {
             _nameToObjectId[nm] = op.objectId;
           }
-          await page.addAnnotation(op.before!);
+          final before = op.before is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.before! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.before!;
+          await page.addAnnotation(before);
           await _syncPageFromPdf(op.pageNumber);
         }
     }
@@ -1565,13 +1593,19 @@ class AnnotationEditorController extends ChangeNotifier {
           if (op.after!.name case final nm? when nm.isNotEmpty) {
             _nameToObjectId[nm] = op.objectId;
           }
-          await page.addAnnotation(op.after!);
+          final after = op.after is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.after! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.after!;
+          await page.addAnnotation(after);
           await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.update:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null && op.after != null) {
-          await page.updateAnnotation(current!.index!, op.after!);
+          final after = op.after is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.after! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.after!;
+          await page.updateAnnotation(current!.index!, after);
           await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.replace:
@@ -1580,7 +1614,10 @@ class AnnotationEditorController extends ChangeNotifier {
           if (op.after!.name case final nm? when nm.isNotEmpty) {
             _nameToObjectId[nm] = op.objectId;
           }
-          await page.replaceAnnotation(current!.index!, op.after!);
+          final after = op.after is PdfFreeTextAnnotation
+              ? await _prepareFreeText((op.after! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
+              : op.after!;
+          await page.replaceAnnotation(current!.index!, after);
           await _syncPageFromPdf(op.pageNumber);
         }
       case _HistoryOpType.remove:
