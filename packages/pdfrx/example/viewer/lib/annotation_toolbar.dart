@@ -15,10 +15,12 @@ class AnnotationTopToolbar extends StatelessWidget {
     required this.controller,
     required this.hasTextSelection,
     required this.onApplyTextMarkup,
+    this.activeTextMarkups = const {},
   });
 
   final AnnotationEditorController controller;
   final bool hasTextSelection;
+  final Set<PdfTextMarkupType> activeTextMarkups;
   final Future<void> Function(PdfTextMarkupType type) onApplyTextMarkup;
 
   @override
@@ -88,21 +90,36 @@ class AnnotationTopToolbar extends StatelessWidget {
                   const _ToolbarDivider(),
                   _ToolButton(
                     icon: Icons.border_color,
-                    tooltip: hasTextSelection ? 'Highlight selected text' : 'Select text first to highlight',
+                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.highlight),
+                    tooltip: !hasTextSelection
+                        ? 'Select text first to highlight'
+                        : activeTextMarkups.contains(PdfTextMarkupType.highlight)
+                        ? 'Remove highlight from selected text'
+                        : 'Highlight selected text',
                     onPressed: hasTextSelection
                         ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.highlight))
                         : null,
                   ),
                   _ToolButton(
                     icon: Icons.format_underlined,
-                    tooltip: hasTextSelection ? 'Underline selected text' : 'Select text first to underline',
+                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.underline),
+                    tooltip: !hasTextSelection
+                        ? 'Select text first to underline'
+                        : activeTextMarkups.contains(PdfTextMarkupType.underline)
+                        ? 'Remove underline from selected text'
+                        : 'Underline selected text',
                     onPressed: hasTextSelection
                         ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.underline))
                         : null,
                   ),
                   _ToolButton(
                     icon: Icons.format_strikethrough,
-                    tooltip: hasTextSelection ? 'Strike out selected text' : 'Select text first to strike out',
+                    selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.strikeOut),
+                    tooltip: !hasTextSelection
+                        ? 'Select text first to strike out'
+                        : activeTextMarkups.contains(PdfTextMarkupType.strikeOut)
+                        ? 'Remove strikeout from selected text'
+                        : 'Strike out selected text',
                     onPressed: hasTextSelection
                         ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.strikeOut))
                         : null,

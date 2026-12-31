@@ -1548,6 +1548,337 @@ class AnnotationEditorController extends ChangeNotifier {
         }
       });
 
+  // ---------------------------------------------------------------------------
+  // Multi-line text markup extraction, deduplication & toggle
+  // ---------------------------------------------------------------------------
+
+  /// Extracts per-visual-line PDF rectangles from [ranges] using fragment bounds,
+  /// merging horizontally adjacent fragments that belong to the same line.
+  static Map<int, List<PdfRect>> extractSelectionLineRects(List<PdfPageTextRange> ranges) {
+    final rawByPage = <int, List<PdfRect>>{};
+    for (final range in ranges) {
+      final list = rawByPage.putIfAbsent(range.pageNumber, () => []);
+      var hadFragment = false;
+      for (final frag in range.enumerateFragmentBoundingRects()) {
+        final r = _normalizeRect(frag.bounds);
+        if ((r.right - r.left) < 0.5 || (r.top - r.bottom) < 0.5) continue;
+        list.add(r);
+        hadFragment = true;
+      }
+      if (!hadFragment) {
+        final r = _normalizeRect(range.bounds);
+        if ((r.right - r.left) >= 0.5 && (r.top - r.bottom) >= 0.5) {
+          list.add(r);
+        }
+      }
+    }
+
+    final mergedByPage = <int, List<PdfRect>>{};
+    for (final entry in rawByPage.entries) {
+      final merged = _mergeLineRects(entry.value);
+      if (merged.isNotEmpty) mergedByPage[entry.key] = merged;
+    }
+    return mergedByPage;
+  }
+
+  static List<PdfRect> _mergeLineRects(List<PdfRect> rects) {
+    if (rects.length <= 1) return List<PdfRect>.of(rects);
+    // Group rects into visual lines based on vertical overlap.
+    final lines = <List<PdfRect>>[];
+    for (final r in rects) {
+      List<PdfRect>? matchedLine;
+      for (final line in lines) {
+        if (_sameLineVertically(line.first, r)) {
+          matchedLine = line;
+          break;
+        }
+      }
+      if (matchedLine != null) {
+        matchedLine.add(r);
+      } else {
+        lines.add([r]);
+      }
+    }
+
+    final result = <PdfRect>[];
+    for (final line in lines) {
+      line.sort((a, b) => a.left.compareTo(b.left));
+      var current = line.first;
+      for (var i = 1; i < line.length; i++) {
+        final next = line[i];
+        final maxH = math.max(current.top - current.bottom, next.top - next.bottom);
+        // Merge fragments on the same line that touch or are separated by normal word spacing,
+        // while keeping distant multi-column fragments separate.
+        if (next.left - current.right <= maxH * 0.8) {
+          current = PdfRect(
+            math.min(current.left, next.left),
+            math.max(current.top, next.top),
+            math.max(current.right, next.right),
+            math.min(current.bottom, next.bottom),
+          );
+        } else {
+          result.add(current);
+          current = next;
+        }
+      }
+      result.add(current);
+    }
+    return result;
+  }
+
+  static bool _sameLineVertically(PdfRect a, PdfRect b) {
+    final na = _normalizeRect(a);
+    final nb = _normalizeRect(b);
+    final overlapY = math.min(na.top, nb.top) - math.max(na.bottom, nb.bottom);
+    if (overlapY <= 0) return false;
+    final minH = math.min(na.top - na.bottom, nb.top - nb.bottom);
+    return minH > 0 && overlapY >= minH * 0.5;
+  }
+
+  static List<(double left, double right)> _mergeHorizontalIntervals(List<(double left, double right)> intervals) {
+    if (intervals.length <= 1) return intervals;
+    final sorted = List<(double, double)>.of(intervals)..sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(double, double)>[sorted.first];
+    for (var i = 1; i < sorted.length; i++) {
+      final prev = merged.last;
+      final curr = sorted[i];
+      if (curr.$1 <= prev.$2 + 0.5) {
+        merged[merged.length - 1] = (prev.$1, math.max(prev.$2, curr.$2));
+      } else {
+        merged.add(curr);
+      }
+    }
+    return merged;
+  }
+
+  static List<(double left, double right)> _subtractIntervals(
+    double start,
+    double end,
+    List<(double left, double right)> covered,
+  ) {
+    if (covered.isEmpty) return [(start, end)];
+    final merged = _mergeHorizontalIntervals(covered);
+    final remaining = <(double, double)>[];
+    var cursor = start;
+    for (final seg in merged) {
+      if (seg.$2 <= cursor) continue;
+      if (seg.$1 >= end) break;
+      if (seg.$1 > cursor + 1.0) {
+        remaining.add((cursor, math.min(seg.$1, end)));
+      }
+      cursor = math.max(cursor, seg.$2);
+      if (cursor >= end) break;
+    }
+    if (end - cursor > 1.0) {
+      remaining.add((cursor, end));
+    }
+    return remaining;
+  }
+
+  static bool _isRectCoveredBy(PdfRect target, List<PdfRect> existingRects) {
+    final nt = _normalizeRect(target);
+    final width = nt.right - nt.left;
+    if (width <= 0) return true;
+    final intervals = <(double, double)>[];
+    for (final e in existingRects) {
+      final ne = _normalizeRect(e);
+      if (!_sameLineVertically(nt, ne)) continue;
+      final l = math.max(nt.left, ne.left);
+      final r = math.min(nt.right, ne.right);
+      if (r > l) intervals.add((l, r));
+    }
+    if (intervals.isEmpty) return false;
+    var coveredW = 0.0;
+    for (final seg in _mergeHorizontalIntervals(intervals)) {
+      coveredW += seg.$2 - seg.$1;
+    }
+    return coveredW >= width * 0.8;
+  }
+
+  /// Returns the set of [PdfTextMarkupType]s that already fully cover all line rects
+  /// in [lineRectsByPage] (used to display toggle button state in the toolbar).
+  Set<PdfTextMarkupType> activeTextMarkupsForRects(Map<int, List<PdfRect>> lineRectsByPage) {
+    if (lineRectsByPage.isEmpty) return const {};
+    final active = <PdfTextMarkupType>{};
+    for (final type in PdfTextMarkupType.values) {
+      var allCovered = true;
+      for (final entry in lineRectsByPage.entries) {
+        final existingRects = <PdfRect>[
+          for (final item in annotationsForPage(entry.key))
+            if (item.annotation is PdfTextMarkupAnnotation &&
+                (item.annotation as PdfTextMarkupAnnotation).markupType == type)
+              ...(item.annotation as PdfTextMarkupAnnotation).rects,
+        ];
+        if (existingRects.isEmpty) {
+          allCovered = false;
+          break;
+        }
+        for (final target in entry.value) {
+          if (!_isRectCoveredBy(target, existingRects)) {
+            allCovered = false;
+            break;
+          }
+        }
+        if (!allCovered) break;
+      }
+      if (allCovered) active.add(type);
+    }
+    return active;
+  }
+
+  /// Toggles a text markup of [type] over [lineRectsByPage]:
+  /// - If all target line rects are already covered by existing markups of [type],
+  ///   removes/trims those markups (toggle OFF).
+  /// - Otherwise, adds markups only for uncovered line segments so duplicate
+  ///   markups are never stacked on the same line (toggle ON).
+  Future<void> toggleTextMarkup(
+    Map<int, List<PdfRect>> lineRectsByPage,
+    PdfTextMarkupType type, {
+    required int color,
+  }) => _enqueue(() async {
+    final doc = _document;
+    if (doc == null || lineRectsByPage.isEmpty) return;
+
+    // Ensure all affected pages are loaded first.
+    for (final pageNumber in lineRectsByPage.keys) {
+      if (pageNumber < 1 || pageNumber > doc.pages.length) continue;
+      final page = doc.pages[pageNumber - 1];
+      if (!page.isLoaded || !page.supportsAnnotationEditing) continue;
+      if (!_annotationsByPage.containsKey(pageNumber)) {
+        await _syncPageFromPdf(pageNumber);
+      }
+    }
+
+    final isFullyCovered = activeTextMarkupsForRects(lineRectsByPage).contains(type);
+    final ops = <_HistoryOp>[];
+
+    for (final entry in lineRectsByPage.entries) {
+      final pageNumber = entry.key;
+      final targetRects = entry.value;
+      if (targetRects.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) continue;
+      final page = doc.pages[pageNumber - 1];
+      if (!page.isLoaded || !page.supportsAnnotationEditing) continue;
+
+      if (isFullyCovered) {
+        // Toggle OFF: remove or trim overlapping markups of the same type in descending PDF index order.
+        final matching = <({int objectId, PdfTextMarkupAnnotation annot})>[];
+        for (final item in annotationsForPage(pageNumber)) {
+          final a = item.annotation;
+          if (a is PdfTextMarkupAnnotation && a.markupType == type && a.index != null) {
+            final overlaps = a.rects.any((qr) {
+              final nq = _normalizeRect(qr);
+              return targetRects.any((tr) {
+                final nt = _normalizeRect(tr);
+                return _sameLineVertically(nq, nt) && math.min(nq.right, nt.right) > math.max(nq.left, nt.left) + 0.5;
+              });
+            });
+            if (overlaps) matching.add((objectId: item.objectId, annot: a));
+          }
+        }
+        matching.sort((a, b) => b.annot.index!.compareTo(a.annot.index!));
+
+        for (final m in matching) {
+          final remainingRects = <PdfRect>[];
+          for (final qr in m.annot.rects) {
+            final nq = _normalizeRect(qr);
+            final cutIntervals = <(double, double)>[];
+            for (final tr in targetRects) {
+              final nt = _normalizeRect(tr);
+              if (!_sameLineVertically(nq, nt)) continue;
+              final l = math.max(nq.left, nt.left);
+              final r = math.min(nq.right, nt.right);
+              if (r > l + 0.5) cutIntervals.add((l, r));
+            }
+            for (final seg in _subtractIntervals(nq.left, nq.right, cutIntervals)) {
+              remainingRects.add(PdfRect(seg.$1, nq.top, seg.$2, nq.bottom));
+            }
+          }
+
+          if (remainingRects.isEmpty) {
+            final removed = await page.removeAnnotation(m.annot.index!);
+            if (removed) {
+              _selectedObjectIds.remove(m.objectId);
+              ops.add(
+                _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: m.objectId, before: m.annot),
+              );
+            }
+          } else {
+            final stableName = (m.annot.name != null && m.annot.name!.isNotEmpty)
+                ? m.annot.name!
+                : _generateAnnotationName();
+            _nameToObjectId[stableName] = m.objectId;
+            final trimmed = PdfTextMarkupAnnotation(
+              name: stableName,
+              markupType: m.annot.markupType,
+              rects: remainingRects,
+              color: m.annot.color,
+              flags: m.annot.flags,
+              title: m.annot.title,
+              content: m.annot.content,
+              subject: m.annot.subject,
+              modificationDate: m.annot.modificationDate,
+              creationDate: m.annot.creationDate,
+            );
+            final stored = await page.replaceAnnotation(m.annot.index!, trimmed);
+            ops.add(
+              _HistoryOp(
+                type: _HistoryOpType.replace,
+                pageNumber: pageNumber,
+                objectId: m.objectId,
+                before: m.annot,
+                after: stored,
+              ),
+            );
+          }
+        }
+        if (matching.isNotEmpty) {
+          await _syncPageFromPdf(pageNumber);
+        }
+      } else {
+        // Toggle ON (deduplicated): add only uncovered horizontal segments on each line.
+        final existingRects = <PdfRect>[
+          for (final item in annotationsForPage(pageNumber))
+            if (item.annotation is PdfTextMarkupAnnotation &&
+                (item.annotation as PdfTextMarkupAnnotation).markupType == type)
+              ...(item.annotation as PdfTextMarkupAnnotation).rects,
+        ];
+        final uncovered = <PdfRect>[];
+        for (final tr in targetRects) {
+          final nt = _normalizeRect(tr);
+          final coveredIntervals = <(double, double)>[];
+          for (final er in existingRects) {
+            final ne = _normalizeRect(er);
+            if (!_sameLineVertically(nt, ne)) continue;
+            final l = math.max(nt.left, ne.left);
+            final r = math.min(nt.right, ne.right);
+            if (r > l + 0.5) coveredIntervals.add((l, r));
+          }
+          for (final seg in _subtractIntervals(nt.left, nt.right, coveredIntervals)) {
+            uncovered.add(PdfRect(seg.$1, nt.top, seg.$2, nt.bottom));
+          }
+        }
+
+        if (uncovered.isNotEmpty) {
+          final name = _generateAnnotationName();
+          final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
+          final stored = await page.addAnnotation(
+            PdfTextMarkupAnnotation(name: name, markupType: type, rects: uncovered, color: color),
+          );
+          await _syncPageFromPdf(pageNumber);
+          final synced = _baseAnnotation(pageNumber, objectId) ?? stored;
+          ops.add(_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: synced));
+        }
+      }
+    }
+
+    if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
+    if (ops.isNotEmpty) {
+      _recordBatch(ops);
+      onDocumentMutated?.call();
+      notifyListeners();
+    }
+  });
+
   Future<void> undo() => _enqueue(() async {
     if (_undoStack.isEmpty || _isReplayingHistory) return;
     cancelLivePreview();
