@@ -274,6 +274,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           final targetPage = _annotationController.selectionPageNumber ?? _currentPageNumber;
           unawaited(_annotationController.pasteAnnotations(targetPage));
           return true;
+        } else if (key == LogicalKeyboardKey.keyD) {
+          if (_annotationController.canRepeatDuplicate) {
+            unawaited(_annotationController.repeatDuplicate());
+            return true;
+          } else if (_annotationController.hasSelection) {
+            unawaited(_annotationController.duplicateSelected());
+            return true;
+          }
         }
       }
     }
