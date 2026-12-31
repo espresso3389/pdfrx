@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -698,11 +699,13 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
         final currentOpacity = (summary.opacity ?? ctrl.opacity).clamp(0.1, 1.0);
         return _DarkSliderPanel(
           label: 'Opacity',
-          valueLabel: '${(currentOpacity * 100).round()}%',
           value: currentOpacity,
           min: 0.1,
           max: 1.0,
           divisions: 90,
+          unit: '%',
+          displayScale: 100.0,
+          allowDecimal: false,
           onChanged: (v) => ctrl.previewSelectionStyle(opacity: v),
           onChangeEnd: (v) => unawaited(ctrl.applyOpacity(v)),
         );
@@ -711,13 +714,12 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
         final currentWidth = (summary.borderWidth ?? ctrl.borderWidth).clamp(0.0, 16.0);
         return _DarkSliderPanel(
           label: 'Border',
-          valueLabel: currentWidth == currentWidth.roundToDouble()
-              ? '${currentWidth.round()}pt'
-              : '${currentWidth.toStringAsFixed(1)}pt',
           value: currentWidth,
           min: 0.0,
           max: 16.0,
           divisions: 32,
+          unit: 'pt',
+          allowDecimal: true,
           onChanged: (v) => ctrl.previewSelectionStyle(borderWidth: v),
           onChangeEnd: (v) => unawaited(ctrl.applyBorderWidth(v)),
         );
@@ -726,11 +728,12 @@ class _AnnotationFloatingPropertyBarState extends State<AnnotationFloatingProper
         final currentFontSize = (summary.fontSize ?? ctrl.fontSize).clamp(8.0, 72.0);
         return _DarkSliderPanel(
           label: 'Font size',
-          valueLabel: '${currentFontSize.round()}pt',
           value: currentFontSize,
           min: 8.0,
           max: 72.0,
           divisions: 64,
+          unit: 'pt',
+          allowDecimal: false,
           onChanged: (v) => ctrl.previewSelectionStyle(fontSize: v),
           onChangeEnd: (v) => unawaited(ctrl.applyFontSize(v)),
         );
@@ -957,26 +960,86 @@ class _SwatchDot extends StatelessWidget {
   }
 }
 
-class _DarkSliderPanel extends StatelessWidget {
+class _DarkSliderPanel extends StatefulWidget {
   const _DarkSliderPanel({
     required this.label,
-    required this.valueLabel,
     required this.value,
     required this.min,
     required this.max,
     required this.divisions,
+    required this.unit,
     required this.onChanged,
     required this.onChangeEnd,
+    this.displayScale = 1.0,
+    this.allowDecimal = false,
   });
 
   final String label;
-  final String valueLabel;
   final double value;
   final double min;
   final double max;
   final int divisions;
+  final String unit;
+  final double displayScale;
+  final bool allowDecimal;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
+
+  @override
+  State<_DarkSliderPanel> createState() => _DarkSliderPanelState();
+}
+
+class _DarkSliderPanelState extends State<_DarkSliderPanel> {
+  bool _editing = false;
+  TextEditingController? _textController;
+  FocusNode? _focusNode;
+
+  String _formatNumeric(double v) {
+    final scaled = v * widget.displayScale;
+    if (!widget.allowDecimal || scaled == scaled.roundToDouble()) {
+      return '${scaled.round()}';
+    }
+    return scaled.toStringAsFixed(1);
+  }
+
+  void _startEditing() {
+    final initial = _formatNumeric(widget.value);
+    _textController?.dispose();
+    _focusNode?.dispose();
+    _textController = TextEditingController(text: initial)
+      ..selection = TextSelection(baseOffset: 0, extentOffset: initial.length);
+    _focusNode = FocusNode();
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode?.requestFocus();
+    });
+  }
+
+  void _commitEditing() {
+    if (!_editing) return;
+    final raw = _textController?.text.trim() ?? '';
+    final parsed = double.tryParse(raw);
+    _stopEditing();
+    if (parsed != null && parsed.isFinite) {
+      final converted = (parsed / widget.displayScale).clamp(widget.min, widget.max);
+      widget.onChangeEnd(converted);
+    }
+  }
+
+  void _stopEditing() {
+    _textController?.dispose();
+    _textController = null;
+    _focusNode?.dispose();
+    _focusNode = null;
+    if (mounted) setState(() => _editing = false);
+  }
+
+  @override
+  void dispose() {
+    _textController?.dispose();
+    _focusNode?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -988,14 +1051,65 @@ class _DarkSliderPanel extends StatelessWidget {
           Row(
             children: [
               Text(
-                label,
+                widget.label,
                 style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w500),
               ),
               const Spacer(),
-              Text(
-                valueLabel,
-                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-              ),
+              if (_editing)
+                SizedBox(
+                  width: 56,
+                  height: 22,
+                  child: Focus(
+                    onKeyEvent: (node, event) {
+                      if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+                        _stopEditing();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: TextField(
+                      controller: _textController,
+                      focusNode: _focusNode,
+                      textAlign: TextAlign.right,
+                      keyboardType: TextInputType.numberWithOptions(decimal: widget.allowDecimal),
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white12,
+                        suffixText: widget.unit,
+                        suffixStyle: const TextStyle(color: Colors.white60, fontSize: 10),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(4),
+                          borderSide: const BorderSide(color: Color(0xFF3B82F6)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(4),
+                          borderSide: const BorderSide(color: Color(0xFF3B82F6)),
+                        ),
+                      ),
+                      onSubmitted: (_) => _commitEditing(),
+                      onTapOutside: (_) => _commitEditing(),
+                    ),
+                  ),
+                )
+              else
+                Tooltip(
+                  message: 'Click to enter value',
+                  child: InkWell(
+                    onTap: _startEditing,
+                    borderRadius: BorderRadius.circular(4),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(4)),
+                      child: Text(
+                        '${_formatNumeric(widget.value)}${widget.unit}',
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
           SliderTheme(
@@ -1008,12 +1122,12 @@ class _DarkSliderPanel extends StatelessWidget {
               thumbColor: Colors.white,
             ),
             child: Slider(
-              value: value.clamp(min, max),
-              min: min,
-              max: max,
-              divisions: divisions,
-              onChanged: onChanged,
-              onChangeEnd: onChangeEnd,
+              value: widget.value.clamp(widget.min, widget.max),
+              min: widget.min,
+              max: widget.max,
+              divisions: widget.divisions,
+              onChanged: widget.onChanged,
+              onChangeEnd: widget.onChangeEnd,
             ),
           ),
         ],
