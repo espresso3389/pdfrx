@@ -1495,16 +1495,58 @@ class AnnotationEditorController extends ChangeNotifier {
   Future<void> nudgeSelected(double dx, double dy) async {
     final p = _selectionPageNumber;
     final doc = _document;
-    if (p == null || doc == null || _selectedObjectIds.isEmpty) return;
+    final bounds = selectedBounds;
+    if (p == null || doc == null || bounds == null || _selectedObjectIds.isEmpty) return;
     final page = doc.pages[p - 1];
+    final constrained = constrainAnnotationTranslation(bounds, dx, dy, pageWidth: page.width, pageHeight: page.height);
+    if (constrained.dx == 0 && constrained.dy == 0) return;
     final updates = <int, PdfAnnotation>{};
     for (final id in _selectedObjectIds) {
       final base = _baseAnnotation(p, id);
       if (base == null) continue;
-      updates[id] = translateAnnotation(base, dx, dy, pageWidth: page.width, pageHeight: page.height);
+      updates[id] = translateAnnotationUnclamped(base, constrained.dx, constrained.dy);
     }
     await _commitUpdatesBatch(p, updates);
   }
+
+  /// Duplicates [sources] shifted by ([dx], [dy]) in PDF coordinates as one undoable batch,
+  /// selecting the newly created copies.
+  Future<void> duplicateObjects(int pageNumber, List<PdfAnnotation> sources, double dx, double dy) =>
+      _enqueue(() async {
+        final doc = _document;
+        if (doc == null || sources.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) return;
+        final page = doc.pages[pageNumber - 1];
+        if (!page.supportsAnnotationEditing) return;
+        if (!_annotationsByPage.containsKey(pageNumber)) {
+          await _syncPageFromPdf(pageNumber);
+        }
+
+        final ops = <_HistoryOp>[];
+        final newIds = <int>{};
+        for (final src in sources) {
+          final shifted = translateAnnotationUnclamped(src, dx, dy);
+          final name = _generateAnnotationName();
+          final withName = _withName(shifted, name);
+          final objectId = _nameToObjectId.putIfAbsent(name, () => _nextObjectId++);
+          final prepared = withName is PdfFreeTextAnnotation
+              ? await _prepareFreeText(withName.copyWith(appearanceRuns: null))
+              : withName;
+          final stored = await page.addAnnotation(prepared);
+          newIds.add(objectId);
+          ops.add(_HistoryOp(type: _HistoryOpType.add, pageNumber: pageNumber, objectId: objectId, after: stored));
+        }
+
+        if (ops.isNotEmpty) {
+          await _syncPageFromPdf(pageNumber);
+          _selectionPageNumber = pageNumber;
+          _selectedObjectIds
+            ..clear()
+            ..addAll(newIds);
+          _recordBatch(ops);
+          onDocumentMutated?.call();
+          notifyListeners();
+        }
+      });
 
   Future<void> undo() => _enqueue(() async {
     if (_undoStack.isEmpty || _isReplayingHistory) return;
@@ -1724,75 +1766,242 @@ class AnnotationEditorController extends ChangeNotifier {
     return hits;
   }
 
-  /// Computes snapping delta + guide lines against other annotations on [pageNumber].
-  ({double dx, double dy, List<SnapGuide> guides}) computeSnap(
-    int pageNumber,
-    PdfRect movingRect, {
-    required Set<int> excludeObjectIds,
-    double threshold = 5.0,
-  }) {
-    final m = _normalizeRect(movingRect);
-    final mXs = [m.left, (m.left + m.right) / 2, m.right];
-    final mYs = [m.bottom, (m.bottom + m.top) / 2, m.top];
-
-    double? bestDx;
-    double? bestXGuide;
-    var bestXDist = threshold;
-    double? bestDy;
-    double? bestYGuide;
-    var bestYDist = threshold;
-
+  ({List<double> x, List<double> y}) _snapTargets(int pageNumber, Set<int> excludeObjectIds) {
+    final xs = <double>[];
+    final ys = <double>[];
     for (final item in annotationsForPage(pageNumber)) {
       if (excludeObjectIds.contains(item.objectId)) continue;
       final r = item.annotation.rect;
       if (r == null) continue;
       final nr = _normalizeRect(r);
-      final targetXs = [nr.left, (nr.left + nr.right) / 2, nr.right];
-      final targetYs = [nr.bottom, (nr.bottom + nr.top) / 2, nr.top];
+      xs
+        ..add(nr.left)
+        ..add((nr.left + nr.right) / 2)
+        ..add(nr.right);
+      ys
+        ..add(nr.bottom)
+        ..add((nr.bottom + nr.top) / 2)
+        ..add(nr.top);
+    }
+    return (x: xs, y: ys);
+  }
 
-      for (final mx in mXs) {
-        for (final tx in targetXs) {
-          final dist = (tx - mx).abs();
-          if (dist < bestXDist) {
-            bestXDist = dist;
-            bestDx = tx - mx;
-            bestXGuide = tx;
-          }
-        }
-      }
-      for (final my in mYs) {
-        for (final ty in targetYs) {
-          final dist = (ty - my).abs();
-          if (dist < bestYDist) {
-            bestYDist = dist;
-            bestDy = ty - my;
-            bestYGuide = ty;
-          }
+  /// Snaps a single PDF point along [snapX] / [snapY] against other annotations on [pageNumber],
+  /// matching `pdfrx_web`'s `snapAnnotationPoint`.
+  ({PdfPoint point, double? guideX, double? guideY}) snapAnnotationPoint(
+    int pageNumber,
+    PdfPoint point, {
+    required Set<int> excludeObjectIds,
+    required double threshold,
+    bool snapX = true,
+    bool snapY = true,
+  }) {
+    final targets = _snapTargets(pageNumber, excludeObjectIds);
+    var x = point.x;
+    var y = point.y;
+    var xDistance = threshold;
+    var yDistance = threshold;
+    double? guideX;
+    double? guideY;
+
+    if (snapX) {
+      for (final target in targets.x) {
+        final dist = (target - point.x).abs();
+        if (dist < xDistance) {
+          xDistance = dist;
+          x = target;
+          guideX = target;
         }
       }
     }
-
-    final guides = <SnapGuide>[
-      if (bestXGuide != null) SnapGuide.vertical(bestXGuide),
-      if (bestYGuide != null) SnapGuide.horizontal(bestYGuide),
-    ];
-    return (dx: bestDx ?? 0.0, dy: bestDy ?? 0.0, guides: guides);
+    if (snapY) {
+      for (final target in targets.y) {
+        final dist = (target - point.y).abs();
+        if (dist < yDistance) {
+          yDistance = dist;
+          y = target;
+          guideY = target;
+        }
+      }
+    }
+    return (point: PdfPoint(x, y), guideX: guideX, guideY: guideY);
   }
 
-  /// Translates [annotation] by ([dx], [dy]) in PDF coordinates, clamped to page bounds.
-  static PdfAnnotation translateAnnotation(
-    PdfAnnotation annotation,
+  /// Snaps a translation ([dx], [dy]) of [box] against other annotations on [pageNumber],
+  /// matching `pdfrx_web`'s `snapAnnotationTranslation`.
+  ({double dx, double dy, double? guideX, double? guideY}) snapAnnotationTranslation(
+    int pageNumber,
+    PdfRect box,
+    double dx,
+    double dy, {
+    required Set<int> excludeObjectIds,
+    required double threshold,
+  }) {
+    final targets = _snapTargets(pageNumber, excludeObjectIds);
+    final b = _normalizeRect(box);
+    final sourceX = [b.left + dx, (b.left + b.right) / 2 + dx, b.right + dx];
+    final sourceY = [b.bottom + dy, (b.bottom + b.top) / 2 + dy, b.top + dy];
+    var outDx = dx;
+    var outDy = dy;
+    var xDistance = threshold;
+    var yDistance = threshold;
+    double? guideX;
+    double? guideY;
+
+    for (final source in sourceX) {
+      for (final target in targets.x) {
+        final dist = (target - source).abs();
+        if (dist < xDistance) {
+          xDistance = dist;
+          outDx = dx + (target - source);
+          guideX = target;
+        }
+      }
+    }
+    for (final source in sourceY) {
+      for (final target in targets.y) {
+        final dist = (target - source).abs();
+        if (dist < yDistance) {
+          yDistance = dist;
+          outDy = dy + (target - source);
+          guideY = target;
+        }
+      }
+    }
+    return (dx: outDx, dy: outDy, guideX: guideX, guideY: guideY);
+  }
+
+  /// Constrains a group translation ([dx], [dy]) so [box] stays within the page bounds
+  /// (or at least 1pt visible if larger than the page), matching `pdfrx_web`'s `constrainAnnotationTranslation`.
+  static ({double dx, double dy}) constrainAnnotationTranslation(
+    PdfRect box,
     double dx,
     double dy, {
     required double pageWidth,
     required double pageHeight,
   }) {
+    final b = _normalizeRect(box);
+    double clampAxis(double start, double end, double span, double value) {
+      if (end - start <= span) return value.clamp(-start, span - end).toDouble();
+      final visible = math.min(1.0, span / 2);
+      return value.clamp(visible - end, span - visible - start).toDouble();
+    }
+
+    return (dx: clampAxis(b.left, b.right, pageWidth, dx), dy: clampAxis(b.bottom, b.top, pageHeight, dy));
+  }
+
+  /// Movable axes for a bounding-box [ResizeHandle], matching `pdfrx_web`'s `boundingBoxHandleAxes`.
+  static ({bool x, bool y}) handleMovableAxes(ResizeHandle handle) => (
+    x: handle != ResizeHandle.topCenter && handle != ResizeHandle.bottomCenter,
+    y: handle != ResizeHandle.middleLeft && handle != ResizeHandle.middleRight,
+  );
+
+  /// Returns the PDF-space coordinate of [handle] on normalized [box].
+  static PdfPoint handlePoint(PdfRect box, ResizeHandle handle) {
+    final b = _normalizeRect(box);
+    final midX = (b.left + b.right) / 2;
+    final midY = (b.bottom + b.top) / 2;
+    return switch (handle) {
+      ResizeHandle.topLeft => PdfPoint(b.left, b.top),
+      ResizeHandle.topCenter => PdfPoint(midX, b.top),
+      ResizeHandle.topRight => PdfPoint(b.right, b.top),
+      ResizeHandle.middleLeft => PdfPoint(b.left, midY),
+      ResizeHandle.middleRight => PdfPoint(b.right, midY),
+      ResizeHandle.bottomLeft => PdfPoint(b.left, b.bottom),
+      ResizeHandle.bottomCenter => PdfPoint(midX, b.bottom),
+      ResizeHandle.bottomRight => PdfPoint(b.right, b.bottom),
+    };
+  }
+
+  /// Applies a bounding-box handle drag to [box], returning the normalized new box.
+  /// Exact port of `pdfrx_web`'s `resizeBoxByHandle` (supports crossing opposite edges
+  /// freely, 1pt minimum floor, and Shift aspect-ratio preservation for corners and edges).
+  static PdfRect resizeBoxByHandle(PdfRect box, ResizeHandle handle, PdfPoint to, {bool preserveAspectRatio = false}) {
+    final b = _normalizeRect(box);
+    final movesLeft =
+        handle == ResizeHandle.topLeft || handle == ResizeHandle.middleLeft || handle == ResizeHandle.bottomLeft;
+    final movesRight =
+        handle == ResizeHandle.topRight || handle == ResizeHandle.middleRight || handle == ResizeHandle.bottomRight;
+    final movesTop =
+        handle == ResizeHandle.topLeft || handle == ResizeHandle.topCenter || handle == ResizeHandle.topRight;
+    final movesBottom =
+        handle == ResizeHandle.bottomLeft || handle == ResizeHandle.bottomCenter || handle == ResizeHandle.bottomRight;
+
+    var left = b.left;
+    var right = b.right;
+    var top = b.top;
+    var bottom = b.bottom;
+
+    if (preserveAspectRatio) {
+      final originalWidth = math.max(1.0, b.right - b.left);
+      final originalHeight = math.max(1.0, b.top - b.bottom);
+      final ratio = originalWidth / originalHeight;
+      final isCorner = (movesLeft || movesRight) && (movesTop || movesBottom);
+      if (isCorner) {
+        final fixedX = movesLeft ? b.right : b.left;
+        final fixedY = movesTop ? b.bottom : b.top;
+        final dx = to.x - fixedX;
+        final dy = to.y - fixedY;
+        var width = math.max(1.0, dx.abs());
+        var height = math.max(1.0, dy.abs());
+        if (width / height > ratio) {
+          height = width / ratio;
+        } else {
+          width = height * ratio;
+        }
+        final movingX = fixedX + (dx < 0 ? -width : width);
+        final movingY = fixedY + (dy < 0 ? -height : height);
+        return PdfRect(
+          math.min(fixedX, movingX),
+          math.max(fixedY, movingY),
+          math.max(fixedX, movingX),
+          math.min(fixedY, movingY),
+        );
+      }
+      if (movesLeft || movesRight) {
+        final fixedX = movesLeft ? b.right : b.left;
+        final dx = to.x - fixedX;
+        final width = math.max(1.0, dx.abs());
+        final height = width / ratio;
+        final centreY = (b.top + b.bottom) / 2;
+        final movingX = fixedX + (dx < 0 ? -width : width);
+        return PdfRect(
+          math.min(fixedX, movingX),
+          centreY + height / 2,
+          math.max(fixedX, movingX),
+          centreY - height / 2,
+        );
+      }
+      final fixedY = movesTop ? b.bottom : b.top;
+      final dy = to.y - fixedY;
+      final height = math.max(1.0, dy.abs());
+      final width = height * ratio;
+      final centreX = (b.left + b.right) / 2;
+      final movingY = fixedY + (dy < 0 ? -height : height);
+      return PdfRect(centreX - width / 2, math.max(fixedY, movingY), centreX + width / 2, math.min(fixedY, movingY));
+    }
+
+    if (movesLeft) left = to.x;
+    if (movesRight) right = to.x;
+    if (movesTop) top = to.y;
+    if (movesBottom) bottom = to.y;
+
+    final nl = math.min(left, right);
+    var nr = math.max(left, right);
+    final nb = math.min(bottom, top);
+    var nt = math.max(bottom, top);
+    if (nr - nl < 1.0) nr = nl + 1.0;
+    if (nt - nb < 1.0) nt = nb + 1.0;
+    return PdfRect(nl, nt, nr, nb);
+  }
+
+  /// Translates [annotation] by ([dx], [dy]) in PDF coordinates without per-object clamping
+  /// (call [constrainAnnotationTranslation] on the group bounding box first).
+  static PdfAnnotation translateAnnotationUnclamped(PdfAnnotation annotation, double dx, double dy) {
     final r = annotation.rect;
     if (r == null) return annotation;
     final nr = _normalizeRect(r);
-    final clampedDx = dx.clamp(-nr.left, pageWidth - nr.right);
-    final clampedDy = dy.clamp(-nr.bottom, pageHeight - nr.top);
-    final newRect = PdfRect(nr.left + clampedDx, nr.top + clampedDy, nr.right + clampedDx, nr.bottom + clampedDy);
+    final newRect = PdfRect(nr.left + dx, nr.top + dy, nr.right + dx, nr.bottom + dy);
     switch (annotation) {
       case PdfShapeAnnotation():
         return PdfShapeAnnotation(
@@ -1831,8 +2040,7 @@ class AnnotationEditorController extends ChangeNotifier {
           index: annotation.index,
           name: annotation.name,
           strokes: [
-            for (final stroke in annotation.strokes)
-              [for (final pt in stroke) PdfPoint(pt.x + clampedDx, pt.y + clampedDy)],
+            for (final stroke in annotation.strokes) [for (final pt in stroke) PdfPoint(pt.x + dx, pt.y + dy)],
           ],
           rect: newRect,
           borderWidth: annotation.borderWidth,
@@ -1849,10 +2057,7 @@ class AnnotationEditorController extends ChangeNotifier {
           index: annotation.index,
           name: annotation.name,
           markupType: annotation.markupType,
-          rects: [
-            for (final qr in annotation.rects)
-              PdfRect(qr.left + clampedDx, qr.top + clampedDy, qr.right + clampedDx, qr.bottom + clampedDy),
-          ],
+          rects: [for (final qr in annotation.rects) PdfRect(qr.left + dx, qr.top + dy, qr.right + dx, qr.bottom + dy)],
           rect: newRect,
           color: annotation.color,
           flags: annotation.flags,
@@ -1867,15 +2072,24 @@ class AnnotationEditorController extends ChangeNotifier {
     }
   }
 
-  /// Resizes [annotation] to [newRect] (scaling Ink strokes or TextMarkup quads proportionally).
-  static PdfAnnotation resizeAnnotation(PdfAnnotation annotation, PdfRect newRect) {
-    final nr = _normalizeRect(newRect);
-    final oldR = annotation.rect != null ? _normalizeRect(annotation.rect!) : nr;
-    final oldW = math.max(1e-3, oldR.right - oldR.left);
-    final oldH = math.max(1e-3, oldR.top - oldR.bottom);
-    final newW = math.max(6.0, nr.right - nr.left);
-    final newH = math.max(6.0, nr.top - nr.bottom);
-    final clampedRect = PdfRect(nr.left, nr.bottom + newH, nr.left + newW, nr.bottom);
+  /// Affine-scales [annotation] from [oldBox] into [newBox] (exact port of `pdfrx_web`'s `scaleAnnotationSpec`).
+  /// Works identically for single-object resize (`oldBox == annotation.rect`) and multi-selection group resize.
+  static PdfAnnotation scaleAnnotation(PdfAnnotation annotation, PdfRect oldBox, PdfRect newBox) {
+    final r = annotation.rect;
+    if (r == null) return annotation;
+    final ob = _normalizeRect(oldBox);
+    final nb = _normalizeRect(newBox);
+    final ow = (ob.right - ob.left).abs() < 1e-6 ? 1.0 : (ob.right - ob.left);
+    final oh = (ob.top - ob.bottom).abs() < 1e-6 ? 1.0 : (ob.top - ob.bottom);
+    final sx = (nb.right - nb.left) / ow;
+    final sy = (nb.top - nb.bottom) / oh;
+
+    PdfPoint mapPt(double x, double y) => PdfPoint(nb.left + (x - ob.left) * sx, nb.bottom + (y - ob.bottom) * sy);
+
+    final ar = _normalizeRect(r);
+    final c1 = mapPt(ar.left, ar.top);
+    final c2 = mapPt(ar.right, ar.bottom);
+    final mappedRect = PdfRect(math.min(c1.x, c2.x), math.max(c1.y, c2.y), math.max(c1.x, c2.x), math.min(c1.y, c2.y));
 
     switch (annotation) {
       case PdfShapeAnnotation():
@@ -1883,7 +2097,7 @@ class AnnotationEditorController extends ChangeNotifier {
           index: annotation.index,
           name: annotation.name,
           shapeType: annotation.shapeType,
-          rect: clampedRect,
+          rect: mappedRect,
           borderWidth: annotation.borderWidth,
           color: annotation.color,
           interiorColor: annotation.interiorColor,
@@ -1895,12 +2109,12 @@ class AnnotationEditorController extends ChangeNotifier {
           creationDate: annotation.creationDate,
         );
       case PdfFreeTextAnnotation():
-        return annotation.copyWith(rect: clampedRect, appearanceRuns: null);
+        return annotation.copyWith(rect: mappedRect, appearanceRuns: null);
       case PdfTextAnnotation():
         return PdfTextAnnotation(
           index: annotation.index,
           name: annotation.name,
-          rect: clampedRect,
+          rect: mappedRect,
           iconName: annotation.iconName,
           color: annotation.color,
           flags: annotation.flags,
@@ -1911,19 +2125,13 @@ class AnnotationEditorController extends ChangeNotifier {
           creationDate: annotation.creationDate,
         );
       case PdfInkAnnotation():
-        final sx = newW / oldW;
-        final sy = newH / oldH;
         return PdfInkAnnotation(
           index: annotation.index,
           name: annotation.name,
           strokes: [
-            for (final stroke in annotation.strokes)
-              [
-                for (final pt in stroke)
-                  PdfPoint(clampedRect.left + (pt.x - oldR.left) * sx, clampedRect.bottom + (pt.y - oldR.bottom) * sy),
-              ],
+            for (final stroke in annotation.strokes) [for (final pt in stroke) mapPt(pt.x, pt.y)],
           ],
-          rect: clampedRect,
+          rect: mappedRect,
           borderWidth: annotation.borderWidth,
           color: annotation.color,
           flags: annotation.flags,
@@ -1934,22 +2142,19 @@ class AnnotationEditorController extends ChangeNotifier {
           creationDate: annotation.creationDate,
         );
       case PdfTextMarkupAnnotation():
-        final sx = newW / oldW;
-        final sy = newH / oldH;
         return PdfTextMarkupAnnotation(
           index: annotation.index,
           name: annotation.name,
           markupType: annotation.markupType,
           rects: [
             for (final qr in annotation.rects)
-              PdfRect(
-                clampedRect.left + (qr.left - oldR.left) * sx,
-                clampedRect.bottom + (qr.top - oldR.bottom) * sy,
-                clampedRect.left + (qr.right - oldR.left) * sx,
-                clampedRect.bottom + (qr.bottom - oldR.bottom) * sy,
-              ),
+              () {
+                final q1 = mapPt(qr.left, qr.top);
+                final q2 = mapPt(qr.right, qr.bottom);
+                return PdfRect(math.min(q1.x, q2.x), math.max(q1.y, q2.y), math.max(q1.x, q2.x), math.min(q1.y, q2.y));
+              }(),
           ],
-          rect: clampedRect,
+          rect: mappedRect,
           color: annotation.color,
           flags: annotation.flags,
           title: annotation.title,
