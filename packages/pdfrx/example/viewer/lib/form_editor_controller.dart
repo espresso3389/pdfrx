@@ -23,7 +23,7 @@ class FormEditorController extends ChangeNotifier {
 
   final Map<int, List<PdfFormField>> _fieldsByPage = {};
   final Map<int, Future<List<PdfFormField>>> _loadingPages = {};
-  final Set<int> _mutatingPages = {};
+  final Map<int, int> _pendingSelfEvents = {};
   Future<void> _mutationChain = Future<void>.value();
 
   final List<_FormHistoryEntry> _undoStack = [];
@@ -87,7 +87,7 @@ class FormEditorController extends ChangeNotifier {
     _document = document;
     _fieldsByPage.clear();
     _loadingPages.clear();
-    _mutatingPages.clear();
+    _pendingSelfEvents.clear();
     _undoStack.clear();
     _redoStack.clear();
     _activeTextField = null;
@@ -101,23 +101,46 @@ class FormEditorController extends ChangeNotifier {
   void _onDocumentEvent(PdfDocumentEvent event) {
     if (event is! PdfDocumentPageStatusChangedEvent) return;
     if (!hasForm) return;
-    var changed = false;
     for (final entry in event.changes.entries) {
       final pageNumber = entry.key;
-      if (_mutatingPages.contains(pageNumber)) continue;
       final change = entry.value;
       if (change is PdfPageStatusModified && change.isContentChanged) {
-        if (_fieldsByPage.remove(pageNumber) != null) {
-          changed = true;
+        final pending = _pendingSelfEvents[pageNumber] ?? 0;
+        if (pending > 0) {
+          if (pending == 1) {
+            _pendingSelfEvents.remove(pageNumber);
+          } else {
+            _pendingSelfEvents[pageNumber] = pending - 1;
+          }
+          continue;
+        }
+        // Refresh in place without clearing _fieldsByPage so overlays never flicker.
+        if (_fieldsByPage.containsKey(pageNumber)) {
+          unawaited(_refreshPageInPlace(pageNumber));
         }
       } else if (change is PdfPageStatusMoved) {
         _fieldsByPage.clear();
+        _pendingSelfEvents.clear();
         _activeTextField = null;
-        changed = true;
+        notifyListeners();
         break;
       }
     }
-    if (changed) notifyListeners();
+  }
+
+  Future<void> _refreshPageInPlace(int pageNumber) async {
+    final doc = _document;
+    if (doc == null || !hasForm || pageNumber < 1 || pageNumber > doc.pages.length) return;
+    final gen = _documentGeneration;
+    try {
+      final fields = await doc.pages[pageNumber - 1].loadFormFields();
+      if (_documentGeneration == gen) {
+        _fieldsByPage[pageNumber] = fields;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Ignore transient errors during document disposal or reload.
+    }
   }
 
   List<PdfFormField>? fieldsForPage(int pageNumber) => _fieldsByPage[pageNumber];
@@ -174,7 +197,7 @@ class FormEditorController extends ChangeNotifier {
       final before = idx >= 0 ? currentList[idx] : null;
       if (before == updatedField) return;
 
-      _mutatingPages.add(pageNumber);
+      _pendingSelfEvents[pageNumber] = (_pendingSelfEvents[pageNumber] ?? 0) + 1;
       try {
         final committed = await page.updateFormField(updatedField);
         if (_documentGeneration != gen) return;
@@ -196,8 +219,14 @@ class FormEditorController extends ChangeNotifier {
         }
         onDocumentMutated?.call();
         notifyListeners();
-      } finally {
-        _mutatingPages.remove(pageNumber);
+      } catch (_) {
+        final pending = _pendingSelfEvents[pageNumber] ?? 0;
+        if (pending <= 1) {
+          _pendingSelfEvents.remove(pageNumber);
+        } else {
+          _pendingSelfEvents[pageNumber] = pending - 1;
+        }
+        rethrow;
       }
     });
   }
