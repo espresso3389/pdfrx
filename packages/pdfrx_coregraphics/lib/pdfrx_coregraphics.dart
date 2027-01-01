@@ -410,13 +410,14 @@ class PdfrxCoreGraphicsEntryFunctions implements PdfrxEntryFunctions {
 }
 
 class _CoreGraphicsPdfDocument extends PdfDocument
-    implements PdfDocumentUpdateBatcher {
+    implements PdfDocumentUpdateBatcher, PdfDocumentFormInfo {
   _CoreGraphicsPdfDocument._({
     required this.channel,
     required this.handle,
     required super.sourceName,
     required this.isEncrypted,
     required this.permissions,
+    required this.formType,
     required this.useProgressiveLoading,
     this.onDispose,
   }) : subject = StreamController<PdfDocumentEvent>.broadcast();
@@ -442,12 +443,14 @@ class _CoreGraphicsPdfDocument extends PdfDocument
             (permissionsValue['flags'] as int?) ?? 0,
             (permissionsValue['revision'] as int?) ?? -1,
           );
+    final formType = _formTypeFromCoreGraphics(map['formType'] as String?);
     final doc = _CoreGraphicsPdfDocument._(
       channel: channel,
       handle: handle,
       sourceName: sourceName,
       isEncrypted: isEncrypted,
       permissions: permissions,
+      formType: formType,
       useProgressiveLoading: useProgressiveLoading,
       onDispose: onDispose,
     );
@@ -508,6 +511,9 @@ class _CoreGraphicsPdfDocument extends PdfDocument
 
   @override
   final PdfPermissions? permissions;
+
+  @override
+  final PdfFormType formType;
 
   @override
   Stream<PdfDocumentEvent> get events => subject.stream;
@@ -761,7 +767,7 @@ class _CoreGraphicsPageImage implements PdfPageImageObject {
 
 class _CoreGraphicsPdfPage extends PdfPage
     with PdfPageLinkCache
-    implements PdfPageAnnotationEditor {
+    implements PdfPageAnnotationEditor, PdfPageFormEditor {
   _CoreGraphicsPdfPage({
     required _CoreGraphicsPdfDocument document,
     required this.index,
@@ -896,6 +902,87 @@ class _CoreGraphicsPdfPage extends PdfPage
     if (removed == null) throw StateError('Page is no longer available.');
     if (removed) _annotationsChanged();
     return removed;
+  }
+
+  Future<T?> _formCall<T>(
+    String method, [
+    Map<String, Object?> parameters = const {},
+  ]) async {
+    if (_document._disposed) throw StateError('Document is disposed.');
+    try {
+      final result = await _document.channel.invokeMethod<T>(method, {
+        'handle': _document.handle,
+        'pageIndex': index,
+        ...parameters,
+      });
+      if (_document._disposed) throw StateError('Document is disposed.');
+      return result;
+    } on PlatformException catch (e) {
+      switch (e.code) {
+        case 'form-index':
+          throw RangeError(e.message);
+        case 'form-argument':
+          throw ArgumentError(e.message);
+        case 'form-readonly':
+          throw StateError(e.message ?? 'Form field is read-only.');
+        case 'form-unsupported':
+          throw UnsupportedError(e.message ?? 'Unsupported form field.');
+        default:
+          throw PdfException(e.message ?? e.code);
+      }
+    }
+  }
+
+  @override
+  Future<List<PdfFormField>> loadFormFields() async {
+    final result = await _formCall<List<Object?>>('loadFormFields');
+    if (result == null) throw StateError('Page is no longer available.');
+    return List.unmodifiable(
+      result.map(
+        (raw) => _formFieldFromCoreGraphicsMap(raw as Map<Object?, dynamic>),
+      ),
+    );
+  }
+
+  @override
+  Future<PdfFormField> updateFormField(
+    PdfFormField field, {
+    bool ignoreReadOnly = false,
+  }) async {
+    _validateEditableCoreGraphicsFormField(field);
+    final payload = _formFieldToCoreGraphicsMap(field);
+    if (ignoreReadOnly) payload['ignoreReadOnly'] = true;
+    final result = await _formCall<Map<Object?, dynamic>>('updateFormField', {
+      'field': payload,
+    });
+    if (result == null) throw StateError('Page is no longer available.');
+    _annotationsChanged();
+    return _formFieldFromCoreGraphicsMap(result);
+  }
+
+  @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) async {
+    if (annotationIndex < 0) {
+      throw RangeError.value(annotationIndex, 'annotationIndex');
+    }
+    final result = await _formCall<Map<Object?, dynamic>>(
+      'activateFormButton',
+      {'annotationIndex': annotationIndex},
+    );
+    if (result == null) throw StateError('Page is no longer available.');
+    final map = result.cast<String, Object?>();
+    final didModify = map['didModifyForm'] as bool? ?? false;
+    if (didModify) _annotationsChanged();
+    final uriStr = map['uri'] as String?;
+    final destPage = (map['destPageNumber'] as num?)?.toInt();
+    return PdfFormActionResult(
+      uri: uriStr != null ? Uri.tryParse(uriStr) : null,
+      dest: destPage != null
+          ? PdfDest(destPage, PdfDestCommand.xyz, null)
+          : null,
+      namedAction: map['namedAction'] as String?,
+      didModifyForm: didModify,
+    );
   }
 
   @override
@@ -1247,4 +1334,208 @@ PdfDestCommand _tryParseDestCommand(String? commandName) {
   } catch (e) {
     return PdfDestCommand.unknown;
   }
+}
+
+PdfFormType _formTypeFromCoreGraphics(String? raw) => switch (raw) {
+  'acroForm' => PdfFormType.acroForm,
+  'xfaFull' => PdfFormType.xfaFull,
+  'xfaForeground' => PdfFormType.xfaForeground,
+  _ => PdfFormType.none,
+};
+
+void _validateEditableCoreGraphicsFormField(PdfFormField field) {
+  if (field.annotationIndex < 0) {
+    throw RangeError.value(field.annotationIndex, 'annotationIndex');
+  }
+  switch (field) {
+    case PdfPushButtonFormField():
+    case PdfSignatureFormField():
+    case PdfUnknownFormField():
+      throw UnsupportedError(
+        'Form field type ${field.type.name} is not editable.',
+      );
+    case PdfComboBoxFormField():
+      if (field.selectedIndices.length > 1) {
+        throw ArgumentError(
+          'Combo box supports at most one selected index.',
+          'selectedIndices',
+        );
+      }
+    case PdfTextFormField():
+    case PdfCheckBoxFormField():
+    case PdfRadioButtonFormField():
+    case PdfListBoxFormField():
+      break;
+  }
+}
+
+Map<String, Object?> _formFieldToCoreGraphicsMap(PdfFormField field) {
+  final base = <String, Object?>{
+    'annotationIndex': field.annotationIndex,
+    'type': field.type.name,
+  };
+  switch (field) {
+    case PdfTextFormField():
+      base['value'] = field.value;
+    case PdfCheckBoxFormField():
+      base['isChecked'] = field.isChecked;
+    case PdfRadioButtonFormField():
+      base['isChecked'] = field.isChecked;
+    case PdfComboBoxFormField():
+      base['selectedIndices'] = field.selectedIndices;
+      if (field.value != null) base['value'] = field.value;
+    case PdfListBoxFormField():
+      base['selectedIndices'] = field.selectedIndices;
+    case PdfPushButtonFormField():
+    case PdfSignatureFormField():
+    case PdfUnknownFormField():
+      break;
+  }
+  return base;
+}
+
+PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
+  final m = raw.cast<String, Object?>();
+  final annotationIndex = (m['annotationIndex'] as num).toInt();
+  final typeName = m['type'] as String? ?? 'unknown';
+  final name = m['name'] as String? ?? '';
+  final alternateName = m['alternateName'] as String?;
+  final rectList = (m['rect'] as List<Object?>)
+      .map((e) => (e as num).toDouble())
+      .toList(growable: false);
+  final rect = PdfRect(rectList[0], rectList[1], rectList[2], rectList[3]);
+  final flags = (m['flags'] as num?)?.toInt() ?? 0;
+  final annotationFlags = (m['annotationFlags'] as num?)?.toInt() ?? 0;
+  final controlIndex = (m['controlIndex'] as num?)?.toInt() ?? 0;
+  final controlCount = (m['controlCount'] as num?)?.toInt() ?? 1;
+
+  List<PdfFormFieldOption> parseOptions() {
+    final rawOpts = m['options'] as List<Object?>? ?? const [];
+    return List<PdfFormFieldOption>.unmodifiable(
+      rawOpts.map((item) {
+        final o = (item as Map<Object?, Object?>).cast<String, Object?>();
+        return PdfFormFieldOption(
+          index: (o['index'] as num).toInt(),
+          label: o['label'] as String? ?? '',
+          isSelected: o['isSelected'] as bool? ?? false,
+        );
+      }),
+    );
+  }
+
+  List<int> parseSelectedIndices() {
+    final rawSel = m['selectedIndices'] as List<Object?>? ?? const [];
+    return List<int>.unmodifiable(rawSel.map((e) => (e as num).toInt()));
+  }
+
+  final rawActions = m['actions'] as Map<Object?, Object?>?;
+  final actions = rawActions == null
+      ? null
+      : PdfFormFieldActions(
+          keystrokeScript: rawActions['keystrokeScript'] as String?,
+          formatScript: rawActions['formatScript'] as String?,
+          validateScript: rawActions['validateScript'] as String?,
+          calculateScript: rawActions['calculateScript'] as String?,
+        );
+
+  return switch (typeName) {
+    'textField' => PdfTextFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      value: m['value'] as String? ?? '',
+    ),
+    'checkBox' => PdfCheckBoxFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      isChecked: m['isChecked'] as bool? ?? false,
+      exportValue: m['exportValue'] as String?,
+    ),
+    'radioButton' => PdfRadioButtonFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      isChecked: m['isChecked'] as bool? ?? false,
+      exportValue: m['exportValue'] as String?,
+    ),
+    'comboBox' => PdfComboBoxFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      options: parseOptions(),
+      selectedIndices: parseSelectedIndices(),
+      value: m['value'] as String?,
+    ),
+    'listBox' => PdfListBoxFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      options: parseOptions(),
+      selectedIndices: parseSelectedIndices(),
+    ),
+    'pushButton' => PdfPushButtonFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+    ),
+    'signature' => PdfSignatureFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+    ),
+    _ => PdfUnknownFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+    ),
+  };
 }

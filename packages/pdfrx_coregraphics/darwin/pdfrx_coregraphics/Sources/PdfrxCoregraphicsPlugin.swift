@@ -61,7 +61,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     }
     let methods = ["openDocument", "createNewDocument", "createDocumentFromJpegData", "renderPage",
                    "loadPageText", "loadOutline", "loadPageLinks", "listPageImages", "decodePageImage", "loadAnnotations", "addAnnotation",
-                   "updateAnnotation", "replaceAnnotation", "removeAnnotation", "encodePdf"]
+                   "updateAnnotation", "replaceAnnotation", "removeAnnotation", "loadFormFields", "updateFormField", "activateFormButton", "encodePdf"]
     guard methods.contains(call.method) else {
       result(FlutterMethodNotImplemented)
       return
@@ -160,6 +160,31 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: failure.code, message: failure.message, details: nil))
       } catch {
         result(FlutterError(code: "annotation-failed", message: String(describing: error), details: nil))
+      }
+    case "loadFormFields", "updateFormField", "activateFormButton":
+      guard let args = call.arguments as? [String: Any], let handle = args["handle"] as? NSNumber,
+            let pageIndex = args["pageIndex"] as? Int, let doc = documents[handle.int64Value],
+            let page = doc.page(at: pageIndex) else {
+        result(FlutterError(code: "unknown-page", message: "Page is unavailable.", details: nil)); return
+      }
+      do {
+        if call.method == "loadFormFields" {
+          result(PdfFormEditing.loadFields(page: page))
+        } else if call.method == "activateFormButton" {
+          guard let index = args["annotationIndex"] as? Int else {
+            throw PdfFormEditing.Failure(code: "form-index", message: "Missing annotation index.")
+          }
+          result(try PdfFormEditing.activateButton(annotationIndex: index, page: page, document: doc))
+        } else {
+          guard let raw = args["field"] as? [String: Any] else {
+            throw PdfFormEditing.Failure(code: "form-argument", message: "Missing form field.")
+          }
+          result(try PdfFormEditing.write(raw, page: page))
+        }
+      } catch let failure as PdfFormEditing.Failure {
+        result(FlutterError(code: failure.code, message: failure.message, details: nil))
+      } catch {
+        result(FlutterError(code: "form-failed", message: String(describing: error), details: nil))
       }
     case "loadPageText":
       loadPageText(arguments: call.arguments, cancellation: cancellation, result: result)
@@ -262,6 +287,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     result([
       "handle": handle,
       "isEncrypted": pdfDocument.isEncrypted,
+      "formType": PdfFormEditing.formType(pdfDocument),
       "pages": pageInfos
     ])
   }
@@ -281,6 +307,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     result([
       "handle": handle,
       "isEncrypted": false,
+      "formType": "none",
       "pages": []
     ])
   }

@@ -1,6 +1,8 @@
 import 'pdf_annotation.dart';
 import 'pdf_annotation_editor.dart';
 import 'pdf_document.dart';
+import 'pdf_form_editor.dart';
+import 'pdf_form_field.dart';
 import 'pdf_image.dart';
 import 'pdf_link.dart';
 import 'pdf_page.dart';
@@ -52,9 +54,20 @@ class PdfPageRenumbered
         PdfPageSearchTextSource,
         PdfPageCancelableTextSource,
         PdfPageStructTreeSource,
-        PdfPageAnnotationEditor {
+        PdfPageAnnotationEditor,
+        PdfPageFormEditor {
   PdfPageRenumbered(PdfPage basePage, {required this.pageNumber})
     : basePage = basePage.unwrapUntil((p) => p is! PdfPageRenumbered)!;
+
+  @override
+  Future<List<PdfFormField>> loadFormFields() => basePage.loadFormFields();
+
+  @override
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) =>
+      basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
+
+  @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) => basePage.activateFormButton(annotationIndex);
 
   @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();
@@ -157,8 +170,19 @@ class PdfPageRotated
         PdfPageSearchTextSource,
         PdfPageCancelableTextSource,
         PdfPageStructTreeSource,
-        PdfPageAnnotationEditor {
+        PdfPageAnnotationEditor,
+        PdfPageFormEditor {
   PdfPageRotated(PdfPage basePage, this.rotation) : basePage = basePage.unwrapUntil((p) => p is! PdfPageRotated)!;
+
+  @override
+  Future<List<PdfFormField>> loadFormFields() => basePage.loadFormFields();
+
+  @override
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) =>
+      basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
+
+  @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) => basePage.activateFormButton(annotationIndex);
 
   @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();

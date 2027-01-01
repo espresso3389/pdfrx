@@ -436,6 +436,8 @@ class _ForwardingPdfium extends bindings.PDFium {
   void FPDFDOC_ExitFormFillEnvironment(bindings.FPDF_FORMHANDLE hHandle) =>
       delegate.FPDFDOC_ExitFormFillEnvironment(hHandle);
   @override
+  int FPDF_GetFormType(bindings.FPDF_DOCUMENT document) => delegate.FPDF_GetFormType(document);
+  @override
   int FPDF_GetPageCount(bindings.FPDF_DOCUMENT document) => delegate.FPDF_GetPageCount(document);
   @override
   bindings.FPDF_PAGE FPDF_LoadPage(bindings.FPDF_DOCUMENT document, int page_index) =>

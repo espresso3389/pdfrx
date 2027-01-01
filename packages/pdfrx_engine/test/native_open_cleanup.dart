@@ -324,6 +324,9 @@ class _OpeningPdfium extends bindings.PDFium {
   }
 
   @override
+  int FPDF_GetFormType(bindings.FPDF_DOCUMENT document) => delegate.FPDF_GetFormType(document);
+
+  @override
   int FPDF_GetPageCount(bindings.FPDF_DOCUMENT document) {
     _fail(_Failure.pageCount);
     return delegate.FPDF_GetPageCount(document);
