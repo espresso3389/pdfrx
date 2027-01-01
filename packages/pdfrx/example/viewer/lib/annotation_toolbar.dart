@@ -8,22 +8,12 @@ import 'package:pdfrx/pdfrx.dart';
 import 'annotation_editor_controller.dart';
 
 /// Top annotation toolbar matching `@pdfrx/react`'s `PdfAnnotationToolbar`:
-/// leading Object/Text selection switcher, creation tools, text-markup buttons,
-/// Undo/Redo, Delete, and Close.
+/// leading Object/Text selection switcher, creation tools, Copy/Cut/Paste,
+/// Undo/Redo, Delete, and Close. Text markup controls live in [AnnotationTextSelectionBar].
 class AnnotationTopToolbar extends StatelessWidget {
-  const AnnotationTopToolbar({
-    super.key,
-    required this.controller,
-    required this.hasTextSelection,
-    required this.onApplyTextMarkup,
-    required this.onPaste,
-    this.activeTextMarkups = const {},
-  });
+  const AnnotationTopToolbar({super.key, required this.controller, required this.onPaste});
 
   final AnnotationEditorController controller;
-  final bool hasTextSelection;
-  final Set<PdfTextMarkupType> activeTextMarkups;
-  final Future<void> Function(PdfTextMarkupType type) onApplyTextMarkup;
   final VoidCallback onPaste;
 
   @override
@@ -83,37 +73,6 @@ class AnnotationTopToolbar extends StatelessWidget {
                   tooltip: 'Sticky Note',
                   selected: effectiveTool == AnnotationTool.note,
                   onPressed: () => controller.setTool(AnnotationTool.note),
-                ),
-                if (!isCompact) const _ToolbarDivider(),
-                _ToolButton(
-                  icon: Icons.border_color,
-                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.highlight),
-                  tooltip: !hasTextSelection
-                      ? 'Select text first to highlight'
-                      : activeTextMarkups.contains(PdfTextMarkupType.highlight)
-                      ? 'Remove highlight from selected text'
-                      : 'Highlight selected text',
-                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.highlight)) : null,
-                ),
-                _ToolButton(
-                  icon: Icons.format_underlined,
-                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.underline),
-                  tooltip: !hasTextSelection
-                      ? 'Select text first to underline'
-                      : activeTextMarkups.contains(PdfTextMarkupType.underline)
-                      ? 'Remove underline from selected text'
-                      : 'Underline selected text',
-                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.underline)) : null,
-                ),
-                _ToolButton(
-                  icon: Icons.format_strikethrough,
-                  selected: hasTextSelection && activeTextMarkups.contains(PdfTextMarkupType.strikeOut),
-                  tooltip: !hasTextSelection
-                      ? 'Select text first to strike out'
-                      : activeTextMarkups.contains(PdfTextMarkupType.strikeOut)
-                      ? 'Remove strikeout from selected text'
-                      : 'Strike out selected text',
-                  onPressed: hasTextSelection ? () => unawaited(onApplyTextMarkup(PdfTextMarkupType.strikeOut)) : null,
                 ),
                 if (!isCompact) const _ToolbarDivider(),
                 _ToolButton(
@@ -1389,4 +1348,398 @@ Future<void> showNoteEditDialog(
   }
   titleCtrl.dispose();
   contentCtrl.dispose();
+}
+
+/// Floating dark pill anchored near the active PDF text selection for instant
+/// Highlight / Underline / StrikeOut / Squiggly toggling, live color changes
+/// without switching to object-selection mode, and text copy.
+class AnnotationTextSelectionBar extends StatefulWidget {
+  const AnnotationTextSelectionBar({
+    super.key,
+    required this.controller,
+    required this.viewerController,
+    required this.viewportSize,
+    required this.textSelections,
+    required this.onCopyText,
+  });
+
+  final AnnotationEditorController controller;
+  final PdfViewerController viewerController;
+  final Size viewportSize;
+  final List<PdfPageTextRange>? textSelections;
+  final VoidCallback onCopyText;
+
+  @override
+  State<AnnotationTextSelectionBar> createState() => _AnnotationTextSelectionBarState();
+}
+
+class _AnnotationTextSelectionBarState extends State<AnnotationTextSelectionBar> {
+  static const _quickColors = [
+    (0xFBC02D, 'Yellow'),
+    (0xE53935, 'Red'),
+    (0x1E88E5, 'Blue'),
+    (0x43A047, 'Green'),
+    (0x8E24AA, 'Purple'),
+    (0x000000, 'Black'),
+  ];
+
+  bool _showCustomColor = false;
+  HSVColor _hsv = const HSVColor.fromAHSV(1, 45, 0.85, 0.98);
+  late final TextEditingController _hexController = TextEditingController(text: '#FBC02D');
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onChanged);
+    widget.viewerController.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnnotationTextSelectionBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onChanged);
+      widget.controller.addListener(_onChanged);
+    }
+    if (oldWidget.viewerController != widget.viewerController) {
+      oldWidget.viewerController.removeListener(_onChanged);
+      widget.viewerController.addListener(_onChanged);
+    }
+    if (widget.textSelections == null || widget.textSelections!.isEmpty) {
+      _showCustomColor = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    widget.viewerController.removeListener(_onChanged);
+    _hexController.dispose();
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Rect? _selectionViewportRect(Map<int, List<PdfRect>> lineRectsByPage) {
+    final vc = widget.viewerController;
+    final doc = widget.controller.document;
+    if (!vc.isReady || doc == null || lineRectsByPage.isEmpty) return null;
+    final firstPageNum = lineRectsByPage.keys.first;
+    if (firstPageNum < 1 || firstPageNum > doc.pages.length) return null;
+    final page = doc.pages[firstPageNum - 1];
+    final rects = lineRectsByPage[firstPageNum]!;
+    var minL = double.infinity;
+    var maxT = double.negativeInfinity;
+    var maxR = double.negativeInfinity;
+    var minB = double.infinity;
+    for (final r in rects) {
+      minL = math.min(minL, math.min(r.left, r.right));
+      maxR = math.max(maxR, math.max(r.left, r.right));
+      minB = math.min(minB, math.min(r.bottom, r.top));
+      maxT = math.max(maxT, math.max(r.bottom, r.top));
+    }
+    final pageRect = vc.layout.pageLayouts[firstPageNum - 1];
+    final docRect = PdfRect(minL, maxT, maxR, minB).toRectInDocument(page: page, pageRect: pageRect);
+    final tl = vc.documentToLocal(docRect.topLeft);
+    final br = vc.documentToLocal(docRect.bottomRight);
+    return Rect.fromLTRB(
+      math.min(tl.dx, br.dx),
+      math.min(tl.dy, br.dy),
+      math.max(tl.dx, br.dx),
+      math.max(tl.dy, br.dy),
+    );
+  }
+
+  Future<void> _applyColor(Map<int, List<PdfRect>> lineRectsByPage, int rgb) async {
+    final ctrl = widget.controller;
+    final active = ctrl.activeTextMarkupsForRects(lineRectsByPage);
+    if (active.isNotEmpty) {
+      await ctrl.recolorTextMarkups(lineRectsByPage, rgb);
+    } else {
+      final recolored = await ctrl.recolorTextMarkups(lineRectsByPage, rgb);
+      if (!recolored) {
+        await ctrl.toggleTextMarkup(
+          lineRectsByPage,
+          PdfTextMarkupType.highlight,
+          color: (0x66 << 24) | (rgb & 0x00FFFFFF),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleType(Map<int, List<PdfRect>> lineRectsByPage, PdfTextMarkupType type) async {
+    final ctrl = widget.controller;
+    final activeRgb = ctrl.markupColorForRects(lineRectsByPage) ?? ctrl.strokeRgb;
+    final color = type == PdfTextMarkupType.highlight
+        ? ((0x66 << 24) | (activeRgb & 0x00FFFFFF))
+        : ((0xFF << 24) | (activeRgb & 0x00FFFFFF));
+    await ctrl.toggleTextMarkup(lineRectsByPage, type, color: color);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ranges = widget.textSelections;
+    final ctrl = widget.controller;
+    if (ranges == null || ranges.isEmpty || !ctrl.supportsEditing || ctrl.inlineEditing != null) {
+      return const SizedBox.shrink();
+    }
+    final lineRectsByPage = AnnotationEditorController.extractSelectionLineRects(ranges);
+    if (lineRectsByPage.isEmpty) return const SizedBox.shrink();
+    final selRect = _selectionViewportRect(lineRectsByPage);
+    if (selRect == null) return const SizedBox.shrink();
+
+    final activeTypes = ctrl.activeTextMarkupsForRects(lineRectsByPage);
+    final activeColor = ctrl.markupColorForRects(lineRectsByPage) ?? ctrl.strokeRgb;
+    final vp = widget.viewportSize;
+
+    const pillHeight = 40.0;
+    const gap = 10.0;
+    const margin = 10.0;
+    final preferAbove = selRect.top - gap - pillHeight >= margin;
+    final above = preferAbove || (selRect.bottom + gap + pillHeight > vp.height - margin);
+    final pillTop = (above ? selRect.top - gap - pillHeight : selRect.bottom + gap)
+        .clamp(margin, math.max(margin, vp.height - margin - pillHeight))
+        .toDouble();
+    final maxPillWidth = math.max(120.0, vp.width - margin * 2);
+    final estWidth = math.min(390.0, maxPillWidth);
+    final pillLeft = (selRect.center.dx - estWidth / 2)
+        .clamp(margin, math.max(margin, vp.width - estWidth - margin))
+        .toDouble();
+
+    final panelTop =
+        (above
+                ? (pillTop - 185).clamp(margin, math.max(margin, vp.height - 195))
+                : (pillTop + pillHeight + 6).clamp(margin, math.max(margin, vp.height - 195)))
+            .toDouble();
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: pillLeft,
+          top: pillTop,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxPillWidth),
+            child: Material(
+              color: const Color(0xFF1F2937),
+              elevation: 8,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _IconPillButton(
+                        tooltip: activeTypes.contains(PdfTextMarkupType.highlight) ? 'Remove highlight' : 'Highlight',
+                        icon: Icons.border_color,
+                        active: activeTypes.contains(PdfTextMarkupType.highlight),
+                        onPressed: () => unawaited(_toggleType(lineRectsByPage, PdfTextMarkupType.highlight)),
+                      ),
+                      _IconPillButton(
+                        tooltip: activeTypes.contains(PdfTextMarkupType.underline) ? 'Remove underline' : 'Underline',
+                        icon: Icons.format_underlined,
+                        active: activeTypes.contains(PdfTextMarkupType.underline),
+                        onPressed: () => unawaited(_toggleType(lineRectsByPage, PdfTextMarkupType.underline)),
+                      ),
+                      _IconPillButton(
+                        tooltip: activeTypes.contains(PdfTextMarkupType.strikeOut) ? 'Remove strikeout' : 'Strikeout',
+                        icon: Icons.format_strikethrough,
+                        active: activeTypes.contains(PdfTextMarkupType.strikeOut),
+                        onPressed: () => unawaited(_toggleType(lineRectsByPage, PdfTextMarkupType.strikeOut)),
+                      ),
+                      _IconPillButton(
+                        tooltip: activeTypes.contains(PdfTextMarkupType.squiggly) ? 'Remove squiggly' : 'Squiggly',
+                        icon: Icons.waves,
+                        active: activeTypes.contains(PdfTextMarkupType.squiggly),
+                        onPressed: () => unawaited(_toggleType(lineRectsByPage, PdfTextMarkupType.squiggly)),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 18,
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        color: Colors.white24,
+                      ),
+                      for (final (rgb, label) in _quickColors)
+                        Tooltip(
+                          message: activeTypes.isNotEmpty ? 'Change color to $label' : 'Highlight in $label',
+                          child: InkWell(
+                            onTap: () {
+                              if (_showCustomColor) setState(() => _showCustomColor = false);
+                              unawaited(_applyColor(lineRectsByPage, rgb));
+                            },
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Container(
+                                width: 16,
+                                height: 16,
+                                decoration: BoxDecoration(
+                                  color: Color(0xFF000000 | rgb),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: activeColor == rgb ? Colors.white : Colors.white54,
+                                    width: activeColor == rgb ? 2.2 : 1.0,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      _IconPillButton(
+                        tooltip: 'Custom color',
+                        icon: Icons.palette_outlined,
+                        active: _showCustomColor,
+                        onPressed: () {
+                          setState(() {
+                            _showCustomColor = !_showCustomColor;
+                            if (_showCustomColor) {
+                              _hsv = HSVColor.fromColor(Color(0xFF000000 | activeColor));
+                              _hexController.text =
+                                  '#${(activeColor & 0x00FFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+                            }
+                          });
+                        },
+                      ),
+                      Container(
+                        width: 1,
+                        height: 18,
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        color: Colors.white24,
+                      ),
+                      _IconPillButton(tooltip: 'Copy text', icon: Icons.content_copy, onPressed: widget.onCopyText),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_showCustomColor)
+          Positioned(
+            left: pillLeft
+                .clamp(margin, math.max(margin, vp.width - math.min(240.0, maxPillWidth) - margin))
+                .toDouble(),
+            top: panelTop,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxPillWidth),
+              child: Material(
+                color: const Color(0xFF1F2937),
+                elevation: 10,
+                borderRadius: BorderRadius.circular(10),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: SizedBox(
+                    width: 220,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: 86,
+                          child: LayoutBuilder(
+                            builder: (context, constraints) => GestureDetector(
+                              onPanDown: (d) {
+                                final s = (d.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
+                                final v = (1.0 - d.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0);
+                                setState(() {
+                                  _hsv = _hsv.withSaturation(s).withValue(v);
+                                  final rgb = _hsv.toColor().toARGB32() & 0x00FFFFFF;
+                                  _hexController.text = '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+                                });
+                              },
+                              onPanUpdate: (d) {
+                                final s = (d.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
+                                final v = (1.0 - d.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0);
+                                setState(() {
+                                  _hsv = _hsv.withSaturation(s).withValue(v);
+                                  final rgb = _hsv.toColor().toARGB32() & 0x00FFFFFF;
+                                  _hexController.text = '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+                                });
+                              },
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: CustomPaint(painter: _HsvSquarePainter(_hsv)),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 8,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                            overlayShape: SliderComponentShape.noOverlay,
+                          ),
+                          child: Slider(
+                            value: _hsv.hue,
+                            min: 0,
+                            max: 360,
+                            activeColor: HSVColor.fromAHSV(1, _hsv.hue, 1, 1).toColor(),
+                            onChanged: (h) {
+                              setState(() {
+                                _hsv = _hsv.withHue(h);
+                                final rgb = _hsv.toColor().toARGB32() & 0x00FFFFFF;
+                                _hexController.text = '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 28,
+                                child: TextField(
+                                  controller: _hexController,
+                                  style: const TextStyle(color: Colors.white, fontSize: 11, fontFamily: 'monospace'),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: Colors.white10,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(6),
+                                      borderSide: const BorderSide(color: Colors.white24),
+                                    ),
+                                  ),
+                                  onSubmitted: (val) {
+                                    final cleaned = val.trim().replaceFirst('#', '');
+                                    final parsed = int.tryParse(cleaned, radix: 16);
+                                    if (parsed != null && cleaned.length == 6) {
+                                      setState(() => _hsv = HSVColor.fromColor(Color(0xFF000000 | parsed)));
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: () {
+                                final rgb = _hsv.toColor().toARGB32() & 0x00FFFFFF;
+                                setState(() => _showCustomColor = false);
+                                unawaited(_applyColor(lineRectsByPage, rgb));
+                              },
+                              child: const Text('Apply', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
