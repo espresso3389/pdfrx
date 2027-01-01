@@ -9,9 +9,9 @@ import 'form_editor_controller.dart';
 
 /// Renders interactive Flutter controls over AcroForm fields on a single PDF page.
 ///
-/// Uses [PdfOverlayInteractionRegion.onTap] for idle fields so panning, zooming,
-/// and text selection across the page continue to work naturally, and switches to
-/// a direct interactive [TextField] while a text field is actively focused.
+/// Only the individual field bounding boxes accept pointer hits, so areas outside
+/// form fields continue to pass scrolling, zooming, and text selection directly
+/// to [PdfViewer].
 class FormFieldPageOverlay extends StatefulWidget {
   const FormFieldPageOverlay({
     required this.page,
@@ -106,31 +106,36 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         pageScale: pageScale,
         controller: widget.controller,
       ),
-      PdfCheckBoxFormField() when isEditable => PdfOverlayInteractionRegion(
-        onTap: (_) {
+      PdfCheckBoxFormField() when isEditable => _InteractiveFieldBox(
+        key: ValueKey('form-check-${widget.page.pageNumber}-${field.annotationIndex}'),
+        highlight: widget.controller.highlightFields,
+        tooltip: field.alternateName ?? field.name,
+        onTap: () {
           widget.controller.endTextEdit();
           unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)));
-          return true;
         },
-        child: _FieldDecorationBox(highlight: widget.controller.highlightFields),
       ),
-      PdfRadioButtonFormField() when isEditable => PdfOverlayInteractionRegion(
-        onTap: (_) {
+      PdfRadioButtonFormField() when isEditable => _InteractiveFieldBox(
+        key: ValueKey('form-radio-${widget.page.pageNumber}-${field.annotationIndex}'),
+        highlight: widget.controller.highlightFields,
+        isCircular: true,
+        tooltip: field.alternateName ?? field.exportValue ?? field.name,
+        onTap: () {
           widget.controller.endTextEdit();
           if (!field.isChecked) {
             unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: true)));
           }
-          return true;
         },
-        child: _FieldDecorationBox(highlight: widget.controller.highlightFields, isCircular: true),
       ),
       PdfComboBoxFormField() when isEditable => _ComboBoxFormFieldWidget(
+        key: ValueKey('form-combo-${widget.page.pageNumber}-${field.annotationIndex}'),
         pageNumber: widget.page.pageNumber,
         field: field,
         pageScale: pageScale,
         controller: widget.controller,
       ),
       PdfListBoxFormField() when isEditable => _ListBoxFormFieldWidget(
+        key: ValueKey('form-list-${widget.page.pageNumber}-${field.annotationIndex}'),
         pageNumber: widget.page.pageNumber,
         field: field,
         controller: widget.controller,
@@ -143,21 +148,32 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
 }
 
 class _FieldDecorationBox extends StatelessWidget {
-  const _FieldDecorationBox({required this.highlight, this.isCircular = false, this.readOnly = false, this.child});
+  const _FieldDecorationBox({
+    required this.highlight,
+    this.hovered = false,
+    this.isCircular = false,
+    this.readOnly = false,
+    this.child,
+  });
 
   final bool highlight;
+  final bool hovered;
   final bool isCircular;
   final bool readOnly;
   final Widget? child;
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = !highlight
+    final bgColor = hovered
+        ? const Color(0x362563EB)
+        : !highlight
         ? Colors.transparent
         : readOnly
         ? const Color(0x1464748B)
         : const Color(0x223B82F6);
-    final borderColor = !highlight
+    final borderColor = hovered
+        ? const Color(0xCC2563EB)
+        : !highlight
         ? Colors.transparent
         : readOnly
         ? const Color(0x4464748B)
@@ -167,10 +183,60 @@ class _FieldDecorationBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
-        border: Border.all(color: borderColor, width: 0.75),
+        border: Border.all(color: borderColor, width: hovered ? 1.25 : 0.75),
       ),
       child: child ?? const SizedBox.expand(),
     );
+  }
+}
+
+class _InteractiveFieldBox extends StatefulWidget {
+  const _InteractiveFieldBox({
+    required this.highlight,
+    required this.onTap,
+    this.isCircular = false,
+    this.cursor = SystemMouseCursors.click,
+    this.tooltip,
+    this.child,
+    super.key,
+  });
+
+  final bool highlight;
+  final bool isCircular;
+  final MouseCursor cursor;
+  final String? tooltip;
+  final VoidCallback onTap;
+  final Widget? child;
+
+  @override
+  State<_InteractiveFieldBox> createState() => _InteractiveFieldBoxState();
+}
+
+class _InteractiveFieldBoxState extends State<_InteractiveFieldBox> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget box = MouseRegion(
+      cursor: widget.cursor,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: _FieldDecorationBox(
+          highlight: widget.highlight,
+          hovered: _hovered,
+          isCircular: widget.isCircular,
+          child: widget.child,
+        ),
+      ),
+    );
+    final tip = widget.tooltip;
+    if (tip != null && tip.isNotEmpty) {
+      box = Tooltip(message: tip, waitDuration: const Duration(milliseconds: 500), child: box);
+    }
+    return box;
   }
 }
 
@@ -270,12 +336,11 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
   @override
   Widget build(BuildContext context) {
     if (!_isActive) {
-      return PdfOverlayInteractionRegion(
-        onTap: (_) {
-          _startEditing();
-          return true;
-        },
-        child: _FieldDecorationBox(highlight: widget.controller.highlightFields),
+      return _InteractiveFieldBox(
+        highlight: widget.controller.highlightFields,
+        cursor: SystemMouseCursors.text,
+        tooltip: widget.field.alternateName ?? widget.field.name,
+        onTap: _startEditing,
       );
     }
 
@@ -323,6 +388,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
     required this.field,
     required this.pageScale,
     required this.controller,
+    super.key,
   });
 
   final int pageNumber;
@@ -330,7 +396,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   final double pageScale;
   final FormEditorController controller;
 
-  Future<void> _openPicker(BuildContext context, Offset globalPosition) async {
+  Future<void> _openPicker(BuildContext context) async {
     controller.endTextEdit();
     if (field.isEditable) {
       await _showEditableComboDialog(context);
@@ -338,17 +404,11 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
     }
 
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
     final renderBox = context.findRenderObject() as RenderBox?;
-    final Rect anchorRect;
-    if (renderBox != null && renderBox.hasSize) {
-      final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
-      final bottomRight = renderBox.localToGlobal(renderBox.size.bottomRight(Offset.zero), ancestor: overlay);
-      anchorRect = Rect.fromPoints(topLeft, bottomRight);
-    } else {
-      anchorRect = Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1);
-    }
-    final position = RelativeRect.fromRect(anchorRect, Offset.zero & overlay.size);
+    if (overlay == null || renderBox == null || !renderBox.hasSize) return;
+    final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
+    final bottomRight = renderBox.localToGlobal(renderBox.size.bottomRight(Offset.zero), ancestor: overlay);
+    final position = RelativeRect.fromRect(Rect.fromPoints(topLeft, bottomRight), Offset.zero & overlay.size);
 
     final selected = await showMenu<int>(
       context: context,
@@ -447,22 +507,18 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => PdfOverlayInteractionRegion(
-    onTap: (details) {
-      unawaited(_openPicker(context, details.globalPosition));
-      return true;
-    },
-    child: _FieldDecorationBox(
-      highlight: controller.highlightFields,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: Padding(
-          padding: EdgeInsets.only(right: math.max(1.0, 2.0 * pageScale)),
-          child: Icon(
-            Icons.arrow_drop_down,
-            size: math.max(10.0, math.min(18.0, 14.0 * pageScale)),
-            color: const Color(0x991E3A8A),
-          ),
+  Widget build(BuildContext context) => _InteractiveFieldBox(
+    highlight: controller.highlightFields,
+    tooltip: field.alternateName ?? field.name,
+    onTap: () => unawaited(_openPicker(context)),
+    child: Align(
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding: EdgeInsets.only(right: math.max(1.0, 2.0 * pageScale)),
+        child: Icon(
+          Icons.arrow_drop_down,
+          size: math.max(10.0, math.min(18.0, 14.0 * pageScale)),
+          color: const Color(0x991E3A8A),
         ),
       ),
     ),
@@ -470,7 +526,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
 }
 
 class _ListBoxFormFieldWidget extends StatelessWidget {
-  const _ListBoxFormFieldWidget({required this.pageNumber, required this.field, required this.controller});
+  const _ListBoxFormFieldWidget({required this.pageNumber, required this.field, required this.controller, super.key});
 
   final int pageNumber;
   final PdfListBoxFormField field;
@@ -541,11 +597,9 @@ class _ListBoxFormFieldWidget extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => PdfOverlayInteractionRegion(
-    onTap: (_) {
-      unawaited(_openDialog(context));
-      return true;
-    },
-    child: _FieldDecorationBox(highlight: controller.highlightFields),
+  Widget build(BuildContext context) => _InteractiveFieldBox(
+    highlight: controller.highlightFields,
+    tooltip: field.alternateName ?? field.name,
+    onTap: () => unawaited(_openDialog(context)),
   );
 }
