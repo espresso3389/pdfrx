@@ -106,6 +106,57 @@ class PdfFormFieldOption {
   String toString() => 'PdfFormFieldOption(index: $index, label: $label, isSelected: $isSelected)';
 }
 
+/// Optional AcroForm additional-action scripts (`/AA`) attached to a [PdfFormField].
+///
+/// These raw script strings are exposed for safe, declarative inspection
+/// (for example, evaluating standard `AFSimple_Calculate`, `AFNumber_Format`,
+/// `AFRange_Validate`, or simple regex patterns) without executing arbitrary
+/// untrusted JavaScript.
+@immutable
+class PdfFormFieldActions {
+  /// Creates a container for form field additional-action scripts.
+  const PdfFormFieldActions({this.keystrokeScript, this.formatScript, this.validateScript, this.calculateScript});
+
+  /// Keystroke script (`/AA /K`).
+  final String? keystrokeScript;
+
+  /// Format script (`/AA /F`).
+  final String? formatScript;
+
+  /// Validation script (`/AA /V`).
+  final String? validateScript;
+
+  /// Calculation script (`/AA /C`).
+  final String? calculateScript;
+
+  /// Whether all action scripts are null or empty.
+  bool get isEmpty =>
+      (keystrokeScript == null || keystrokeScript!.isEmpty) &&
+      (formatScript == null || formatScript!.isEmpty) &&
+      (validateScript == null || validateScript!.isEmpty) &&
+      (calculateScript == null || calculateScript!.isEmpty);
+
+  /// Whether at least one action script is present.
+  bool get isNotEmpty => !isEmpty;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PdfFormFieldActions &&
+        other.keystrokeScript == keystrokeScript &&
+        other.formatScript == formatScript &&
+        other.validateScript == validateScript &&
+        other.calculateScript == calculateScript;
+  }
+
+  @override
+  int get hashCode => Object.hash(keystrokeScript, formatScript, validateScript, calculateScript);
+
+  @override
+  String toString() =>
+      'PdfFormFieldActions(K: ${keystrokeScript != null}, F: ${formatScript != null}, V: ${validateScript != null}, C: ${calculateScript != null})';
+}
+
 /// A PDF interactive form widget field on a page.
 ///
 /// Use pattern matching on this `sealed class` hierarchy to inspect or update
@@ -121,6 +172,7 @@ sealed class PdfFormField {
     this.flags = PdfFormFieldFlags.none,
     this.controlIndex = 0,
     this.controlCount = 1,
+    this.actions,
   });
 
   /// Zero-based annotation index of this widget on its page.
@@ -145,6 +197,9 @@ sealed class PdfFormField {
   /// Total number of sibling controls sharing [name].
   final int controlCount;
 
+  /// Optional AcroForm additional-action scripts (`/AA`), if present.
+  final PdfFormFieldActions? actions;
+
   /// The field type of this widget.
   PdfFormFieldType get type;
 
@@ -167,6 +222,7 @@ final class PdfTextFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
     this.value = '',
   });
 
@@ -191,6 +247,7 @@ final class PdfTextFormField extends PdfFormField {
     flags: flags,
     controlIndex: controlIndex,
     controlCount: controlCount,
+    actions: actions,
     value: value ?? this.value,
   );
 
@@ -227,6 +284,7 @@ final class PdfCheckBoxFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
     this.isChecked = false,
     this.exportValue,
   });
@@ -249,6 +307,7 @@ final class PdfCheckBoxFormField extends PdfFormField {
     flags: flags,
     controlIndex: controlIndex,
     controlCount: controlCount,
+    actions: actions,
     isChecked: isChecked ?? this.isChecked,
     exportValue: exportValue,
   );
@@ -297,6 +356,7 @@ final class PdfRadioButtonFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
     this.isChecked = false,
     this.exportValue,
   });
@@ -319,6 +379,7 @@ final class PdfRadioButtonFormField extends PdfFormField {
     flags: flags,
     controlIndex: controlIndex,
     controlCount: controlCount,
+    actions: actions,
     isChecked: isChecked ?? this.isChecked,
     exportValue: exportValue,
   );
@@ -368,6 +429,7 @@ final class PdfComboBoxFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
     List<PdfFormFieldOption> options = const [],
     List<int> selectedIndices = const [],
     this.value,
@@ -402,6 +464,7 @@ final class PdfComboBoxFormField extends PdfFormField {
     flags: flags,
     controlIndex: controlIndex,
     controlCount: controlCount,
+    actions: actions,
     options: options,
     selectedIndices: selectedIndices ?? this.selectedIndices,
     value: identical(value, _sentinel) ? this.value : value as String?,
@@ -454,6 +517,7 @@ final class PdfListBoxFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
     List<PdfFormFieldOption> options = const [],
     List<int> selectedIndices = const [],
   }) : options = List.unmodifiable(options),
@@ -480,6 +544,7 @@ final class PdfListBoxFormField extends PdfFormField {
     flags: flags,
     controlIndex: controlIndex,
     controlCount: controlCount,
+    actions: actions,
     options: options,
     selectedIndices: selectedIndices ?? this.selectedIndices,
   );
@@ -528,6 +593,7 @@ final class PdfPushButtonFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
   });
 
   @override
@@ -562,6 +628,7 @@ final class PdfSignatureFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
   });
 
   @override
@@ -596,6 +663,7 @@ final class PdfUnknownFormField extends PdfFormField {
     super.flags,
     super.controlIndex,
     super.controlCount,
+    super.actions,
   });
 
   @override

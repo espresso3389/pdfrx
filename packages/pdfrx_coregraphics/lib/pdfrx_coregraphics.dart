@@ -945,10 +945,15 @@ class _CoreGraphicsPdfPage extends PdfPage
   }
 
   @override
-  Future<PdfFormField> updateFormField(PdfFormField field) async {
+  Future<PdfFormField> updateFormField(
+    PdfFormField field, {
+    bool ignoreReadOnly = false,
+  }) async {
     _validateEditableCoreGraphicsFormField(field);
+    final payload = _formFieldToCoreGraphicsMap(field);
+    if (ignoreReadOnly) payload['ignoreReadOnly'] = true;
     final result = await _formCall<Map<Object?, dynamic>>('updateFormField', {
-      'field': _formFieldToCoreGraphicsMap(field),
+      'field': payload,
     });
     if (result == null) throw StateError('Page is no longer available.');
     _annotationsChanged();
@@ -1397,6 +1402,16 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
     return List<int>.unmodifiable(rawSel.map((e) => (e as num).toInt()));
   }
 
+  final rawActions = m['actions'] as Map<Object?, Object?>?;
+  final actions = rawActions == null
+      ? null
+      : PdfFormFieldActions(
+          keystrokeScript: rawActions['keystrokeScript'] as String?,
+          formatScript: rawActions['formatScript'] as String?,
+          validateScript: rawActions['validateScript'] as String?,
+          calculateScript: rawActions['calculateScript'] as String?,
+        );
+
   return switch (typeName) {
     'textField' => PdfTextFormField(
       annotationIndex: annotationIndex,
@@ -1406,6 +1421,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       flags: flags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
       value: m['value'] as String? ?? '',
     ),
     'checkBox' => PdfCheckBoxFormField(
@@ -1416,6 +1432,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       flags: flags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
       isChecked: m['isChecked'] as bool? ?? false,
       exportValue: m['exportValue'] as String?,
     ),
@@ -1427,6 +1444,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       flags: flags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
       isChecked: m['isChecked'] as bool? ?? false,
       exportValue: m['exportValue'] as String?,
     ),
@@ -1438,6 +1456,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       flags: flags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
       options: parseOptions(),
       selectedIndices: parseSelectedIndices(),
       value: m['value'] as String?,
@@ -1450,6 +1469,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       flags: flags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
       options: parseOptions(),
       selectedIndices: parseSelectedIndices(),
     ),

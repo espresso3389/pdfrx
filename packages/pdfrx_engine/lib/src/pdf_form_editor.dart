@@ -37,7 +37,10 @@ abstract interface class PdfPageFormEditor {
 
   /// Updates an existing form field on this page identified by
   /// [PdfFormField.annotationIndex] and returns the reloaded [PdfFormField].
-  Future<PdfFormField> updateFormField(PdfFormField field);
+  ///
+  /// Set [ignoreReadOnly] to `true` for programmatic updates such as
+  /// recalculated read-only fields.
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false});
 }
 
 /// Interactive PDF form inspection and editing APIs on [PdfPage].
@@ -70,9 +73,9 @@ extension PdfPageFormEditing on PdfPage {
   /// - [ArgumentError] if the annotation at [PdfFormField.annotationIndex] is
   ///   not a matching form widget or the requested selection is invalid (for
   ///   example, multiple indices on a single-select choice field).
-  Future<PdfFormField> updateFormField(PdfFormField field) {
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) {
     if (supportsFormEditing && this is PdfPageFormEditor) {
-      return (this as PdfPageFormEditor).updateFormField(field);
+      return (this as PdfPageFormEditor).updateFormField(field, ignoreReadOnly: ignoreReadOnly);
     }
     throw UnsupportedError('Form editing is not supported by this backend.');
   }

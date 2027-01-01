@@ -1350,13 +1350,18 @@ class _PdfPageWasm extends PdfPage
   }
 
   @override
-  Future<PdfFormField> updateFormField(PdfFormField field) async {
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
     _validateEditableWasmFormField(field);
     final result = await document._runIfOpen(
       () => _sendCommand(
         'updateFormField',
-        parameters: {...document._workerParameters, 'pageIndex': pageNumber - 1, 'field': _formFieldToWasmMap(field)},
+        parameters: {
+          ...document._workerParameters,
+          'pageIndex': pageNumber - 1,
+          'field': _formFieldToWasmMap(field),
+          'ignoreReadOnly': ignoreReadOnly,
+        },
       ),
     );
     if (result == null) throw StateError('Page is no longer available.');
@@ -2038,6 +2043,16 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
   final controlIndex = (raw['controlIndex'] as num?)?.toInt() ?? 0;
   final controlCount = (raw['controlCount'] as num?)?.toInt() ?? 1;
 
+  final rawActions = raw['actions'] as Map?;
+  final actions = rawActions == null
+      ? null
+      : PdfFormFieldActions(
+          keystrokeScript: rawActions['keystrokeScript'] as String?,
+          formatScript: rawActions['formatScript'] as String?,
+          validateScript: rawActions['validateScript'] as String?,
+          calculateScript: rawActions['calculateScript'] as String?,
+        );
+
   switch (type) {
     case PdfFormFieldType.textField:
       return PdfTextFormField(
@@ -2048,6 +2063,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         value: (raw['value'] as String?) ?? '',
       );
     case PdfFormFieldType.checkBox:
@@ -2059,6 +2075,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         isChecked: (raw['isChecked'] as bool?) ?? false,
         exportValue: raw['exportValue'] as String?,
       );
@@ -2071,6 +2088,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         isChecked: (raw['isChecked'] as bool?) ?? false,
         exportValue: raw['exportValue'] as String?,
       );
@@ -2094,6 +2112,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
           flags: flags,
           controlIndex: controlIndex,
           controlCount: controlCount,
+          actions: actions,
           options: options,
           selectedIndices: selectedIndices,
           value: raw['value'] as String?,
@@ -2107,6 +2126,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         options: options,
         selectedIndices: selectedIndices,
       );

@@ -2929,7 +2929,7 @@ class _PdfPagePdfium extends PdfPage
   }
 
   @override
-  Future<PdfFormField> updateFormField(PdfFormField field) async {
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) async {
     if (!_canReadPageObjects) throw StateError('Page is not available.');
     validateEditableFormField(field);
     final outcome = await document._computeWithArena(_updatePageFormField, (
@@ -2939,6 +2939,7 @@ class _PdfPagePdfium extends PdfPage
       bbLeft: bbLeft,
       bbBottom: bbBottom,
       field: field,
+      ignoreReadOnly: ignoreReadOnly,
     ));
     final updated = unwrapFormFieldUpdateResult(outcome, field.annotationIndex);
     document._notifyPageContentChanged(this);
@@ -2958,7 +2959,16 @@ class _PdfPagePdfium extends PdfPage
 
   static PdfiumFormFieldUpdateResult _updatePageFormField(
     Arena arena,
-    ({int document, int formHandle, int pageNumber, double bbLeft, double bbBottom, PdfFormField field}) params,
+    ({
+      int document,
+      int formHandle,
+      int pageNumber,
+      double bbLeft,
+      double bbBottom,
+      PdfFormField field,
+      bool ignoreReadOnly,
+    })
+    params,
   ) => pdfiumUpdateFormField(
     docAddress: params.document,
     formHandleAddress: params.formHandle,
@@ -2966,6 +2976,7 @@ class _PdfPagePdfium extends PdfPage
     bbLeft: params.bbLeft,
     bbBottom: params.bbBottom,
     field: params.field,
+    ignoreReadOnly: params.ignoreReadOnly,
   );
 
   static PdfRect _rectFromLTRBBuffer(Pointer<Double> buffer, double bbLeft, double bbBottom) {

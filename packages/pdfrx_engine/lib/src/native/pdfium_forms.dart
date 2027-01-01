@@ -178,6 +178,50 @@ PdfFormField? _readFormField(
   final controlCount = controlCountRaw > 0 ? controlCountRaw : 1;
   final controlIndex = controlIndexRaw >= 0 ? controlIndexRaw : 0;
 
+  final keystrokeScript = _readUtf16String(
+    (buf, len) => pdfium.FPDFAnnot_GetFormAdditionalActionJavaScript(
+      formHandle,
+      annot,
+      pdfium_bindings.FPDF_ANNOT_AACTION_KEY_STROKE,
+      buf,
+      len,
+    ),
+  );
+  final formatScript = _readUtf16String(
+    (buf, len) => pdfium.FPDFAnnot_GetFormAdditionalActionJavaScript(
+      formHandle,
+      annot,
+      pdfium_bindings.FPDF_ANNOT_AACTION_FORMAT,
+      buf,
+      len,
+    ),
+  );
+  final validateScript = _readUtf16String(
+    (buf, len) => pdfium.FPDFAnnot_GetFormAdditionalActionJavaScript(
+      formHandle,
+      annot,
+      pdfium_bindings.FPDF_ANNOT_AACTION_VALIDATE,
+      buf,
+      len,
+    ),
+  );
+  final calculateScript = _readUtf16String(
+    (buf, len) => pdfium.FPDFAnnot_GetFormAdditionalActionJavaScript(
+      formHandle,
+      annot,
+      pdfium_bindings.FPDF_ANNOT_AACTION_CALCULATE,
+      buf,
+      len,
+    ),
+  );
+  final rawActions = PdfFormFieldActions(
+    keystrokeScript: keystrokeScript,
+    formatScript: formatScript,
+    validateScript: validateScript,
+    calculateScript: calculateScript,
+  );
+  final actions = rawActions.isEmpty ? null : rawActions;
+
   final rectPtr = calloc<pdfium_bindings.FS_RECTF>();
   late final PdfRect rect;
   try {
@@ -207,6 +251,7 @@ PdfFormField? _readFormField(
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         value: value,
       );
 
@@ -223,6 +268,7 @@ PdfFormField? _readFormField(
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         isChecked: isChecked,
         exportValue: exportValue,
       );
@@ -240,6 +286,7 @@ PdfFormField? _readFormField(
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         isChecked: isChecked,
         exportValue: exportValue,
       );
@@ -268,6 +315,7 @@ PdfFormField? _readFormField(
           flags: flags,
           controlIndex: controlIndex,
           controlCount: controlCount,
+          actions: actions,
           options: options,
           selectedIndices: selectedIndices,
           value: value,
@@ -281,6 +329,7 @@ PdfFormField? _readFormField(
         flags: flags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
         options: options,
         selectedIndices: selectedIndices,
       );
@@ -388,6 +437,7 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
   required double bbLeft,
   required double bbBottom,
   required PdfFormField field,
+  bool ignoreReadOnly = false,
 }) {
   if (formHandleAddress == 0) {
     return const PdfiumFormFieldUpdateResult(
@@ -435,7 +485,7 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
       );
     }
     final actualFlags = pdfium.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
-    if ((actualFlags & pdfium_bindings.FPDF_FORMFLAG_READONLY) != 0) {
+    if (!ignoreReadOnly && (actualFlags & pdfium_bindings.FPDF_FORMFLAG_READONLY) != 0) {
       return PdfiumFormFieldUpdateResult(
         errorKind: PdfiumFormFieldErrorKind.readOnly,
         message: 'Form field at index ${field.annotationIndex} is read-only.',

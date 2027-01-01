@@ -4528,6 +4528,21 @@ function _readFormField(formHandle, annot, annotationIndex) {
     controlCount,
   };
 
+  if (typeof w.FPDFAnnot_GetFormAdditionalActionJavaScript === 'function') {
+    const keystrokeScript = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormAdditionalActionJavaScript(formHandle, annot, 12, b, l));
+    const formatScript = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormAdditionalActionJavaScript(formHandle, annot, 13, b, l));
+    const validateScript = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormAdditionalActionJavaScript(formHandle, annot, 14, b, l));
+    const calculateScript = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormAdditionalActionJavaScript(formHandle, annot, 15, b, l));
+    if (keystrokeScript || formatScript || validateScript || calculateScript) {
+      base.actions = {
+        keystrokeScript,
+        formatScript,
+        validateScript,
+        calculateScript,
+      };
+    }
+  }
+
   if (type === FPDF_FORMFIELD_TEXTFIELD) {
     base.value = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldValue(formHandle, annot, b, l)) ?? '';
   } else if (type === FPDF_FORMFIELD_CHECKBOX || type === FPDF_FORMFIELD_RADIOBUTTON) {
@@ -4642,7 +4657,7 @@ function updateFormField(params) {
         };
       }
       const actualFlags = w.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
-      if ((actualFlags & FPDF_FORMFLAG_READONLY) !== 0) {
+      if (!params.ignoreReadOnly && (actualFlags & FPDF_FORMFLAG_READONLY) !== 0) {
         return { field: null, errorKind: 'readOnly', message: `Form field at index ${f.annotationIndex} is read-only.`, count };
       }
 

@@ -63,7 +63,8 @@ class PdfPageRenumbered
   Future<List<PdfFormField>> loadFormFields() => basePage.loadFormFields();
 
   @override
-  Future<PdfFormField> updateFormField(PdfFormField field) => basePage.updateFormField(field);
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) =>
+      basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
 
   @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();
@@ -174,7 +175,8 @@ class PdfPageRotated
   Future<List<PdfFormField>> loadFormFields() => basePage.loadFormFields();
 
   @override
-  Future<PdfFormField> updateFormField(PdfFormField field) => basePage.updateFormField(field);
+  Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) =>
+      basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
 
   @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();

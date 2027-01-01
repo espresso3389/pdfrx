@@ -74,6 +74,9 @@ enum PdfFormEditing {
     if let alt = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String, !alt.isEmpty {
       result["alternateName"] = alt
     }
+    if let actions = additionalActionScripts(annotation) {
+      result["actions"] = actions
+    }
 
     switch type {
     case "textField":
@@ -128,7 +131,8 @@ enum PdfFormEditing {
     guard actualType == requestedType else {
       throw Failure(code: "form-argument", message: "Form field type mismatch at index \(index): expected \(actualType), got \(requestedType).")
     }
-    if (flags & flagReadOnly) != 0 {
+    let ignoreReadOnly = (raw["ignoreReadOnly"] as? Bool) ?? false
+    if !ignoreReadOnly && (flags & flagReadOnly) != 0 {
       throw Failure(code: "form-readonly", message: "Form field at index \(index) is read-only.")
     }
 
@@ -278,5 +282,25 @@ enum PdfFormEditing {
       return [str]
     }
     return []
+  }
+
+  private static func additionalActionScripts(_ annotation: PDFAnnotation) -> [String: String]? {
+    guard let aa = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/AA")) as? [AnyHashable: Any] else {
+      return nil
+    }
+    let mapping: [(String, String)] = [
+      ("K", "keystrokeScript"),
+      ("F", "formatScript"),
+      ("V", "validateScript"),
+      ("C", "calculateScript")
+    ]
+    var out: [String: String] = [:]
+    for (pdfKey, dartKey) in mapping {
+      if let entry = (aa[pdfKey] ?? aa["/\(pdfKey)"]) as? [AnyHashable: Any],
+         let js = (entry["JS"] ?? entry["/JS"]) as? String, !js.isEmpty {
+        out[dartKey] = js
+      }
+    }
+    return out.isEmpty ? nil : out
   }
 }
