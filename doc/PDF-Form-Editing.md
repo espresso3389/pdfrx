@@ -1,6 +1,6 @@
 # PDF Form Editing
 
-`pdfrx_engine` provides value-based AcroForm inspection and editing APIs on [PdfPage](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfPage-class.html) via the `PdfPageFormEditing` extension (and `PdfDocumentFormInspection` on [PdfDocument](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfDocument-class.html)), backed by PDFium on native platforms (Android, iOS, Windows, macOS, Linux) and Web (PDFium WASM).
+`pdfrx_engine` provides value-based AcroForm inspection and editing APIs on [PdfPage](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfPage-class.html) via the `PdfPageFormEditing` extension (and `PdfDocumentFormInspection` on [PdfDocument](https://pub.dev/documentation/pdfrx_engine/latest/pdfrx_engine/PdfDocument-class.html)), backed by PDFium on native platforms (Android, iOS, Windows, macOS, Linux), Web (PDFium WASM), and Apple PDFKit (`pdfrx_coregraphics` on iOS and macOS).
 
 ## Backend Support
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | Native PDFium (`pdfrx_engine` / `pdfrx`) | `true` | Full AcroForm inspection & editing |
 | Web PDFium WASM (`pdfrx`) | `true` | Full AcroForm inspection & editing |
-| CoreGraphics (`pdfrx_coregraphics`) | `false` | Throws `UnsupportedError` |
+| CoreGraphics / PDFKit (`pdfrx_coregraphics`) | `true` | AcroForm inspection & editing via PDFKit |
 
 Check `page.supportsFormEditing` before invoking form editing methods when targeting backends that may not support form editing.
 
