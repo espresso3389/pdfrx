@@ -15,10 +15,11 @@ class _FormHistoryEntry {
 
 /// Manages interactive AcroForm field inspection, editing, and undo/redo across pages.
 class FormEditorController extends ChangeNotifier {
-  FormEditorController({this.onDocumentMutated, this.onValidationError});
+  FormEditorController({this.onDocumentMutated, this.onValidationError, this.onButtonAction});
 
   final VoidCallback? onDocumentMutated;
   final void Function(String message)? onValidationError;
+  final void Function(PdfFormActionResult result)? onButtonAction;
 
   PdfDocument? _document;
   StreamSubscription<PdfDocumentEvent>? _docEventSub;
@@ -333,6 +334,50 @@ class FormEditorController extends ChangeNotifier {
       _isReplayingHistory = false;
       notifyListeners();
     }
+  }
+
+  /// Activates a push button form widget on [pageNumber] (e.g. ResetForm, Hide, GoTo, URI).
+  Future<void> activateButton(int pageNumber, int annotationIndex) {
+    final gen = _documentGeneration;
+    return _enqueue(() async {
+      final doc = _document;
+      if (doc == null || _documentGeneration != gen) return;
+      if (pageNumber < 1 || pageNumber > doc.pages.length) return;
+      final page = doc.pages[pageNumber - 1];
+      if (!page.supportsFormEditing) return;
+
+      endTextEdit();
+      _pendingSelfEvents[pageNumber] = (_pendingSelfEvents[pageNumber] ?? 0) + 1;
+      try {
+        final result = await page.activateFormButton(annotationIndex);
+        if (_documentGeneration != gen) return;
+        if (result.didModifyForm) {
+          _validationErrors.clear();
+          // Refresh cached pages in place without clearing overlays.
+          for (final cachedPage in _fieldsByPage.keys.toList()) {
+            await _refreshPageInPlace(cachedPage);
+          }
+          onDocumentMutated?.call();
+        } else {
+          // No page-status event was emitted; decrement our pending-event guard.
+          final pending = _pendingSelfEvents[pageNumber] ?? 0;
+          if (pending <= 1) {
+            _pendingSelfEvents.remove(pageNumber);
+          } else {
+            _pendingSelfEvents[pageNumber] = pending - 1;
+          }
+        }
+        onButtonAction?.call(result);
+      } catch (_) {
+        final pending = _pendingSelfEvents[pageNumber] ?? 0;
+        if (pending <= 1) {
+          _pendingSelfEvents.remove(pageNumber);
+        } else {
+          _pendingSelfEvents[pageNumber] = pending - 1;
+        }
+        rethrow;
+      }
+    });
   }
 
   @override

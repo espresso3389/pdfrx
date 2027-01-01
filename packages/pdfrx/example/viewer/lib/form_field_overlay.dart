@@ -80,6 +80,9 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
   }
 
   Widget _buildFieldWidget(BuildContext context, PdfFormField field, double pageScale) {
+    if (field.isHidden) {
+      return const SizedBox.shrink();
+    }
     final localRect = field.rect
         .toRectInDocument(page: widget.page, pageRect: widget.pageRect)
         .shift(-widget.pageRect.topLeft);
@@ -139,6 +142,12 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         pageNumber: widget.page.pageNumber,
         field: field,
         controller: widget.controller,
+      ),
+      PdfPushButtonFormField() when !field.isReadOnly => _InteractiveFieldBox(
+        key: ValueKey('form-btn-${widget.page.pageNumber}-${field.annotationIndex}'),
+        highlight: false,
+        tooltip: field.alternateName ?? field.name,
+        onTap: () => unawaited(widget.controller.activateButton(widget.page.pageNumber, field.annotationIndex)),
       ),
       _ => IgnorePointer(child: _FieldDecorationBox(highlight: widget.controller.highlightFields, readOnly: true)),
     };

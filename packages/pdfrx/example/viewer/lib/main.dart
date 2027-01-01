@@ -130,7 +130,52 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 3)));
     },
+    onButtonAction: _handleFormButtonAction,
   );
+
+  void _handleFormButtonAction(PdfFormActionResult result) {
+    if (!mounted) return;
+    if (result.uri != null) {
+      unawaited(navigateToUrl(result.uri!));
+      return;
+    }
+    if (result.dest != null && controller.isReady) {
+      unawaited(controller.goToDest(result.dest));
+      return;
+    }
+    if (result.namedAction != null && controller.isReady) {
+      switch (result.namedAction) {
+        case 'NextPage':
+          if (_currentPageNumber < _pageCount) {
+            unawaited(controller.goToPage(pageNumber: _currentPageNumber + 1));
+          }
+          return;
+        case 'PrevPage':
+          if (_currentPageNumber > 1) {
+            unawaited(controller.goToPage(pageNumber: _currentPageNumber - 1));
+          }
+          return;
+        case 'FirstPage':
+          unawaited(controller.goToPage(pageNumber: 1));
+          return;
+        case 'LastPage':
+          if (_pageCount > 0) {
+            unawaited(controller.goToPage(pageNumber: _pageCount));
+          }
+          return;
+      }
+    }
+    if (!result.didModifyForm) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('This button action (such as remote form submission) is disabled.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    }
+  }
 
   void _update() {
     if (mounted) {
