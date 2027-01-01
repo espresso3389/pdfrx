@@ -1,0 +1,602 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+import 'form_editor_controller.dart';
+
+/// Renders interactive Flutter controls over AcroForm fields on a single PDF page.
+///
+/// Uses [PdfOverlayInteractionRegion] so pointer events outside form fields pass
+/// through cleanly to [PdfViewer] for scrolling, zooming, and text selection.
+class FormFieldPageOverlay extends StatefulWidget {
+  const FormFieldPageOverlay({
+    required this.page,
+    required this.pageRect,
+    required this.controller,
+    this.enabled = true,
+    super.key,
+  });
+
+  final PdfPage page;
+  final Rect pageRect;
+  final FormEditorController controller;
+  final bool enabled;
+
+  @override
+  State<FormFieldPageOverlay> createState() => _FormFieldPageOverlayState();
+}
+
+class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
+  @override
+  void initState() {
+    super.initState();
+    _requestLoadIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant FormFieldPageOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page.pageNumber != widget.page.pageNumber ||
+        oldWidget.controller != widget.controller ||
+        oldWidget.enabled != widget.enabled) {
+      _requestLoadIfNeeded();
+    }
+  }
+
+  void _requestLoadIfNeeded() {
+    if (!widget.enabled || !widget.controller.hasForm) return;
+    if (widget.controller.fieldsForPage(widget.page.pageNumber) == null) {
+      unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled || !widget.controller.hasForm) {
+      return const SizedBox.shrink();
+    }
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final fields = widget.controller.fieldsForPage(widget.page.pageNumber);
+        if (fields == null) {
+          _requestLoadIfNeeded();
+          return const SizedBox.shrink();
+        }
+        if (fields.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final pageScale = widget.page.width > 0 ? widget.pageRect.width / widget.page.width : 1.0;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [for (final field in fields) _buildFieldWidget(context, field, pageScale)],
+        );
+      },
+    );
+  }
+
+  Widget _buildFieldWidget(BuildContext context, PdfFormField field, double pageScale) {
+    final localRect = field.rect
+        .toRectInDocument(page: widget.page, pageRect: widget.pageRect)
+        .shift(-widget.pageRect.topLeft);
+    if (localRect.width <= 1 || localRect.height <= 1) {
+      return const SizedBox.shrink();
+    }
+    final isEditable =
+        !field.isReadOnly &&
+        switch (field) {
+          PdfTextFormField() ||
+          PdfCheckBoxFormField() ||
+          PdfRadioButtonFormField() ||
+          PdfComboBoxFormField() ||
+          PdfListBoxFormField() => true,
+          PdfPushButtonFormField() || PdfSignatureFormField() || PdfUnknownFormField() => false,
+        };
+
+    final child = switch (field) {
+      PdfTextFormField() when isEditable => _TextFormFieldWidget(
+        pageNumber: widget.page.pageNumber,
+        field: field,
+        rect: localRect,
+        pageScale: pageScale,
+        controller: widget.controller,
+      ),
+      PdfCheckBoxFormField() when isEditable => _ToggleFormFieldWidget(
+        tooltip: field.alternateName ?? field.name,
+        highlight: widget.controller.highlightFields,
+        onTap: () => unawaited(
+          widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)),
+        ),
+      ),
+      PdfRadioButtonFormField() when isEditable => _ToggleFormFieldWidget(
+        tooltip: field.alternateName ?? field.exportValue ?? field.name,
+        highlight: widget.controller.highlightFields,
+        isCircular: true,
+        onTap: () {
+          if (!field.isChecked) {
+            unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: true)));
+          }
+        },
+      ),
+      PdfComboBoxFormField() when isEditable => _ComboBoxFormFieldWidget(
+        pageNumber: widget.page.pageNumber,
+        field: field,
+        pageScale: pageScale,
+        controller: widget.controller,
+      ),
+      PdfListBoxFormField() when isEditable => _ListBoxFormFieldWidget(
+        pageNumber: widget.page.pageNumber,
+        field: field,
+        controller: widget.controller,
+      ),
+      _ => _ReadOnlyFormFieldWidget(
+        tooltip: field.alternateName ?? field.name,
+        highlight: widget.controller.highlightFields,
+      ),
+    };
+
+    return Positioned.fromRect(
+      rect: localRect,
+      child: PdfOverlayInteractionRegion(child: child),
+    );
+  }
+}
+
+class _FieldHighlightBox extends StatefulWidget {
+  const _FieldHighlightBox({
+    required this.highlight,
+    required this.child,
+    this.isCircular = false,
+    this.cursor = SystemMouseCursors.click,
+    this.tooltip,
+    this.onTap,
+  });
+
+  final bool highlight;
+  final bool isCircular;
+  final MouseCursor cursor;
+  final String? tooltip;
+  final VoidCallback? onTap;
+  final Widget child;
+
+  @override
+  State<_FieldHighlightBox> createState() => _FieldHighlightBoxState();
+}
+
+class _FieldHighlightBoxState extends State<_FieldHighlightBox> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bgColor = _hovered
+        ? const Color(0x382563EB)
+        : widget.highlight
+        ? const Color(0x1E3B82F6)
+        : Colors.transparent;
+    final borderColor = _hovered
+        ? const Color(0xCC2563EB)
+        : widget.highlight
+        ? const Color(0x553B82F6)
+        : Colors.transparent;
+
+    Widget box = MouseRegion(
+      cursor: widget.cursor,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: widget.isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
+            border: Border.all(color: borderColor, width: _hovered ? 1.25 : 0.75),
+          ),
+          child: widget.child,
+        ),
+      ),
+    );
+
+    final tip = widget.tooltip;
+    if (tip != null && tip.isNotEmpty) {
+      box = Tooltip(message: tip, waitDuration: const Duration(milliseconds: 500), child: box);
+    }
+    return box;
+  }
+}
+
+class _ToggleFormFieldWidget extends StatelessWidget {
+  const _ToggleFormFieldWidget({required this.highlight, required this.onTap, this.tooltip, this.isCircular = false});
+
+  final bool highlight;
+  final bool isCircular;
+  final String? tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => _FieldHighlightBox(
+    highlight: highlight,
+    isCircular: isCircular,
+    tooltip: tooltip,
+    onTap: onTap,
+    child: const SizedBox.expand(),
+  );
+}
+
+class _ReadOnlyFormFieldWidget extends StatelessWidget {
+  const _ReadOnlyFormFieldWidget({required this.highlight, this.tooltip});
+
+  final bool highlight;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) => _FieldHighlightBox(
+    highlight: highlight,
+    cursor: SystemMouseCursors.basic,
+    tooltip: tooltip,
+    child: const SizedBox.expand(),
+  );
+}
+
+class _TextFormFieldWidget extends StatefulWidget {
+  const _TextFormFieldWidget({
+    required this.pageNumber,
+    required this.field,
+    required this.rect,
+    required this.pageScale,
+    required this.controller,
+  });
+
+  final int pageNumber;
+  final PdfTextFormField field;
+  final Rect rect;
+  final double pageScale;
+  final FormEditorController controller;
+
+  @override
+  State<_TextFormFieldWidget> createState() => _TextFormFieldWidgetState();
+}
+
+class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
+  TextEditingController? _textController;
+  FocusNode? _focusNode;
+  bool _committing = false;
+
+  bool get _isActive {
+    final active = widget.controller.activeTextField;
+    return active != null &&
+        active.pageNumber == widget.pageNumber &&
+        active.annotationIndex == widget.field.annotationIndex;
+  }
+
+  void _startEditing() {
+    _textController?.dispose();
+    _focusNode?.dispose();
+    _textController = TextEditingController(text: widget.field.value);
+    _focusNode = FocusNode(
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+          _cancelEditing();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+    )..addListener(_onFocusChanged);
+    widget.controller.beginTextEdit(widget.pageNumber, widget.field.annotationIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode?.requestFocus();
+    });
+  }
+
+  void _onFocusChanged() {
+    if (_focusNode != null && !_focusNode!.hasFocus && _isActive && !_committing) {
+      _commitAndClose();
+    }
+  }
+
+  void _cancelEditing() {
+    _committing = true;
+    widget.controller.endTextEdit(pageNumber: widget.pageNumber, annotationIndex: widget.field.annotationIndex);
+    _cleanup();
+    _committing = false;
+  }
+
+  void _commitAndClose() {
+    if (_committing) return;
+    _committing = true;
+    final nextValue = _textController?.text ?? widget.field.value;
+    widget.controller.endTextEdit(pageNumber: widget.pageNumber, annotationIndex: widget.field.annotationIndex);
+    _cleanup();
+    _committing = false;
+    if (nextValue != widget.field.value) {
+      unawaited(widget.controller.updateField(widget.pageNumber, widget.field.copyWith(value: nextValue)));
+    }
+  }
+
+  void _cleanup() {
+    _focusNode?.removeListener(_onFocusChanged);
+    _focusNode?.dispose();
+    _focusNode = null;
+    _textController?.dispose();
+    _textController = null;
+  }
+
+  @override
+  void dispose() {
+    if (_isActive && _textController != null && _textController!.text != widget.field.value) {
+      unawaited(widget.controller.updateField(widget.pageNumber, widget.field.copyWith(value: _textController!.text)));
+    }
+    _cleanup();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_isActive) {
+      return _FieldHighlightBox(
+        highlight: widget.controller.highlightFields,
+        cursor: SystemMouseCursors.text,
+        tooltip: widget.field.alternateName ?? widget.field.name,
+        onTap: _startEditing,
+        child: const SizedBox.expand(),
+      );
+    }
+
+    final fontSize = widget.field.isMultiline
+        ? math.max(9.0, 11.0 * widget.pageScale)
+        : math.max(9.0, math.min(widget.rect.height * 0.68, 13.0 * widget.pageScale));
+
+    return Material(
+      color: Colors.white.withValues(alpha: 0.96),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(2),
+        side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: math.max(2.0, 3.0 * widget.pageScale)),
+        child: Align(
+          alignment: widget.field.isMultiline ? Alignment.topLeft : Alignment.centerLeft,
+          child: TextField(
+            controller: _textController,
+            focusNode: _focusNode,
+            obscureText: widget.field.isPassword,
+            maxLines: widget.field.isMultiline ? null : 1,
+            expands: widget.field.isMultiline,
+            textInputAction: widget.field.isMultiline ? TextInputAction.newline : TextInputAction.done,
+            onSubmitted: widget.field.isMultiline ? null : (_) => _commitAndClose(),
+            style: TextStyle(fontSize: fontSize, color: Colors.black87, height: 1.15),
+            decoration: const InputDecoration(
+              isCollapsed: true,
+              border: InputBorder.none,
+              contentPadding: EdgeInsets.symmetric(vertical: 2),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComboBoxFormFieldWidget extends StatelessWidget {
+  const _ComboBoxFormFieldWidget({
+    required this.pageNumber,
+    required this.field,
+    required this.pageScale,
+    required this.controller,
+  });
+
+  final int pageNumber;
+  final PdfComboBoxFormField field;
+  final double pageScale;
+  final FormEditorController controller;
+
+  Future<void> _openPicker(BuildContext context) async {
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (renderBox == null || overlay == null) return;
+
+    if (field.isEditable) {
+      await _showEditableComboDialog(context);
+      return;
+    }
+
+    final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
+    final bottomRight = renderBox.localToGlobal(renderBox.size.bottomRight(Offset.zero), ancestor: overlay);
+    final position = RelativeRect.fromRect(Rect.fromPoints(topLeft, bottomRight), Offset.zero & overlay.size);
+
+    final selected = await showMenu<int>(
+      context: context,
+      position: position,
+      items: [
+        for (final opt in field.options)
+          PopupMenuItem<int>(
+            value: opt.index,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 20,
+                  child: field.selectedIndices.contains(opt.index) ? const Icon(Icons.check, size: 16) : null,
+                ),
+                const SizedBox(width: 6),
+                Flexible(child: Text(opt.label)),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (selected != null) {
+      unawaited(controller.updateField(pageNumber, field.copyWith(selectedIndices: [selected])));
+    }
+  }
+
+  Future<void> _showEditableComboDialog(BuildContext context) async {
+    final textController = TextEditingController(text: field.value ?? '');
+    try {
+      final result = await showDialog<({int? index, String? customText})>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(field.alternateName ?? (field.name.isNotEmpty ? field.name : 'Edit Combo Box')),
+          content: SizedBox(
+            width: 300,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: textController,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Custom value',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onSubmitted: (v) => Navigator.of(context).pop((index: null, customText: v)),
+                ),
+                if (field.options.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('Or choose an option:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final opt in field.options)
+                          ListTile(
+                            dense: true,
+                            title: Text(opt.label),
+                            trailing: field.selectedIndices.contains(opt.index)
+                                ? const Icon(Icons.check, size: 16)
+                                : null,
+                            onTap: () => Navigator.of(context).pop((index: opt.index, customText: null)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop((index: null, customText: textController.text)),
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
+      );
+      if (result == null) return;
+      if (result.index != null) {
+        unawaited(controller.updateField(pageNumber, field.copyWith(selectedIndices: [result.index!])));
+      } else if (result.customText != null) {
+        unawaited(
+          controller.updateField(pageNumber, field.copyWith(selectedIndices: const [], value: result.customText)),
+        );
+      }
+    } finally {
+      textController.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _FieldHighlightBox(
+    highlight: controller.highlightFields,
+    tooltip: field.alternateName ?? field.name,
+    onTap: () => unawaited(_openPicker(context)),
+    child: Align(
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding: EdgeInsets.only(right: math.max(1.0, 2.0 * pageScale)),
+        child: Icon(
+          Icons.arrow_drop_down,
+          size: math.max(10.0, math.min(18.0, 14.0 * pageScale)),
+          color: const Color(0x991E3A8A),
+        ),
+      ),
+    ),
+  );
+}
+
+class _ListBoxFormFieldWidget extends StatelessWidget {
+  const _ListBoxFormFieldWidget({required this.pageNumber, required this.field, required this.controller});
+
+  final int pageNumber;
+  final PdfListBoxFormField field;
+  final FormEditorController controller;
+
+  Future<void> _openDialog(BuildContext context) async {
+    final selected = Set<int>.of(field.selectedIndices);
+    final confirmed = await showDialog<List<int>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: Text(field.alternateName ?? (field.name.isNotEmpty ? field.name : 'Select Option')),
+          content: SizedBox(
+            width: 300,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final opt in field.options)
+                    ListTile(
+                      dense: true,
+                      title: Text(opt.label),
+                      leading: Icon(
+                        field.isMultiSelect
+                            ? (selected.contains(opt.index) ? Icons.check_box : Icons.check_box_outline_blank)
+                            : (selected.contains(opt.index)
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_unchecked),
+                        size: 20,
+                      ),
+                      onTap: () {
+                        setState(() {
+                          if (field.isMultiSelect) {
+                            if (!selected.add(opt.index)) {
+                              selected.remove(opt.index);
+                            }
+                          } else {
+                            selected
+                              ..clear()
+                              ..add(opt.index);
+                          }
+                        });
+                        if (!field.isMultiSelect) {
+                          Navigator.of(context).pop(selected.toList()..sort());
+                        }
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+            if (field.isMultiSelect)
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(selected.toList()..sort()),
+                child: const Text('Apply'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != null) {
+      unawaited(controller.updateField(pageNumber, field.copyWith(selectedIndices: confirmed)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _FieldHighlightBox(
+    highlight: controller.highlightFields,
+    tooltip: field.alternateName ?? field.name,
+    onTap: () => unawaited(_openDialog(context)),
+    child: const SizedBox.expand(),
+  );
+}

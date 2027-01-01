@@ -14,6 +14,8 @@ import 'annotation_editor_controller.dart';
 import 'annotation_toolbar.dart';
 import 'annotations_view.dart';
 import 'document_info_view.dart';
+import 'form_editor_controller.dart';
+import 'form_field_overlay.dart';
 import 'google_fonts_resolver.dart';
 import 'markers_view.dart';
 import 'outline_view.dart';
@@ -120,6 +122,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     fontManager: _fontManager,
   );
 
+  late final FormEditorController _formController = FormEditorController(onDocumentMutated: _markDocumentEdited);
+
   void _update() {
     if (mounted) {
       setState(() {});
@@ -195,6 +199,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
     controller.addListener(_onControllerChanged);
     _annotationController.addListener(_update);
+    _formController.addListener(_update);
     _pageInputFocusNode.addListener(_onPageInputFocusChanged);
     // Open sidebar by default on wider screens.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -211,6 +216,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     controller.removeListener(_onControllerChanged);
     _annotationController.removeListener(_update);
     _annotationController.dispose();
+    _formController.removeListener(_update);
+    _formController.dispose();
     _pageInputFocusNode.removeListener(_onPageInputFocusChanged);
     _pageInputFocusNode.dispose();
     _pageInputController.dispose();
@@ -239,10 +246,28 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       return false;
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
-    if (_isTextInputFocused || _annotationController.inlineEditing != null) return false;
+    if (_isTextInputFocused || _annotationController.inlineEditing != null || _formController.isTextEditing) {
+      return false;
+    }
+    final mod = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    if (mod && !_annotationController.toolbarOpen && _formController.hasForm) {
+      if (key == LogicalKeyboardKey.keyZ) {
+        if (HardwareKeyboard.instance.isShiftPressed) {
+          if (_formController.canRedo) {
+            unawaited(_formController.redo());
+            return true;
+          }
+        } else if (_formController.canUndo) {
+          unawaited(_formController.undo());
+          return true;
+        }
+      } else if (key == LogicalKeyboardKey.keyY && _formController.canRedo) {
+        unawaited(_formController.redo());
+        return true;
+      }
+    }
     if (!_annotationController.supportsEditing) return false;
 
-    final mod = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
     if (mod) {
       if (key == LogicalKeyboardKey.keyZ) {
         if (HardwareKeyboard.instance.isShiftPressed) {
@@ -478,6 +503,22 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                         ),
                       _buildOpenMenu(isCompact: isCompact),
                       const SizedBox(width: 4),
+                      if (hasDoc && _formController.hasForm && !_annotationController.toolbarOpen) ...[
+                        IconButton(
+                          tooltip: _formController.highlightFields
+                              ? 'Hide form field highlights'
+                              : 'Highlight form fields',
+                          style: _formController.highlightFields
+                              ? IconButton.styleFrom(
+                                  backgroundColor: colorScheme.secondaryContainer,
+                                  foregroundColor: colorScheme.onSecondaryContainer,
+                                )
+                              : null,
+                          onPressed: _formController.toggleHighlightFields,
+                          icon: const Icon(Icons.dynamic_form_outlined, size: 20),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       if (hasDoc && _annotationController.supportsEditing) ...[
                         IconButton(
                           tooltip: _annotationController.toolbarOpen ? 'Close annotation toolbar' : 'Annotate PDF',
@@ -729,7 +770,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
             backgroundColor: canvasBg,
             darkMode: _darkModeSettings,
             onKey: (params, key, isRealKeyPress) =>
-                (_annotationController.inlineEditing != null || _isTextInputFocused) ? false : null,
+                (_annotationController.inlineEditing != null || _formController.isTextEditing || _isTextInputFocused)
+                ? false
+                : null,
             annotationRenderingMode: _annotationController.interactiveRenderingActive
                 ? PdfAnnotationRenderingMode.none
                 : PdfAnnotationRenderingMode.annotationAndForms,
@@ -755,6 +798,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               },
             ),
             pageOverlaysBuilder: (context, pageRect, page) => [
+              if (!_annotationController.toolbarOpen && _formController.hasForm)
+                FormFieldPageOverlay(page: page, pageRect: pageRect, controller: _formController),
               AnnotationPageOverlay(
                 page: page,
                 pageRect: pageRect,
@@ -899,6 +944,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
             },
             onDocumentChanged: (document) async {
               _annotationController.attachDocument(document);
+              _formController.attachDocument(document);
               if (document == null) {
                 textSearcher.value?.dispose();
                 textSearcher.value = null;
@@ -909,6 +955,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
             },
             onViewerReady: (document, controller) async {
               _annotationController.attachDocument(document);
+              _formController.attachDocument(document);
               outline.value = await document.loadOutline();
               textSearcher.value?.dispose();
               textSearcher.value = PdfTextSearcher(controller)..addListener(_update);
