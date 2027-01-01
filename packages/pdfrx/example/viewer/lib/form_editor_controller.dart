@@ -66,6 +66,37 @@ class FormEditorController extends ChangeNotifier {
   String? validationErrorFor(int pageNumber, int annotationIndex) =>
       _validationErrors[(pageNumber: pageNumber, annotationIndex: annotationIndex)];
 
+  /// Returns whether [field] is required and currently empty on [pageNumber].
+  bool isMissingRequired(int pageNumber, PdfFormField field) {
+    if (!field.isRequired || field.isHidden) return false;
+    return switch (field) {
+      PdfTextFormField() => field.value.trim().isEmpty,
+      PdfCheckBoxFormField() => !field.isChecked,
+      PdfComboBoxFormField() => field.selectedIndices.isEmpty && (field.value == null || field.value!.trim().isEmpty),
+      PdfListBoxFormField() => field.selectedIndices.isEmpty,
+      PdfRadioButtonFormField() =>
+        !(_fieldsByPage[pageNumber]?.any((f) => f is PdfRadioButtonFormField && f.name == field.name && f.isChecked) ??
+            false),
+      PdfPushButtonFormField() || PdfSignatureFormField() || PdfUnknownFormField() => false,
+    };
+  }
+
+  /// Returns the display names of all visible required fields that are currently empty
+  /// across loaded pages.
+  List<String> findMissingRequiredFieldNames() {
+    final missing = <String>[];
+    final seen = <String>{};
+    for (final entry in _fieldsByPage.entries) {
+      final pageNumber = entry.key;
+      for (final field in entry.value) {
+        if (!isMissingRequired(pageNumber, field)) continue;
+        final label = field.alternateName ?? (field.name.isNotEmpty ? field.name : 'Field #${field.annotationIndex}');
+        if (seen.add(label)) missing.add(label);
+      }
+    }
+    return missing;
+  }
+
   void clearValidationError(int pageNumber, int annotationIndex) {
     if (_validationErrors.remove((pageNumber: pageNumber, annotationIndex: annotationIndex)) != null) {
       notifyListeners();

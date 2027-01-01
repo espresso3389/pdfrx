@@ -166,14 +166,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       }
     }
     if (!result.didModifyForm) {
+      final missing = _formController.findMissingRequiredFieldNames();
+      final msg = missing.isNotEmpty
+          ? 'Required field(s) missing: ${missing.join(', ')}'
+          : 'All required fields are filled. Remote form submission is disabled.';
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('This button action (such as remote form submission) is disabled.'),
-            duration: Duration(seconds: 2),
-          ),
-        );
+        ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 3)));
     }
   }
 

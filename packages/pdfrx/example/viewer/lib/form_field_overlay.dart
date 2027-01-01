@@ -104,6 +104,14 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
           PdfPushButtonFormField() || PdfSignatureFormField() || PdfUnknownFormField() => false,
         };
 
+    final missingRequired = widget.controller.isMissingRequired(widget.page.pageNumber, field);
+    final baseTooltip = field.alternateName ?? field.name;
+    final tooltip = missingRequired && baseTooltip.isNotEmpty
+        ? '$baseTooltip (Required)'
+        : missingRequired
+        ? 'Required'
+        : baseTooltip;
+
     final child = switch (field) {
       PdfTextFormField() when isEditable => _TextFormFieldWidget(
         key: ValueKey('form-text-${widget.page.pageNumber}-${field.annotationIndex}'),
@@ -112,11 +120,13 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         rect: localRect,
         pageScale: pageScale,
         controller: widget.controller,
+        missingRequired: missingRequired,
       ),
       PdfCheckBoxFormField() when isEditable => _InteractiveFieldBox(
         key: ValueKey('form-check-${widget.page.pageNumber}-${field.annotationIndex}'),
         highlight: widget.controller.highlightFields,
-        tooltip: field.alternateName ?? field.name,
+        hasRequiredOutline: missingRequired,
+        tooltip: tooltip,
         onTap: () {
           widget.controller.endTextEdit();
           unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)));
@@ -125,8 +135,9 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
       PdfRadioButtonFormField() when isEditable => _InteractiveFieldBox(
         key: ValueKey('form-radio-${widget.page.pageNumber}-${field.annotationIndex}'),
         highlight: widget.controller.highlightFields,
+        hasRequiredOutline: missingRequired,
         isCircular: true,
-        tooltip: field.alternateName ?? field.exportValue ?? field.name,
+        tooltip: field.alternateName ?? field.exportValue ?? tooltip,
         onTap: () {
           widget.controller.endTextEdit();
           if (!field.isChecked) {
@@ -140,12 +151,14 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         field: field,
         pageScale: pageScale,
         controller: widget.controller,
+        missingRequired: missingRequired,
       ),
       PdfListBoxFormField() when isEditable => _ListBoxFormFieldWidget(
         key: ValueKey('form-list-${widget.page.pageNumber}-${field.annotationIndex}'),
         pageNumber: widget.page.pageNumber,
         field: field,
         controller: widget.controller,
+        missingRequired: missingRequired,
       ),
       PdfPushButtonFormField() when !field.isReadOnly => _InteractiveFieldBox(
         key: ValueKey('form-btn-${widget.page.pageNumber}-${field.annotationIndex}'),
@@ -165,6 +178,7 @@ class _FieldDecorationBox extends StatelessWidget {
     required this.highlight,
     this.hovered = false,
     this.hasError = false,
+    this.hasRequiredOutline = false,
     this.isCircular = false,
     this.readOnly = false,
     this.child,
@@ -173,6 +187,7 @@ class _FieldDecorationBox extends StatelessWidget {
   final bool highlight;
   final bool hovered;
   final bool hasError;
+  final bool hasRequiredOutline;
   final bool isCircular;
   final bool readOnly;
   final Widget? child;
@@ -190,6 +205,8 @@ class _FieldDecorationBox extends StatelessWidget {
         : const Color(0x223B82F6);
     final borderColor = hasError
         ? const Color(0xDDDC2626)
+        : (highlight && hasRequiredOutline)
+        ? const Color(0xCCDC2626)
         : hovered
         ? const Color(0xCC2563EB)
         : !highlight
@@ -202,7 +219,10 @@ class _FieldDecorationBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
-        border: Border.all(color: borderColor, width: (hovered || hasError) ? 1.5 : 0.75),
+        border: Border.all(
+          color: borderColor,
+          width: (hovered || hasError || (highlight && hasRequiredOutline)) ? 1.5 : 0.75,
+        ),
       ),
       child: child ?? const SizedBox.expand(),
     );
@@ -214,6 +234,7 @@ class _InteractiveFieldBox extends StatefulWidget {
     required this.highlight,
     required this.onTap,
     this.hasError = false,
+    this.hasRequiredOutline = false,
     this.isCircular = false,
     this.cursor = SystemMouseCursors.click,
     this.tooltip,
@@ -223,6 +244,7 @@ class _InteractiveFieldBox extends StatefulWidget {
 
   final bool highlight;
   final bool hasError;
+  final bool hasRequiredOutline;
   final bool isCircular;
   final MouseCursor cursor;
   final String? tooltip;
@@ -249,6 +271,7 @@ class _InteractiveFieldBoxState extends State<_InteractiveFieldBox> {
           highlight: widget.highlight,
           hovered: _hovered,
           hasError: widget.hasError,
+          hasRequiredOutline: widget.hasRequiredOutline,
           isCircular: widget.isCircular,
           child: widget.child,
         ),
@@ -269,6 +292,7 @@ class _TextFormFieldWidget extends StatefulWidget {
     required this.rect,
     required this.pageScale,
     required this.controller,
+    this.missingRequired = false,
     super.key,
   });
 
@@ -277,6 +301,7 @@ class _TextFormFieldWidget extends StatefulWidget {
   final Rect rect;
   final double pageScale;
   final FormEditorController controller;
+  final bool missingRequired;
 
   @override
   State<_TextFormFieldWidget> createState() => _TextFormFieldWidgetState();
@@ -359,11 +384,16 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
   Widget build(BuildContext context) {
     final validationError = widget.controller.validationErrorFor(widget.pageNumber, widget.field.annotationIndex);
     if (!_isActive) {
+      final baseLabel = widget.field.alternateName ?? widget.field.name;
+      final tip =
+          validationError ??
+          (widget.missingRequired ? (baseLabel.isNotEmpty ? '$baseLabel (Required)' : 'Required') : baseLabel);
       return _InteractiveFieldBox(
         highlight: widget.controller.highlightFields,
         hasError: validationError != null,
+        hasRequiredOutline: widget.missingRequired,
         cursor: SystemMouseCursors.text,
-        tooltip: validationError ?? widget.field.alternateName ?? widget.field.name,
+        tooltip: tip,
         onTap: _startEditing,
       );
     }
@@ -412,6 +442,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
     required this.field,
     required this.pageScale,
     required this.controller,
+    this.missingRequired = false,
     super.key,
   });
 
@@ -419,6 +450,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   final PdfComboBoxFormField field;
   final double pageScale;
   final FormEditorController controller;
+  final bool missingRequired;
 
   Future<void> _openPicker(BuildContext context) async {
     controller.endTextEdit();
@@ -533,7 +565,10 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _InteractiveFieldBox(
     highlight: controller.highlightFields,
-    tooltip: field.alternateName ?? field.name,
+    hasRequiredOutline: missingRequired,
+    tooltip: missingRequired
+        ? '${field.alternateName ?? field.name} (Required)'.trim()
+        : (field.alternateName ?? field.name),
     onTap: () => unawaited(_openPicker(context)),
     child: Align(
       alignment: Alignment.centerRight,
@@ -550,11 +585,18 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
 }
 
 class _ListBoxFormFieldWidget extends StatelessWidget {
-  const _ListBoxFormFieldWidget({required this.pageNumber, required this.field, required this.controller, super.key});
+  const _ListBoxFormFieldWidget({
+    required this.pageNumber,
+    required this.field,
+    required this.controller,
+    this.missingRequired = false,
+    super.key,
+  });
 
   final int pageNumber;
   final PdfListBoxFormField field;
   final FormEditorController controller;
+  final bool missingRequired;
 
   Future<void> _openDialog(BuildContext context) async {
     controller.endTextEdit();
@@ -623,7 +665,10 @@ class _ListBoxFormFieldWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _InteractiveFieldBox(
     highlight: controller.highlightFields,
-    tooltip: field.alternateName ?? field.name,
+    hasRequiredOutline: missingRequired,
+    tooltip: missingRequired
+        ? '${field.alternateName ?? field.name} (Required)'.trim()
+        : (field.alternateName ?? field.name),
     onTap: () => unawaited(_openDialog(context)),
   );
 }
