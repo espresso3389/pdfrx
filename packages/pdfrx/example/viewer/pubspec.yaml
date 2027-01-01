@@ -12,6 +12,8 @@ dependencies:
     sdk: flutter
   pdfrx:
     path: ../../
+  pdfrx_extras:
+    path: ../../../pdfrx_extras
 
   cupertino_icons: ^2.0.0
   rxdart: ^0.28.0
