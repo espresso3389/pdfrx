@@ -342,6 +342,9 @@ class _PdfViewerState extends State<PdfViewer>
   /// The starting/ending point of the text selection.
   PdfTextSelectionPoint? _selA, _selB;
 
+  /// The original character and side of a free drag. [_selA] owns its page text.
+  ({int index, int side, bool vertical, TextSelectionDirection directions})? _textDragAnchor;
+
   /// Cached output text for the active selection, without intermediate page geometry.
   ({PdfTextSelectionPoint a, PdfTextSelectionPoint b, String text})? _selectedTextSnapshot;
   final _textCopyInvalidators = <void Function(PdfDocumentPageStatusChangedEvent)>{};
@@ -924,9 +927,10 @@ class _PdfViewerState extends State<PdfViewer>
       }
       // Only drop the selection if one of the changed pages actually altered its text;
       // incremental loading and annotation-only edits preserve the active text selection.
-      if (hasSelectedText) {
-        final pageFrom = min(_selA!.text.pageNumber, _selB!.text.pageNumber);
-        final pageTo = max(_selA!.text.pageNumber, _selB!.text.pageNumber);
+      if (_selA case final start?) {
+        final endPage = _selB?.text.pageNumber ?? start.text.pageNumber;
+        final pageFrom = min(start.text.pageNumber, endPage);
+        final pageTo = max(start.text.pageNumber, endPage);
         if (pageTo > event.document.pages.length ||
             event.changes.entries.any(
               (entry) =>
@@ -1127,6 +1131,7 @@ class _PdfViewerState extends State<PdfViewer>
                                           onPanStart: enableSelectionHandles ? null : _onTextPanStart,
                                           onPanUpdate: enableSelectionHandles ? null : _onTextPanUpdate,
                                           onPanEnd: enableSelectionHandles ? null : _onTextPanEnd,
+                                          onPanCancel: enableSelectionHandles ? null : _finishTextPan,
                                           supportedDevices: {
                                             // PointerDeviceKind.trackpad is intentionally not included here
                                             PointerDeviceKind.mouse,
@@ -2103,6 +2108,7 @@ class _PdfViewerState extends State<PdfViewer>
     if (_selA == range.start && _selB == range.end) {
       return;
     }
+    _stopTextPan();
     _selA = range.start;
     _selB = range.end;
     if (_selA! > _selB!) {
@@ -2296,6 +2302,7 @@ class _PdfViewerState extends State<PdfViewer>
       break;
     }
 
+    _stopTextPan();
     if (first != null && last != null) {
       _selA = _findTextAndIndexForPoint(
         first.charRects.first.center.toOffsetInDocument(
@@ -2341,6 +2348,7 @@ class _PdfViewerState extends State<PdfViewer>
       }
       final range = PdfPageTextRange(pageText: text, start: f.index, end: f.end);
       final selectionRect = f.bounds.toRectInDocument(page: page, pageRect: pageRect);
+      _stopTextPan();
       _selA = PdfTextSelectionPoint(text, f.index);
       _selB = PdfTextSelectionPoint(text, f.end - 1);
       _textSelA = PdfTextSelectionAnchor(
@@ -2355,6 +2363,7 @@ class _PdfViewerState extends State<PdfViewer>
       break;
     }
 
+    _stopTextPan();
     _selPartMoving = _TextSelectionPart.none;
     _selPartLastMoved = _TextSelectionPart.b;
     _isSelectingAllText = false;
