@@ -1456,7 +1456,7 @@ class AnnotationEditorController extends ChangeNotifier {
     if (oldIdx == null) return;
 
     final stored = await page.replaceAnnotation(oldIdx, newAnnot);
-    await _syncPageFromPdf(pageNumber);
+    await _syncPageFromPdf(pageNumber, pinnedIdsByIndex: {stored.index ?? oldIdx: objectId});
 
     final finalStored = _baseAnnotation(pageNumber, objectId) ?? stored;
     _recordBatch([
@@ -1496,6 +1496,7 @@ class AnnotationEditorController extends ChangeNotifier {
     for (final t in targets) {
       final removed = await page.removeAnnotation(t.annot.index!);
       if (!removed) continue;
+      _removeCachedAnnotation(pageNumber, t.objectId);
       _selectedObjectIds.remove(t.objectId);
       if (_inlineEditing?.objectId == t.objectId) _inlineEditing = null;
       if (_activeNotePopup?.objectId == t.objectId) _activeNotePopup = null;
@@ -1517,7 +1518,14 @@ class AnnotationEditorController extends ChangeNotifier {
     final bounds = selectedBounds;
     if (p == null || doc == null || bounds == null || _selectedObjectIds.isEmpty) return;
     final page = doc.pages[p - 1];
-    final constrained = constrainAnnotationTranslation(bounds, dx, dy, pageWidth: page.width, pageHeight: page.height);
+    final pdfSize = pdfPageSize(page);
+    final constrained = constrainAnnotationTranslation(
+      bounds,
+      dx,
+      dy,
+      pageWidth: pdfSize.width,
+      pageHeight: pdfSize.height,
+    );
     if (constrained.dx == 0 && constrained.dy == 0) return;
     final updates = <int, PdfAnnotation>{};
     for (final id in _selectedObjectIds) {
@@ -1592,12 +1600,13 @@ class AnnotationEditorController extends ChangeNotifier {
     var dy = -cascadeStepPt * step;
     if (hasBounds) {
       final groupBounds = PdfRect(minL, maxT, maxR, minB);
+      final pdfSize = pdfPageSize(page);
       final constrained = constrainAnnotationTranslation(
         groupBounds,
         dx,
         dy,
-        pageWidth: page.width,
-        pageHeight: page.height,
+        pageWidth: pdfSize.width,
+        pageHeight: pdfSize.height,
       );
       dx = constrained.dx;
       dy = constrained.dy;
@@ -1643,7 +1652,14 @@ class AnnotationEditorController extends ChangeNotifier {
     final bounds = selectedBounds;
     if (p == null || doc == null || bounds == null || _selectedObjectIds.isEmpty) return;
     final page = doc.pages[p - 1];
-    final constrained = constrainAnnotationTranslation(bounds, dx, dy, pageWidth: page.width, pageHeight: page.height);
+    final pdfSize = pdfPageSize(page);
+    final constrained = constrainAnnotationTranslation(
+      bounds,
+      dx,
+      dy,
+      pageWidth: pdfSize.width,
+      pageHeight: pdfSize.height,
+    );
     final sources = <PdfAnnotation>[
       for (final id in _selectedObjectIds)
         if (_baseAnnotation(p, id) case final a? when a is! PdfUnknownAnnotation) a,
@@ -1680,12 +1696,13 @@ class AnnotationEditorController extends ChangeNotifier {
     var stepDx = repeat.dx;
     var stepDy = repeat.dy;
     if (hasBounds) {
+      final pdfSize = pdfPageSize(page);
       final constrained = constrainAnnotationTranslation(
         PdfRect(minL, maxT, maxR, minB),
         stepDx,
         stepDy,
-        pageWidth: page.width,
-        pageHeight: page.height,
+        pageWidth: pdfSize.width,
+        pageHeight: pdfSize.height,
       );
       stepDx = constrained.dx;
       stepDy = constrained.dy;
@@ -2110,6 +2127,7 @@ class AnnotationEditorController extends ChangeNotifier {
           if (remainingRects.isEmpty) {
             final removed = await page.removeAnnotation(m.annot.index!);
             if (removed) {
+              _removeCachedAnnotation(pageNumber, m.objectId);
               _selectedObjectIds.remove(m.objectId);
               ops.add(
                 _HistoryOp(type: _HistoryOpType.remove, pageNumber: pageNumber, objectId: m.objectId, before: m.annot),
@@ -2238,7 +2256,10 @@ class AnnotationEditorController extends ChangeNotifier {
       case _HistoryOpType.add:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null) {
-          await page.removeAnnotation(current!.index!);
+          final removed = await page.removeAnnotation(current!.index!);
+          if (removed) {
+            _removeCachedAnnotation(op.pageNumber, op.objectId);
+          }
           _selectedObjectIds.remove(op.objectId);
           if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
           await _syncPageFromPdf(op.pageNumber);
@@ -2261,8 +2282,8 @@ class AnnotationEditorController extends ChangeNotifier {
           final before = op.before is PdfFreeTextAnnotation
               ? await _prepareFreeText((op.before! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
               : op.before!;
-          await page.replaceAnnotation(current!.index!, before);
-          await _syncPageFromPdf(op.pageNumber);
+          final stored = await page.replaceAnnotation(current!.index!, before);
+          await _syncPageFromPdf(op.pageNumber, pinnedIdsByIndex: {stored.index ?? current.index!: op.objectId});
         }
       case _HistoryOpType.remove:
         if (op.before != null) {
@@ -2272,8 +2293,9 @@ class AnnotationEditorController extends ChangeNotifier {
           final before = op.before is PdfFreeTextAnnotation
               ? await _prepareFreeText((op.before! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
               : op.before!;
-          await page.addAnnotation(before);
-          await _syncPageFromPdf(op.pageNumber);
+          final stored = await page.addAnnotation(before);
+          final pinnedIndex = stored.index ?? (_annotationsByPage[op.pageNumber]?.length ?? 0);
+          await _syncPageFromPdf(op.pageNumber, pinnedIdsByIndex: {pinnedIndex: op.objectId});
         }
     }
   }
@@ -2291,8 +2313,9 @@ class AnnotationEditorController extends ChangeNotifier {
           final after = op.after is PdfFreeTextAnnotation
               ? await _prepareFreeText((op.after! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
               : op.after!;
-          await page.addAnnotation(after);
-          await _syncPageFromPdf(op.pageNumber);
+          final stored = await page.addAnnotation(after);
+          final pinnedIndex = stored.index ?? (_annotationsByPage[op.pageNumber]?.length ?? 0);
+          await _syncPageFromPdf(op.pageNumber, pinnedIdsByIndex: {pinnedIndex: op.objectId});
         }
       case _HistoryOpType.update:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
@@ -2312,13 +2335,16 @@ class AnnotationEditorController extends ChangeNotifier {
           final after = op.after is PdfFreeTextAnnotation
               ? await _prepareFreeText((op.after! as PdfFreeTextAnnotation).copyWith(appearanceRuns: null))
               : op.after!;
-          await page.replaceAnnotation(current!.index!, after);
-          await _syncPageFromPdf(op.pageNumber);
+          final stored = await page.replaceAnnotation(current!.index!, after);
+          await _syncPageFromPdf(op.pageNumber, pinnedIdsByIndex: {stored.index ?? current.index!: op.objectId});
         }
       case _HistoryOpType.remove:
         final current = _baseAnnotation(op.pageNumber, op.objectId);
         if (current?.index != null) {
-          await page.removeAnnotation(current!.index!);
+          final removed = await page.removeAnnotation(current!.index!);
+          if (removed) {
+            _removeCachedAnnotation(op.pageNumber, op.objectId);
+          }
           _selectedObjectIds.remove(op.objectId);
           if (_selectedObjectIds.isEmpty) _selectionPageNumber = null;
           await _syncPageFromPdf(op.pageNumber);
@@ -2326,9 +2352,19 @@ class AnnotationEditorController extends ChangeNotifier {
     }
   }
 
+  void _removeCachedAnnotation(int pageNumber, int objectId) {
+    final ids = _objectIdsByPage[pageNumber];
+    final annots = _annotationsByPage[pageNumber];
+    if (ids == null || annots == null) return;
+    final pos = ids.indexOf(objectId);
+    if (pos < 0 || pos >= annots.length) return;
+    ids.removeAt(pos);
+    annots.removeAt(pos);
+  }
+
   /// Reloads [pageNumber] from the PDF (single source of truth) and maps each
   /// annotation to its stable `objectId` via `/NM` (`PdfAnnotation.name`).
-  Future<void> _syncPageFromPdf(int pageNumber) async {
+  Future<void> _syncPageFromPdf(int pageNumber, {Map<int, int>? pinnedIdsByIndex}) async {
     final doc = _document;
     if (doc == null || pageNumber < 1 || pageNumber > doc.pages.length) return;
     final fresh = await doc.pages[pageNumber - 1].loadAnnotations();
@@ -2342,6 +2378,10 @@ class AnnotationEditorController extends ChangeNotifier {
       int id;
       if (a.name case final nm? when nm.isNotEmpty) {
         id = _nameToObjectId.putIfAbsent(nm, () => _nextObjectId++);
+      } else if (pinnedIdsByIndex != null &&
+          pinnedIdsByIndex.containsKey(i) &&
+          !usedIds.contains(pinnedIdsByIndex[i])) {
+        id = pinnedIdsByIndex[i]!;
       } else if (prevIds != null &&
           prevAnnots != null &&
           i < prevIds.length &&
@@ -2428,6 +2468,16 @@ class AnnotationEditorController extends ChangeNotifier {
         ..add(nr.top);
     }
     return (x: xs, y: ys);
+  }
+
+  /// Returns the unrotated PDF coordinate-space dimensions of [page].
+  ///
+  /// For 90° and 270° rotated pages, [PdfPage.width] and [PdfPage.height] reflect
+  /// the rotated display dimensions, whereas annotation coordinates remain in the
+  /// unrotated PDF space.
+  static ({double width, double height}) pdfPageSize(PdfPage page) {
+    final swap = (page.rotation.index & 1) == 1;
+    return (width: swap ? page.height : page.width, height: swap ? page.width : page.height);
   }
 
   /// Snaps a single PDF point along [snapX] / [snapY] against other annotations on [pageNumber],

@@ -47,6 +47,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   ({double dx, double dy}) _duplicateDelta = (dx: 0.0, dy: 0.0);
   List<PdfAnnotation> _duplicatePreviews = const [];
   int? _pendingModDeselectId;
+  int? _pendingSingleSelectId;
   Set<int> _marqueeBaseSelection = const {};
   final List<PdfPoint> _activeInkStroke = [];
   MouseCursor _cursor = SystemMouseCursors.basic;
@@ -65,15 +66,20 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   double get _scaleX => widget.page.width > 0 ? widget.pageRect.width / widget.page.width : 1.0;
   double get _scaleY => widget.page.height > 0 ? widget.pageRect.height / widget.page.height : 1.0;
   double get _pageScale => (_scaleX + _scaleY) / 2;
+  ({double width, double height}) get _pdfPageSize => AnnotationEditorController.pdfPageSize(widget.page);
 
-  PdfPoint _localToPdf(Offset local) => PdfPoint(local.dx / _scaleX, widget.page.height - local.dy / _scaleY);
+  PdfPoint _localToPdf(Offset local) => local.toPdfPoint(page: widget.page, scaledPageSize: widget.pageRect.size);
+
+  Offset _pdfToLocalPoint(PdfPoint pt) => pt.toOffset(page: widget.page, scaledPageSize: widget.pageRect.size);
 
   Rect _pdfToLocalRect(PdfRect r) {
-    final left = math.min(r.left, r.right) * _scaleX;
-    final right = math.max(r.left, r.right) * _scaleX;
-    final top = (widget.page.height - math.max(r.bottom, r.top)) * _scaleY;
-    final bottom = (widget.page.height - math.min(r.bottom, r.top)) * _scaleY;
-    return Rect.fromLTRB(left, top, right, bottom);
+    final normalized = PdfRect(
+      math.min(r.left, r.right),
+      math.max(r.bottom, r.top),
+      math.max(r.left, r.right),
+      math.min(r.bottom, r.top),
+    );
+    return normalized.toRect(page: widget.page, scaledPageSize: widget.pageRect.size);
   }
 
   @override
@@ -156,17 +162,6 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
 
   bool get _isModifierPressed => HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
 
-  Map<ResizeHandle, Offset> _handlePositions(Rect localRect) => {
-    ResizeHandle.topLeft: localRect.topLeft,
-    ResizeHandle.topCenter: Offset(localRect.center.dx, localRect.top),
-    ResizeHandle.topRight: localRect.topRight,
-    ResizeHandle.middleLeft: Offset(localRect.left, localRect.center.dy),
-    ResizeHandle.middleRight: Offset(localRect.right, localRect.center.dy),
-    ResizeHandle.bottomLeft: localRect.bottomLeft,
-    ResizeHandle.bottomCenter: Offset(localRect.center.dx, localRect.bottom),
-    ResizeHandle.bottomRight: localRect.bottomRight,
-  };
-
   ResizeHandle? _hitTestResizeHandle(Offset local) {
     final ctrl = widget.controller;
     if (ctrl.selectionPageNumber != widget.page.pageNumber ||
@@ -176,19 +171,26 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     }
     final bounds = ctrl.selectedBounds;
     if (bounds == null) return null;
-    final localRect = _pdfToLocalRect(bounds);
-    for (final entry in _handlePositions(localRect).entries) {
-      if ((entry.value - local).distance <= 10.0) return entry.key;
+    for (final handle in ResizeHandle.values) {
+      final localPos = _pdfToLocalPoint(AnnotationEditorController.handlePoint(bounds, handle));
+      if ((localPos - local).distance <= 10.0) return handle;
     }
     return null;
   }
 
-  MouseCursor _cursorForHandle(ResizeHandle handle) => switch (handle) {
-    ResizeHandle.topLeft || ResizeHandle.bottomRight => SystemMouseCursors.resizeUpLeftDownRight,
-    ResizeHandle.topRight || ResizeHandle.bottomLeft => SystemMouseCursors.resizeUpRightDownLeft,
-    ResizeHandle.topCenter || ResizeHandle.bottomCenter => SystemMouseCursors.resizeUpDown,
-    ResizeHandle.middleLeft || ResizeHandle.middleRight => SystemMouseCursors.resizeLeftRight,
-  };
+  MouseCursor _cursorForHandle(ResizeHandle handle) {
+    final rotatedOdd = (widget.page.rotation.index & 1) == 1;
+    return switch (handle) {
+      ResizeHandle.topLeft || ResizeHandle.bottomRight =>
+        rotatedOdd ? SystemMouseCursors.resizeUpRightDownLeft : SystemMouseCursors.resizeUpLeftDownRight,
+      ResizeHandle.topRight || ResizeHandle.bottomLeft =>
+        rotatedOdd ? SystemMouseCursors.resizeUpLeftDownRight : SystemMouseCursors.resizeUpRightDownLeft,
+      ResizeHandle.topCenter ||
+      ResizeHandle.bottomCenter => rotatedOdd ? SystemMouseCursors.resizeLeftRight : SystemMouseCursors.resizeUpDown,
+      ResizeHandle.middleLeft ||
+      ResizeHandle.middleRight => rotatedOdd ? SystemMouseCursors.resizeUpDown : SystemMouseCursors.resizeLeftRight,
+    };
+  }
 
   void _onHover(PointerHoverEvent event) {
     final ctrl = widget.controller;
@@ -237,6 +239,8 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     if (isDoubleTap && !_isModifierPressed) {
       _lastTapTime = null;
       _lastTapObjectId = null;
+      _pendingModDeselectId = null;
+      _pendingSingleSelectId = null;
       final item = ctrl.findByObjectId(widget.page.pageNumber, hit);
       final a = item?.annotation;
       if (a is PdfFreeTextAnnotation || (a is PdfShapeAnnotation && a.shapeType == PdfShapeAnnotationType.square)) {
@@ -250,14 +254,21 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     }
 
     _pendingModDeselectId = null;
+    _pendingSingleSelectId = null;
     if (hit != null) {
+      final alreadySelected =
+          ctrl.selectionPageNumber == widget.page.pageNumber && ctrl.selectedObjectIds.contains(hit);
       if (_isModifierPressed) {
-        if (ctrl.selectionPageNumber == widget.page.pageNumber && ctrl.selectedObjectIds.contains(hit)) {
+        if (alreadySelected) {
           // Defer deselection until tap-up so Ctrl/Cmd+dragging an already-selected object duplicates it.
           _pendingModDeselectId = hit;
         } else {
           ctrl.toggleSelection(widget.page.pageNumber, hit);
         }
+      } else if (alreadySelected && ctrl.selectedObjectIds.length > 1) {
+        // Retain multi-selection on pointer-down so dragging moves the whole group;
+        // collapse to single selection on tap-up if no drag occurs.
+        _pendingSingleSelectId = hit;
       } else {
         ctrl.selectSingle(widget.page.pageNumber, hit);
       }
@@ -274,21 +285,29 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     if (_pendingModDeselectId != null) {
       final id = _pendingModDeselectId!;
       _pendingModDeselectId = null;
+      _pendingSingleSelectId = null;
       ctrl.toggleSelection(widget.page.pageNumber, id);
+      return;
+    }
+    if (_pendingSingleSelectId != null) {
+      final id = _pendingSingleSelectId!;
+      _pendingSingleSelectId = null;
+      ctrl.selectSingle(widget.page.pageNumber, id);
       return;
     }
     if (ctrl.inlineEditing != null) return;
     final tool = ctrl.effectiveTool;
     final pt = _localToPdf(details.localPosition);
+    final pdfSize = _pdfPageSize;
 
     if (tool == AnnotationTool.freeText) {
       const w = 180.0;
       const h = 44.0;
       final rect = PdfRect(
-        pt.x.clamp(0.0, math.max(0.0, widget.page.width - w)),
-        pt.y.clamp(h, widget.page.height),
-        (pt.x + w).clamp(w, widget.page.width),
-        (pt.y - h).clamp(0.0, math.max(0.0, widget.page.height - h)),
+        pt.x.clamp(0.0, math.max(0.0, pdfSize.width - w)),
+        pt.y.clamp(h, pdfSize.height),
+        (pt.x + w).clamp(w, pdfSize.width),
+        (pt.y - h).clamp(0.0, math.max(0.0, pdfSize.height - h)),
       );
       unawaited(() async {
         final id = await ctrl.addAnnotation(
@@ -316,10 +335,10 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     if (tool == AnnotationTool.note) {
       const size = 24.0;
       final rect = PdfRect(
-        (pt.x - size / 2).clamp(0.0, math.max(0.0, widget.page.width - size)),
-        (pt.y + size / 2).clamp(size, widget.page.height),
-        (pt.x + size / 2).clamp(size, widget.page.width),
-        (pt.y - size / 2).clamp(0.0, math.max(0.0, widget.page.height - size)),
+        (pt.x - size / 2).clamp(0.0, math.max(0.0, pdfSize.width - size)),
+        (pt.y + size / 2).clamp(size, pdfSize.height),
+        (pt.x + size / 2).clamp(size, pdfSize.width),
+        (pt.y - size / 2).clamp(0.0, math.max(0.0, pdfSize.height - size)),
       );
       unawaited(() async {
         final id = await ctrl.addAnnotation(
@@ -366,8 +385,10 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     }
 
     if (tool == AnnotationTool.objectSelect) {
+      _pendingSingleSelectId = null;
       final handle = _hitTestResizeHandle(details.localPosition);
       if (handle != null && ctrl.selectedObjectIds.isNotEmpty) {
+        _pendingModDeselectId = null;
         _dragKind = _DragKind.resizeHandle;
         _activeHandle = handle;
         _dragRawMoved = false;
@@ -456,12 +477,13 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           excludeObjectIds: _dragInitialAnnotations.keys.toSet(),
           threshold: 6.0 / _pageScale,
         );
+        final pdfSize = _pdfPageSize;
         final constrained = AnnotationEditorController.constrainAnnotationTranslation(
           baseBounds,
           snapped.dx,
           snapped.dy,
-          pageWidth: widget.page.width,
-          pageHeight: widget.page.height,
+          pageWidth: pdfSize.width,
+          pageHeight: pdfSize.height,
         );
         final guides = <SnapGuide>[
           if (snapped.guideX != null && constrained.dx == snapped.dx) SnapGuide.vertical(snapped.guideX!),
@@ -500,12 +522,13 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           excludeObjectIds: const {},
           threshold: 6.0 / _pageScale,
         );
+        final pdfSize = _pdfPageSize;
         final constrained = AnnotationEditorController.constrainAnnotationTranslation(
           baseBounds,
           snapped.dx,
           snapped.dy,
-          pageWidth: widget.page.width,
-          pageHeight: widget.page.height,
+          pageWidth: pdfSize.width,
+          pageHeight: pdfSize.height,
         );
         final guides = <SnapGuide>[
           if (snapped.guideX != null && constrained.dx == snapped.dx) SnapGuide.vertical(snapped.guideX!),
@@ -581,6 +604,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _duplicateDelta = (dx: 0.0, dy: 0.0);
     _duplicatePreviews = const [];
     _pendingModDeselectId = null;
+    _pendingSingleSelectId = null;
     _activeInkStroke.clear();
     _cursor = SystemMouseCursors.basic;
     widget.controller.cancelLivePreview();
@@ -605,6 +629,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
     _dragInitialSelectionBounds = null;
     _dragRawMoved = false;
     _pendingModDeselectId = null;
+    _pendingSingleSelectId = null;
     _cursor = SystemMouseCursors.basic;
     ctrl.clearSnapGuides();
 
@@ -658,11 +683,12 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
       case _DragKind.drawShape:
         setState(() {});
         if (start == null || end == null) return;
+        final pdfSize = _pdfPageSize;
         var rect = PdfRect(
-          math.min(start.x, end.x).clamp(0.0, widget.page.width),
-          math.max(start.y, end.y).clamp(0.0, widget.page.height),
-          math.max(start.x, end.x).clamp(0.0, widget.page.width),
-          math.min(start.y, end.y).clamp(0.0, widget.page.height),
+          math.min(start.x, end.x).clamp(0.0, pdfSize.width),
+          math.max(start.y, end.y).clamp(0.0, pdfSize.height),
+          math.max(start.x, end.x).clamp(0.0, pdfSize.width),
+          math.min(start.y, end.y).clamp(0.0, pdfSize.height),
         );
         final tool = ctrl.effectiveTool;
         if (tool == AnnotationTool.freeText && (rect.width.abs() < 12 || rect.height.abs() < 12)) {
@@ -670,10 +696,10 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
           const w = 180.0;
           const h = 44.0;
           rect = PdfRect(
-            start.x.clamp(0.0, math.max(0.0, widget.page.width - w)),
-            start.y.clamp(h, widget.page.height),
-            (start.x + w).clamp(w, widget.page.width),
-            (start.y - h).clamp(0.0, math.max(0.0, widget.page.height - h)),
+            start.x.clamp(0.0, math.max(0.0, pdfSize.width - w)),
+            start.y.clamp(h, pdfSize.height),
+            (start.x + w).clamp(w, pdfSize.width),
+            (start.y - h).clamp(0.0, math.max(0.0, pdfSize.height - h)),
           );
         } else if (rect.width.abs() < 4 || rect.height.abs() < 4) {
           return;
@@ -789,9 +815,7 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
               )
             : null,
         drawTool: ctrl.effectiveTool,
-        activeInkPoints: [
-          for (final pt in _activeInkStroke) Offset(pt.x * _scaleX, (widget.page.height - pt.y) * _scaleY),
-        ],
+        activeInkPoints: [for (final pt in _activeInkStroke) _pdfToLocalPoint(pt)],
         previewStrokeColor: Color(ctrl.effectiveStrokeColor),
         previewFillColor: ctrl.effectiveFillColor != null ? Color(ctrl.effectiveFillColor!) : null,
         previewStrokeWidth: math.max(1.0, ctrl.borderWidth * _pageScale),
@@ -940,15 +964,19 @@ class _VectorAnnotationsPainter extends CustomPainter {
   double get _scaleX => page.width > 0 ? pageSize.width / page.width : 1.0;
   double get _scaleY => page.height > 0 ? pageSize.height / page.height : 1.0;
   double get _scale => (_scaleX + _scaleY) / 2;
+  ({double width, double height}) get _pdfPageSize => AnnotationEditorController.pdfPageSize(page);
 
-  Rect _toLocal(PdfRect r) => Rect.fromLTRB(
-    math.min(r.left, r.right) * _scaleX,
-    (page.height - math.max(r.bottom, r.top)) * _scaleY,
-    math.max(r.left, r.right) * _scaleX,
-    (page.height - math.min(r.bottom, r.top)) * _scaleY,
-  );
+  Rect _toLocal(PdfRect r) {
+    final normalized = PdfRect(
+      math.min(r.left, r.right),
+      math.max(r.bottom, r.top),
+      math.max(r.left, r.right),
+      math.min(r.bottom, r.top),
+    );
+    return normalized.toRect(page: page, scaledPageSize: pageSize);
+  }
 
-  Offset _toLocalPt(PdfPoint pt) => Offset(pt.x * _scaleX, (page.height - pt.y) * _scaleY);
+  Offset _toLocalPt(PdfPoint pt) => pt.toOffset(page: page, scaledPageSize: pageSize);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1010,13 +1038,20 @@ class _VectorAnnotationsPainter extends CustomPainter {
       final guidePaint = Paint()
         ..color = const Color(0xFFEC4899)
         ..strokeWidth = 1.0;
+      final pdfSize = _pdfPageSize;
       for (final g in snapGuides) {
         if (g.isVertical) {
-          final x = g.coordinate * _scaleX;
-          canvas.drawLine(Offset(x, 0), Offset(x, size.height), guidePaint);
+          canvas.drawLine(
+            _toLocalPt(PdfPoint(g.coordinate, 0)),
+            _toLocalPt(PdfPoint(g.coordinate, pdfSize.height)),
+            guidePaint,
+          );
         } else {
-          final y = (page.height - g.coordinate) * _scaleY;
-          canvas.drawLine(Offset(0, y), Offset(size.width, y), guidePaint);
+          canvas.drawLine(
+            _toLocalPt(PdfPoint(0, g.coordinate)),
+            _toLocalPt(PdfPoint(pdfSize.width, g.coordinate)),
+            guidePaint,
+          );
         }
       }
     }
