@@ -37,6 +37,7 @@ class FormEditorController extends ChangeNotifier {
 
   bool _highlightFields = true;
   ({int pageNumber, int annotationIndex})? _activeTextField;
+  VoidCallback? _activeTextCommitter;
 
   PdfDocument? get document => _document;
 
@@ -108,11 +109,25 @@ class FormEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void beginTextEdit(int pageNumber, int annotationIndex) {
+  void beginTextEdit(int pageNumber, int annotationIndex, {VoidCallback? onCommit}) {
     final next = (pageNumber: pageNumber, annotationIndex: annotationIndex);
-    if (_activeTextField == next) return;
+    if (_activeTextField != null && _activeTextField != next) {
+      commitActiveTextEdit();
+    }
     _activeTextField = next;
+    _activeTextCommitter = onCommit;
     notifyListeners();
+  }
+
+  /// Commits any active inline text field edit before closing it.
+  void commitActiveTextEdit() {
+    final committer = _activeTextCommitter;
+    if (committer != null) {
+      _activeTextCommitter = null;
+      committer();
+    } else {
+      endTextEdit();
+    }
   }
 
   void endTextEdit({int? pageNumber, int? annotationIndex}) {
@@ -121,6 +136,7 @@ class FormEditorController extends ChangeNotifier {
     if (pageNumber != null && current.pageNumber != pageNumber) return;
     if (annotationIndex != null && current.annotationIndex != annotationIndex) return;
     _activeTextField = null;
+    _activeTextCommitter = null;
     notifyListeners();
   }
 
@@ -137,6 +153,7 @@ class FormEditorController extends ChangeNotifier {
     _undoStack.clear();
     _redoStack.clear();
     _activeTextField = null;
+    _activeTextCommitter = null;
 
     if (document != null) {
       _docEventSub = document.events.listen(_onDocumentEvent);
@@ -379,6 +396,7 @@ class FormEditorController extends ChangeNotifier {
 
   /// Activates a push button form widget on [pageNumber] (e.g. ResetForm, Hide, GoTo, URI).
   Future<void> activateButton(int pageNumber, int annotationIndex) {
+    commitActiveTextEdit();
     final gen = _documentGeneration;
     return _enqueue(() async {
       final doc = _document;
@@ -387,7 +405,6 @@ class FormEditorController extends ChangeNotifier {
       final page = doc.pages[pageNumber - 1];
       if (!page.supportsFormEditing) return;
 
-      endTextEdit();
       _pendingSelfEvents[pageNumber] = (_pendingSelfEvents[pageNumber] ?? 0) + 1;
       try {
         final result = await page.activateFormButton(annotationIndex);

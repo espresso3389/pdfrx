@@ -128,7 +128,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         hasRequiredOutline: missingRequired,
         tooltip: tooltip,
         onTap: () {
-          widget.controller.endTextEdit();
+          widget.controller.commitActiveTextEdit();
           unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)));
         },
       ),
@@ -139,7 +139,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         isCircular: true,
         tooltip: field.alternateName ?? field.exportValue ?? tooltip,
         onTap: () {
-          widget.controller.endTextEdit();
+          widget.controller.commitActiveTextEdit();
           if (!field.isChecked) {
             unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: true)));
           }
@@ -157,6 +157,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         key: ValueKey('form-list-${widget.page.pageNumber}-${field.annotationIndex}'),
         pageNumber: widget.page.pageNumber,
         field: field,
+        pageScale: pageScale,
         controller: widget.controller,
         missingRequired: missingRequired,
       ),
@@ -332,7 +333,7 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
         return KeyEventResult.ignored;
       },
     )..addListener(_onFocusChanged);
-    widget.controller.beginTextEdit(widget.pageNumber, widget.field.annotationIndex);
+    widget.controller.beginTextEdit(widget.pageNumber, widget.field.annotationIndex, onCommit: _commitAndClose);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode?.requestFocus();
     });
@@ -453,7 +454,7 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   final bool missingRequired;
 
   Future<void> _openPicker(BuildContext context) async {
-    controller.endTextEdit();
+    controller.commitActiveTextEdit();
     if (field.isEditable) {
       await _showEditableComboDialog(context);
       return;
@@ -584,10 +585,11 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   );
 }
 
-class _ListBoxFormFieldWidget extends StatelessWidget {
+class _ListBoxFormFieldWidget extends StatefulWidget {
   const _ListBoxFormFieldWidget({
     required this.pageNumber,
     required this.field,
+    required this.pageScale,
     required this.controller,
     this.missingRequired = false,
     super.key,
@@ -595,80 +597,132 @@ class _ListBoxFormFieldWidget extends StatelessWidget {
 
   final int pageNumber;
   final PdfListBoxFormField field;
+  final double pageScale;
   final FormEditorController controller;
   final bool missingRequired;
 
-  Future<void> _openDialog(BuildContext context) async {
-    controller.endTextEdit();
-    final selected = Set<int>.of(field.selectedIndices);
-    final confirmed = await showDialog<List<int>>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: Text(field.alternateName ?? (field.name.isNotEmpty ? field.name : 'Select Option')),
-          content: SizedBox(
-            width: 300,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 280),
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final opt in field.options)
-                    ListTile(
-                      dense: true,
-                      title: Text(opt.label),
-                      leading: Icon(
-                        field.isMultiSelect
-                            ? (selected.contains(opt.index) ? Icons.check_box : Icons.check_box_outline_blank)
-                            : (selected.contains(opt.index)
-                                  ? Icons.radio_button_checked
-                                  : Icons.radio_button_unchecked),
-                        size: 20,
-                      ),
-                      onTap: () {
-                        setState(() {
-                          if (field.isMultiSelect) {
-                            if (!selected.add(opt.index)) {
-                              selected.remove(opt.index);
-                            }
-                          } else {
-                            selected
-                              ..clear()
-                              ..add(opt.index);
-                          }
-                        });
-                        if (!field.isMultiSelect) {
-                          Navigator.of(context).pop(selected.toList()..sort());
-                        }
-                      },
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-            if (field.isMultiSelect)
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(selected.toList()..sort()),
-                child: const Text('Apply'),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (confirmed != null) {
-      unawaited(controller.updateField(pageNumber, field.copyWith(selectedIndices: confirmed)));
-    }
+  @override
+  State<_ListBoxFormFieldWidget> createState() => _ListBoxFormFieldWidgetState();
+}
+
+class _ListBoxFormFieldWidgetState extends State<_ListBoxFormFieldWidget> {
+  final ScrollController _scrollController = ScrollController();
+  bool _hovered = false;
+
+  double get _itemHeight => math.max(14.0, 16.5 * widget.pageScale);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToSelection());
+  }
+
+  void _scrollToSelection() {
+    if (!mounted || !_scrollController.hasClients) return;
+    if (widget.field.selectedIndices.isEmpty) return;
+    final firstIdx = widget.field.selectedIndices.first;
+    final target = (firstIdx * _itemHeight).clamp(0.0, _scrollController.position.maxScrollExtent);
+    _scrollController.jumpTo(target);
   }
 
   @override
-  Widget build(BuildContext context) => _InteractiveFieldBox(
-    highlight: controller.highlightFields,
-    hasRequiredOutline: missingRequired,
-    tooltip: missingRequired
-        ? '${field.alternateName ?? field.name} (Required)'.trim()
-        : (field.alternateName ?? field.name),
-    onTap: () => unawaited(_openDialog(context)),
-  );
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onSelectOption(int optIndex) {
+    widget.controller.commitActiveTextEdit();
+    final nextSelected = Set<int>.of(widget.field.selectedIndices);
+    if (widget.field.isMultiSelect) {
+      if (!nextSelected.add(optIndex)) {
+        nextSelected.remove(optIndex);
+      }
+    } else {
+      if (nextSelected.length == 1 && nextSelected.contains(optIndex)) return;
+      nextSelected
+        ..clear()
+        ..add(optIndex);
+    }
+    final sorted = nextSelected.toList()..sort();
+    unawaited(widget.controller.updateField(widget.pageNumber, widget.field.copyWith(selectedIndices: sorted)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final highlight = widget.controller.highlightFields;
+    final borderColor = (highlight && widget.missingRequired)
+        ? const Color(0xCCDC2626)
+        : _hovered
+        ? const Color(0xCC2563EB)
+        : highlight
+        ? const Color(0x662563EB)
+        : const Color(0x55334155);
+    final fontSize = math.max(8.5, 11.0 * widget.pageScale);
+    final itemHeight = _itemHeight;
+    final selectedSet = widget.field.selectedIndices.toSet();
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Material(
+        color: highlight ? const Color(0xFFF0F6FF) : Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(2),
+          side: BorderSide(
+            color: borderColor,
+            width: (_hovered || (highlight && widget.missingRequired)) ? 1.25 : 0.75,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Scrollbar(
+          controller: _scrollController,
+          thumbVisibility: _hovered,
+          thickness: math.max(3.0, 5.0 * widget.pageScale),
+          child: ListView.builder(
+            controller: _scrollController,
+            padding: EdgeInsets.zero,
+            itemExtent: itemHeight,
+            itemCount: widget.field.options.length,
+            itemBuilder: (context, index) {
+              final opt = widget.field.options[index];
+              final isSelected = selectedSet.contains(opt.index);
+              return InkWell(
+                onTap: () => _onSelectOption(opt.index),
+                child: Container(
+                  color: isSelected ? const Color(0xFF2563EB) : Colors.transparent,
+                  padding: EdgeInsets.symmetric(horizontal: math.max(3.0, 5.0 * widget.pageScale)),
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    children: [
+                      if (widget.field.isMultiSelect) ...[
+                        Icon(
+                          isSelected ? Icons.check_box : Icons.check_box_outline_blank,
+                          size: math.max(10.0, 12.0 * widget.pageScale),
+                          color: isSelected ? Colors.white : Colors.black54,
+                        ),
+                        SizedBox(width: math.max(2.0, 4.0 * widget.pageScale)),
+                      ],
+                      Expanded(
+                        child: Text(
+                          opt.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: fontSize,
+                            height: 1.1,
+                            color: isSelected ? Colors.white : Colors.black87,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
