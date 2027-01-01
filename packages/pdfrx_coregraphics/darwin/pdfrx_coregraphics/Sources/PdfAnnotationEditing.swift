@@ -132,7 +132,7 @@ enum PdfAnnotationEditing {
     let bounds = try rect(raw["rect"], origin: origin)
     // Build and validate the replacement before touching the existing page. Preserve
     // unmodeled keys on in-place update, but discard the old appearance so PDFKit regenerates it.
-    var properties = allowSubtypeChange ? [:] : (old?.annotationKeyValues ?? [:])
+    var properties: [AnyHashable: Any] = allowSubtypeChange ? [:] : (old?.annotationKeyValues ?? [:])
     for key in ["/AP", "/AS", "/Rect", "/C", "/CA", "/IC", "/BS", "/Border", "/QuadPoints", "/InkList", "/Name", "/DA", "/Q"] + Array(metadata.values) {
       properties.removeValue(forKey: key)
     }
@@ -318,7 +318,11 @@ enum PdfAnnotationEditing {
     #endif
     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
     rgb.getRed(&r, green: &g, blue: &b, alpha: &a)
-    return Int64((Int(a * 255 + 0.5) << 24) | (Int(r * 255 + 0.5) << 16) | (Int(g * 255 + 0.5) << 8) | Int(b * 255 + 0.5))
+    let ai = Int64(Int(a * 255 + 0.5)) << 24
+    let ri = Int64(Int(r * 255 + 0.5)) << 16
+    let gi = Int64(Int(g * 255 + 0.5)) << 8
+    let bi = Int64(Int(b * 255 + 0.5))
+    return ai | ri | gi | bi
   }
 
   private static func pointObject(_ point: CGPoint) -> NSValue {
