@@ -72,23 +72,26 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
           return const SizedBox.shrink();
         }
         final pageScale = widget.page.width > 0 ? widget.pageRect.width / widget.page.width : 1.0;
-        return Stack(
-          clipBehavior: Clip.none,
-          children: [for (final field in fields) _buildFieldWidget(context, field, pageScale)],
+        return SizedBox.fromSize(
+          size: widget.pageRect.size,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (final field in fields)
+                if (!field.isHidden) _buildFieldWidget(context, field, pageScale),
+            ],
+          ),
         );
       },
     );
   }
 
   Widget _buildFieldWidget(BuildContext context, PdfFormField field, double pageScale) {
-    if (field.isHidden) {
-      return const SizedBox.shrink();
-    }
     final localRect = field.rect
         .toRectInDocument(page: widget.page, pageRect: widget.pageRect)
         .shift(-widget.pageRect.topLeft);
     if (localRect.width <= 1 || localRect.height <= 1) {
-      return const SizedBox.shrink();
+      return const Positioned(left: 0, top: 0, width: 0, height: 0, child: SizedBox.shrink());
     }
     final isEditable =
         !field.isReadOnly &&
