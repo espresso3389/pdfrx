@@ -908,5 +908,66 @@ void main() {
       expect(finalList, hasLength(1));
       expect(finalList.single, isA<PdfShapeAnnotation>());
     });
+
+    test('batchUpdates coalesces page status change events across nested and failing scopes', () async {
+      final loaded = await open(_buildSinglePagePdf());
+      final page = loaded.pages.first;
+      final events = <PdfDocumentPageStatusChangedEvent>[];
+      final sub = loaded.events.listen((e) {
+        if (e is PdfDocumentPageStatusChangedEvent) events.add(e);
+      });
+      await Future<void>.delayed(Duration.zero);
+      events.clear();
+
+      // Empty batch emits nothing.
+      final emptyResult = await loaded.batchUpdates(() => 42);
+      expect(emptyResult, 42);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+
+      // Nested batch with multiple annotation edits emits a single coalesced event.
+      await loaded.batchUpdates(() async {
+        await page.addAnnotation(
+          const PdfShapeAnnotation(
+            shapeType: PdfShapeAnnotationType.square,
+            rect: PdfRect(10, 280, 60, 230),
+            color: 0xFFFF0000,
+          ),
+        );
+        await loaded.batchUpdates(() async {
+          await page.addAnnotation(
+            const PdfShapeAnnotation(
+              shapeType: PdfShapeAnnotationType.circle,
+              rect: PdfRect(70, 280, 120, 230),
+              color: 0xFF00FF00,
+            ),
+          );
+        });
+        await Future<void>.delayed(Duration.zero);
+        // Still inside outer batch: nothing emitted yet.
+        expect(events, isEmpty);
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(events, hasLength(1));
+      expect(events.single.changes.keys, [1]);
+      final change = events.single.changes[1] as PdfPageStatusModified;
+      expect(change.isContentChanged, isTrue);
+      expect(change.isTextChanged, isFalse);
+
+      // Failing batch still flushes partial edits that already succeeded.
+      events.clear();
+      await expectLater(
+        loaded.batchUpdates(() async {
+          await page.addAnnotation(const PdfTextAnnotation(rect: PdfRect(10, 100, 34, 76), content: 'partial'));
+          throw StateError('boom');
+        }),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(events, hasLength(1));
+      expect(events.single.changes.keys, [1]);
+
+      await sub.cancel();
+    });
   });
 }

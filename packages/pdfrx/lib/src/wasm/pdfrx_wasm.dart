@@ -466,7 +466,7 @@ class PdfrxEntryFunctionsWasmImpl extends PdfrxEntryFunctions {
   PdfrxBackendType get backendType => PdfrxBackendType.pdfiumWasm;
 }
 
-class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
+class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader, PdfDocumentUpdateBatcher {
   _PdfDocumentWasm._(
     this.document, {
     required super.sourceName,
@@ -778,10 +778,21 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
     if (changes.isNotEmpty || pages.length != previousPageCount) {
       _documentLoadCompleteNotified = false;
       if (!isDisposed) {
-        subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+        _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
       }
     }
   }
+
+  final _statusChangeBatcher = PdfPageStatusChangeBatcher();
+
+  void _emitPageStatusChanged(Map<int, PdfPageStatusChange> changes) {
+    if (!isDisposed) {
+      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+    }
+  }
+
+  @override
+  Future<T> batchUpdates<T>(FutureOr<T> Function() action) => _statusChangeBatcher.run(action, _emitPageStatusChanged);
 
   void _notifyPageContentChanged(_PdfPageWasm page) {
     _hasAnnotationEdits = true;
@@ -800,7 +811,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
     }
     if (changes.isNotEmpty) {
       _hasAnnotationEdits = true;
-      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
     }
   }
 

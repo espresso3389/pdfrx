@@ -243,4 +243,38 @@ void main() {
     await expectLater(page.loadAnnotations(), throwsStateError);
     await expectLater(document.encodePdf(), throwsStateError);
   });
+
+  test(
+    'batchUpdates coalesces multiple annotation edits into one event',
+    () async {
+      final page = document.pages.single;
+      final events = <PdfDocumentPageStatusChangedEvent>[];
+      final sub = document.events.listen((event) {
+        if (event is PdfDocumentPageStatusChangedEvent) events.add(event);
+      });
+      await Future<void>.delayed(Duration.zero);
+      events.clear();
+
+      await document.batchUpdates(() async {
+        await page.addAnnotation(shape);
+        await page.addAnnotation(
+          const PdfTextAnnotation(
+            rect: PdfRect(10, 50, 34, 26),
+            content: 'note',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(events, isEmpty);
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, hasLength(1));
+      expect(events.single.changes.keys, [1]);
+      final change = events.single.changes[1] as PdfPageStatusModified;
+      expect(change.isContentChanged, isTrue);
+      expect(change.isTextChanged, isFalse);
+
+      await sub.cancel();
+    },
+  );
 }

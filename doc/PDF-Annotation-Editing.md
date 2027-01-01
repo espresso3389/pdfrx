@@ -195,6 +195,18 @@ Mutations (`addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnno
 - Because `isTextChanged` is `false`, `PdfViewer` preserves the active text selection and cached page text across annotation-only edits (so applying or recoloring text markups does not clear the user's selection).
 - `PdfViewerController.associateFontManager(...)` checks `hasUnsavedChanges` and refreshes in place via `invalidate()` instead of reloading from disk when unsaved edits exist.
 
+When applying many edits at once (for example, bulk additions, moves, pastes, deletions, or batch undo/redo), wrap them in `document.batchUpdates(...)` so page status change notifications are coalesced and emitted once at the end:
+
+```dart
+await document.batchUpdates(() async {
+  for (final annot in annotationsToAdd) {
+    await page.addAnnotation(annot);
+  }
+});
+```
+
+Nested `batchUpdates` calls are supported, and if the callback throws after some edits have already been applied, the partial changes are still flushed on exit.
+
 Persist the modified PDF using `document.encodePdf()` or `document.saveTo(...)`:
 
 ```dart

@@ -1012,7 +1012,8 @@ extension _FpdfUtf8StringExt on String {
 typedef _PageMeasurement = ({int pageIndex, double width, double height, int rotation, double bbLeft, double bbBottom});
 typedef _PageMeasurements = ({List<_PageMeasurement> pages, int totalPageCount});
 
-class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, PdfDocumentStreamingSaver {
+class _PdfDocumentPdfium extends PdfDocument
+    implements PdfPageMetadataLoader, PdfDocumentStreamingSaver, PdfDocumentUpdateBatcher {
   final pdfium_bindings.FPDF_DOCUMENT document;
   final void Function()? disposeCallback;
   final int securityHandlerRevision;
@@ -1698,6 +1699,17 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     _publishPages(List.unmodifiable(pages), changes);
   }
 
+  final _statusChangeBatcher = PdfPageStatusChangeBatcher();
+
+  void _emitPageStatusChanged(Map<int, PdfPageStatusChange> changes) {
+    if (!isDisposed) {
+      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+    }
+  }
+
+  @override
+  Future<T> batchUpdates<T>(FutureOr<T> Function() action) => _statusChangeBatcher.run(action, _emitPageStatusChanged);
+
   /// Publishes an unmodifiable page snapshot and its changes.
   void _publishPages(List<PdfPage> pages, Map<int, PdfPageStatusChange> changes) {
     final pageCountChanged = _pages.length != pages.length;
@@ -1708,7 +1720,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     if (pageCountChanged) _progressiveNativePageCount = null;
     if (!isDisposed && (changes.isNotEmpty || pageCountChanged)) {
       _documentLoadCompleteNotified = false;
-      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
     }
   }
 
@@ -1730,7 +1742,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     }
     if (changes.isNotEmpty) {
       _hasAnnotationEdits = true;
-      subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
     }
   }
 

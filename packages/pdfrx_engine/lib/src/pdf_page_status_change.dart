@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'pdf_page.dart';
 
 /// Enum representing the type of PDF page status change.
@@ -97,4 +99,63 @@ class PdfPageStatusModified extends PdfPageStatusChange {
 
   @override
   String toString() => 'PdfPageStatusModified(isContentChanged: $isContentChanged, isTextChanged: $isTextChanged)';
+}
+
+/// Helper used by `PdfDocumentUpdateBatcher` implementations to defer and merge
+/// [PdfPageStatusChange] maps across nested `batchUpdates` scopes.
+class PdfPageStatusChangeBatcher {
+  int _depth = 0;
+  bool _hasPendingEvent = false;
+  final Map<int, PdfPageStatusChange> _pending = {};
+
+  /// Whether a `batchUpdates` scope is currently active.
+  bool get isBatching => _depth > 0;
+
+  /// Runs [action] inside a batch scope and invokes [emit] once with the merged
+  /// page changes when the outermost scope exits (including on error, if any
+  /// changes were recorded).
+  Future<T> run<T>(FutureOr<T> Function() action, void Function(Map<int, PdfPageStatusChange> changes) emit) async {
+    _depth++;
+    try {
+      return await action();
+    } finally {
+      _depth--;
+      if (_depth == 0 && _hasPendingEvent) {
+        final flushed = Map<int, PdfPageStatusChange>.unmodifiable(_pending);
+        _pending.clear();
+        _hasPendingEvent = false;
+        emit(flushed);
+      }
+    }
+  }
+
+  /// Emits [changes] immediately via [emit], or buffers and merges them if a
+  /// batch scope is currently active.
+  void emitOrBuffer(Map<int, PdfPageStatusChange> changes, void Function(Map<int, PdfPageStatusChange> changes) emit) {
+    if (_depth == 0) {
+      emit(changes);
+      return;
+    }
+    _hasPendingEvent = true;
+    for (final entry in changes.entries) {
+      final pageNumber = entry.key;
+      final incoming = entry.value;
+      final existing = _pending[pageNumber];
+      _pending[pageNumber] = existing == null ? incoming : _merge(existing, incoming);
+    }
+  }
+
+  static PdfPageStatusChange _merge(PdfPageStatusChange existing, PdfPageStatusChange incoming) {
+    if (existing is PdfPageStatusModified && incoming is PdfPageStatusModified) {
+      return PdfPageStatusModified(
+        page: incoming.page,
+        isContentChanged: existing.isContentChanged || incoming.isContentChanged,
+        isTextChanged: existing.isTextChanged || incoming.isTextChanged,
+      );
+    }
+    if (existing is PdfPageStatusMoved && incoming is PdfPageStatusMoved) {
+      return PdfPageStatusMoved(page: incoming.page, oldPageNumber: existing.oldPageNumber);
+    }
+    return PdfPageStatusModified(page: incoming.page, isContentChanged: true, isTextChanged: true);
+  }
 }

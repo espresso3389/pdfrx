@@ -409,7 +409,8 @@ class PdfrxCoreGraphicsEntryFunctions implements PdfrxEntryFunctions {
   }
 }
 
-class _CoreGraphicsPdfDocument extends PdfDocument {
+class _CoreGraphicsPdfDocument extends PdfDocument
+    implements PdfDocumentUpdateBatcher {
   _CoreGraphicsPdfDocument._({
     required this.channel,
     required this.handle,
@@ -621,9 +622,21 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
     _pages = pages;
     if (changes.isNotEmpty || pages.length != previousPageCount) {
       _hasUnsavedChanges = true;
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
+    }
+  }
+
+  final _statusChangeBatcher = PdfPageStatusChangeBatcher();
+
+  void _emitPageStatusChanged(Map<int, PdfPageStatusChange> changes) {
+    if (!_disposed) {
       subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
     }
   }
+
+  @override
+  Future<T> batchUpdates<T>(FutureOr<T> Function() action) =>
+      _statusChangeBatcher.run(action, _emitPageStatusChanged);
 
   bool _hasUnsavedChanges = false;
 
@@ -826,8 +839,9 @@ class _CoreGraphicsPdfPage extends PdfPage
       }
     }
     if (changes.isNotEmpty) {
-      _document.subject.add(
-        PdfDocumentPageStatusChangedEvent(_document, changes: changes),
+      _document._statusChangeBatcher.emitOrBuffer(
+        changes,
+        _document._emitPageStatusChanged,
       );
     }
   }
