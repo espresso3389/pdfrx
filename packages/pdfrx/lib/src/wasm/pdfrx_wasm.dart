@@ -1628,7 +1628,10 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
                       'width': img.width,
                       'height': img.height,
                       'scale': img.scale,
-                      'pixels': img.pixels,
+                      'pixels':
+                          img.pixels.offsetInBytes == 0 && img.pixels.lengthInBytes == img.pixels.buffer.lengthInBytes
+                          ? img.pixels
+                          : Uint8List.fromList(img.pixels),
                       if (img.advance != null) 'advance': img.advance,
                     },
                 },
@@ -1838,8 +1841,18 @@ PdfFreeTextRunImage? _freeTextRunImageFromWasmMap(Map<Object?, dynamic>? raw) {
   final width = (raw['width'] as num?)?.toInt();
   final height = (raw['height'] as num?)?.toInt();
   final scale = (raw['scale'] as num?)?.toDouble();
-  final pixels = raw['pixels'];
-  if (width == null || height == null || scale == null || pixels is! Uint8List) return null;
+  final rawPixels = raw['pixels'];
+  final Uint8List pixels;
+  if (rawPixels is Uint8List) {
+    pixels = rawPixels;
+  } else if (rawPixels is TypedData) {
+    pixels = Uint8List.fromList(rawPixels.buffer.asUint8List(rawPixels.offsetInBytes, rawPixels.lengthInBytes));
+  } else if (rawPixels is ByteBuffer) {
+    pixels = rawPixels.asUint8List();
+  } else {
+    return null;
+  }
+  if (width == null || height == null || scale == null) return null;
   return PdfFreeTextRunImage(
     width: width,
     height: height,
