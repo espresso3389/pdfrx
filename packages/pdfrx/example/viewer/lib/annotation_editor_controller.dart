@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import 'emoji_rasterizer.dart';
+
 /// Active interaction mode / creation tool in the annotation toolbar.
 enum AnnotationTool { objectSelect, textSelect, ink, rectangle, ellipse, freeText, note }
 
@@ -1300,7 +1302,7 @@ class AnnotationEditorController extends ChangeNotifier {
         languages: languages,
         measureText: _measureTextWithFlutter,
         resolveFont: _freeTextFontResolver,
-        renderEmoji: _renderEmojiWithFlutter,
+        renderEmoji: renderEmojiForFreeText,
       ),
     );
   }
@@ -1327,41 +1329,6 @@ class AnnotationEditorController extends ChangeNotifier {
       textDirection: TextDirection.ltr,
     )..layout();
     return tp.width;
-  }
-
-  static Future<PdfFreeTextRunImage?> _renderEmojiWithFlutter(String grapheme, double fontSize) async {
-    const scale = 3.0;
-    final tp = TextPainter(
-      text: TextSpan(
-        text: grapheme,
-        style: TextStyle(fontSize: fontSize),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final logicalW = math.max(fontSize, tp.width + 2.0);
-    final logicalH = math.max(fontSize * 1.2, tp.height);
-    final pixelW = math.max(1, (logicalW * scale).ceil());
-    final pixelH = math.max(1, (logicalH * scale).ceil());
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.scale(scale, scale);
-    tp.paint(canvas, Offset.zero);
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(pixelW, pixelH);
-    try {
-      final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (byteData == null) return null;
-      return PdfFreeTextRunImage(
-        width: pixelW,
-        height: pixelH,
-        scale: scale,
-        pixels: byteData.buffer.asUint8List(),
-        advance: logicalW,
-      );
-    } finally {
-      image.dispose();
-      picture.dispose();
-    }
   }
 
   /// Resolves script fonts via [PdfFontManager] using platform-known family hints
