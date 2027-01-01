@@ -509,20 +509,26 @@ final class PdfComboBoxFormField extends PdfFormField {
   /// When updating a non-editable combo box, set [selectedIndices] to a
   /// single-element list `[optionIndex]`. When updating an editable combo box
   /// with custom text, set [value] (and optionally pass `selectedIndices: const []`).
-  PdfComboBoxFormField copyWith({List<int>? selectedIndices, Object? value = _sentinel}) => PdfComboBoxFormField(
-    annotationIndex: annotationIndex,
-    name: name,
-    alternateName: alternateName,
-    rect: rect,
-    flags: flags,
-    annotationFlags: annotationFlags,
-    controlIndex: controlIndex,
-    controlCount: controlCount,
-    actions: actions,
-    options: options,
-    selectedIndices: selectedIndices ?? this.selectedIndices,
-    value: identical(value, _sentinel) ? this.value : value as String?,
-  );
+  PdfComboBoxFormField copyWith({List<int>? selectedIndices, Object? value = _sentinel}) {
+    final hasExplicitValue = !identical(value, _sentinel);
+    return PdfComboBoxFormField(
+      annotationIndex: annotationIndex,
+      name: name,
+      alternateName: alternateName,
+      rect: rect,
+      flags: flags,
+      annotationFlags: annotationFlags,
+      controlIndex: controlIndex,
+      controlCount: controlCount,
+      actions: actions,
+      options: options,
+      // When a custom value is supplied without explicit selectedIndices, clear the
+      // inherited selection so updateFormField applies the custom text rather than
+      // re-selecting the previous option.
+      selectedIndices: selectedIndices ?? (hasExplicitValue ? const [] : this.selectedIndices),
+      value: hasExplicitValue ? value as String? : this.value,
+    );
+  }
 
   @override
   bool operator ==(Object other) {

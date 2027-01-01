@@ -235,8 +235,17 @@ PdfTextVerticalAlignment _parseTextVerticalAlignment(String? value) => switch (v
   _ => PdfTextVerticalAlignment.top,
 };
 
-PdfFreeTextRunImage? _extractImageObjRgba(pdfium_bindings.FPDF_PAGEOBJECT obj, double scale, double? advance) {
-  final bmp = pdfium.FPDFImageObj_GetBitmap(obj);
+PdfFreeTextRunImage? _extractImageObjRgba(
+  pdfium_bindings.FPDF_DOCUMENT doc,
+  pdfium_bindings.FPDF_PAGE page,
+  pdfium_bindings.FPDF_PAGEOBJECT obj,
+  double scale,
+  double? advance,
+) {
+  var bmp = pdfium.FPDFImageObj_GetRenderedBitmap(doc, page, obj);
+  if (bmp == nullptr) {
+    bmp = pdfium.FPDFImageObj_GetBitmap(obj);
+  }
   if (bmp == nullptr) return null;
   try {
     final width = pdfium.FPDFBitmap_GetWidth(bmp);
@@ -291,6 +300,7 @@ PdfFreeTextRunImage? _extractImageObjRgba(pdfium_bindings.FPDF_PAGEOBJECT obj, d
 
 List<List<PdfFreeTextRun>>? _parseAppearanceRunsJson(
   String? raw,
+  pdfium_bindings.FPDF_DOCUMENT doc,
   pdfium_bindings.FPDF_PAGE page,
   String? freeTextNm,
   Arena arena,
@@ -346,7 +356,7 @@ List<List<PdfFreeTextRun>>? _parseAppearanceRunsJson(
             final scale = (imgMeta['s'] as num?)?.toDouble();
             final advance = (imgMeta['a'] as num?)?.toDouble();
             if (idx != null && scale != null && scale > 0 && idx >= 0 && idx < imageObjects.length) {
-              image = _extractImageObjRgba(imageObjects[idx], scale, advance);
+              image = _extractImageObjRgba(doc, page, imageObjects[idx], scale, advance);
             }
           }
           runs.add(PdfFreeTextRun(text: text, x: x, fontFace: fontFace, image: image));
@@ -482,6 +492,7 @@ PdfRect _normalizePdfRect(PdfRect r) =>
     PdfRect(min(r.left, r.right), max(r.bottom, r.top), max(r.left, r.right), min(r.bottom, r.top));
 
 PdfAnnotation _readAnnotation(
+  pdfium_bindings.FPDF_DOCUMENT doc,
   pdfium_bindings.FPDF_PAGE page,
   pdfium_bindings.FPDF_ANNOTATION annot,
   int index,
@@ -601,6 +612,7 @@ PdfAnnotation _readAnnotation(
       final borderWidth = _readAnnotBorderWidth(page, annot, arena, defaultWidth: 0.0);
       final appearanceRuns = _parseAppearanceRunsJson(
         _PdfPagePdfium._getAnnotField(_freeTextRunsKey, annot, arena),
+        doc,
         page,
         name,
         arena,
@@ -1119,7 +1131,7 @@ List<PdfAnnotation> _loadPageAnnotations(
       try {
         // Hide internal companion appearance stamps created for FreeText annotations.
         if (_PdfPagePdfium._getAnnotField(_freeTextAppearanceKey, annot, arena) != null) continue;
-        result.add(_readAnnotation(page, annot, i, params.bbLeft, params.bbBottom, arena));
+        result.add(_readAnnotation(doc, page, annot, i, params.bbLeft, params.bbBottom, arena));
       } finally {
         pdfium.FPDFPage_CloseAnnot(annot);
       }
@@ -1171,7 +1183,7 @@ PdfAnnotation _addPageAnnotation(
       _forceAnnotAppearances(page);
       pdfium.FPDFPage_GenerateContent(page);
     }
-    return _readAnnotation(page, annot, index, params.bbLeft, params.bbBottom, arena);
+    return _readAnnotation(doc, page, annot, index, params.bbLeft, params.bbBottom, arena);
   } finally {
     for (final bmp in pendingBitmaps) {
       pdfium.FPDFBitmap_Destroy(bmp);
@@ -1315,7 +1327,7 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
       pdfium.FPDFPage_GenerateContent(page);
     }
     return (
-      annotation: _readAnnotation(page, annot, resultIndex, params.bbLeft, params.bbBottom, arena),
+      annotation: _readAnnotation(doc, page, annot, resultIndex, params.bbLeft, params.bbBottom, arena),
       errorKind: _AnnotUpdateErrorKind.none,
       message: null,
       count: count,
@@ -1441,7 +1453,7 @@ enum _AnnotUpdateErrorKind { none, outOfRange, loadFailed, subtypeMismatch, quad
       );
     }
     return (
-      annotation: _readAnnotation(page, reloaded, resultIndex, params.bbLeft, params.bbBottom, arena),
+      annotation: _readAnnotation(doc, page, reloaded, resultIndex, params.bbLeft, params.bbBottom, arena),
       errorKind: _AnnotUpdateErrorKind.none,
       message: null,
       count: initialCount,

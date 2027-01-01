@@ -1742,6 +1742,28 @@ class _PdfDocumentPdfium extends PdfDocument
     }
   }
 
+  void _notifyPagesContentChanged(Set<int> affectedPageIndices) {
+    if (affectedPageIndices.isEmpty) return;
+    _hasAnnotationEdits = true;
+    for (final doc in _openDocuments.toList()) {
+      doc._notifyOwnPagesContentChanged(this, affectedPageIndices);
+    }
+  }
+
+  void _notifyOwnPagesContentChanged(_PdfDocumentPdfium sourceDoc, Set<int> affectedPageIndices) {
+    if (isDisposed) return;
+    final changes = <int, PdfPageStatusChange>{};
+    for (var i = 0; i < _pages.length; i++) {
+      final raw = _pages[i].unwrap<_PdfPagePdfium>();
+      if (raw != null && identical(raw.document, sourceDoc) && affectedPageIndices.contains(raw.pageNumber - 1)) {
+        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true, isTextChanged: false);
+      }
+    }
+    if (changes.isNotEmpty) {
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
+    }
+  }
+
   void _notifyOwnPageContentChanged(_PdfPagePdfium page) {
     if (isDisposed) return;
     final changes = <int, PdfPageStatusChange>{};
@@ -2943,7 +2965,11 @@ class _PdfPagePdfium extends PdfPage
       ignoreReadOnly: ignoreReadOnly,
     ));
     final updated = unwrapFormFieldUpdateResult(outcome, field.annotationIndex);
-    document._notifyPageContentChanged(this);
+    if (outcome.affectedPageIndices.length > 1) {
+      document._notifyPagesContentChanged(outcome.affectedPageIndices.toSet());
+    } else {
+      document._notifyPageContentChanged(this);
+    }
     return updated;
   }
 
