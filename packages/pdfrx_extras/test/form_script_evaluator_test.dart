@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
-import 'package:pdfrx_example/form_script_evaluator.dart';
+import 'package:pdfrx_extras/forms.dart';
 
 void main() {
   const dummyRect = PdfRect(0, 20, 100, 0);

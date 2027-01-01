@@ -1,0 +1,23 @@
+name: pdfrx_extras
+description: Optional high-level Flutter UI widgets and controllers for pdfrx, including interactive PDF annotation editing and AcroForm filling.
+version: 0.1.0
+homepage: https://github.com/espresso3389/pdfrx
+repository: https://github.com/espresso3389/pdfrx/tree/master/packages/pdfrx_extras
+issue_tracker: https://github.com/espresso3389/pdfrx/issues
+
+environment:
+  sdk: ^3.14.0
+  flutter: '>=3.50.0'
+resolution: workspace
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.11.1
+  pdfrx: ^3.10.0
+  web: ^1.1.2
+
+dev_dependencies:
+  flutter_lints:
+  flutter_test:
+    sdk: flutter

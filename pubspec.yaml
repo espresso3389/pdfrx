@@ -7,6 +7,7 @@ workspace:
   - packages/pdfrx
   - packages/pdfrx_engine
   - packages/pdfrx_coregraphics
+  - packages/pdfrx_extras
   - packages/pdfrx/example/viewer
   - packages/pdfrx/example/pdf_combine
   - packages/pdfrx/example/structure_explorer

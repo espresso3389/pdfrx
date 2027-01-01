@@ -7,15 +7,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:pdfrx_extras/pdfrx_extras.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'annotation_canvas_overlay.dart';
-import 'annotation_editor_controller.dart';
-import 'annotation_toolbar.dart';
-import 'annotations_view.dart';
 import 'document_info_view.dart';
-import 'form_editor_controller.dart';
-import 'form_field_overlay.dart';
 import 'google_fonts_resolver.dart';
 import 'markers_view.dart';
 import 'outline_view.dart';
