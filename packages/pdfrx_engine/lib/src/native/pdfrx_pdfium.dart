@@ -26,6 +26,8 @@ import '../pdf_document_event.dart';
 import '../pdf_document_save.dart';
 import '../pdf_exception.dart';
 import '../pdf_font_query.dart';
+import '../pdf_form_editor.dart';
+import '../pdf_form_field.dart';
 import '../pdf_hebrew_text_normalizer.dart';
 import '../pdf_image.dart';
 import '../pdf_link.dart';
@@ -49,6 +51,7 @@ import 'pdf_font_source.dart';
 import 'pdfium.dart';
 import 'pdfium_file_access.dart';
 import 'pdfium_file_write.dart';
+import 'pdfium_forms.dart';
 import 'worker.dart';
 import 'resource_lifetime.dart';
 
@@ -1013,12 +1016,14 @@ typedef _PageMeasurement = ({int pageIndex, double width, double height, int rot
 typedef _PageMeasurements = ({List<_PageMeasurement> pages, int totalPageCount});
 
 class _PdfDocumentPdfium extends PdfDocument
-    implements PdfPageMetadataLoader, PdfDocumentStreamingSaver, PdfDocumentUpdateBatcher {
+    implements PdfPageMetadataLoader, PdfDocumentStreamingSaver, PdfDocumentUpdateBatcher, PdfDocumentFormInfo {
   final pdfium_bindings.FPDF_DOCUMENT document;
   final void Function()? disposeCallback;
   final int securityHandlerRevision;
   final pdfium_bindings.FPDF_FORMHANDLE formHandle;
   final Pointer<pdfium_bindings.FPDF_FORMFILLINFO> formInfo;
+  @override
+  final PdfFormType formType;
   bool get isDisposed => _lifetime.isClosing;
   bool _documentLoadCompleteNotified = false;
   // Opening a document can produce both a load-complete event and a missing-font event before callers can subscribe.
@@ -1043,6 +1048,7 @@ class _PdfDocumentPdfium extends PdfDocument
     required this.permissions,
     required this.formHandle,
     required this.formInfo,
+    required this.formType,
     this.disposeCallback,
   }) {
     _openDocuments.add(this);
@@ -1074,11 +1080,13 @@ class _PdfDocumentPdfium extends PdfDocument
             formInfo = calloc<pdfium_bindings.FPDF_FORMFILLINFO>();
             formInfo.ref.version = 1;
             formHandle = pdfium.FPDFDOC_InitFormFillEnvironment(doc, formInfo);
+            final formType = pdfFormTypeFromPdfium(pdfium.FPDF_GetFormType(doc));
             return (
               permissions: permissions,
               securityHandlerRevision: securityHandlerRevision,
               formHandle: formHandle.address,
               formInfo: formInfo.address,
+              formType: formType,
             );
           } catch (e) {
             try {
@@ -1104,6 +1112,7 @@ class _PdfDocumentPdfium extends PdfDocument
             : null,
         formHandle: pdfium_bindings.FPDF_FORMHANDLE.fromAddress(result.formHandle),
         formInfo: Pointer<pdfium_bindings.FPDF_FORMFILLINFO>.fromAddress(result.formInfo),
+        formType: result.formType,
         disposeCallback: disposeCallback,
       );
 
@@ -2125,7 +2134,12 @@ class _DocumentPageArranger with ShuffleItemsInPlaceMixin {
 
 class _PdfPagePdfium extends PdfPage
     with PdfPageLinkCache
-    implements PdfPageSearchTextSource, PdfPageCancelableTextSource, PdfPageStructTreeSource, PdfPageAnnotationEditor {
+    implements
+        PdfPageSearchTextSource,
+        PdfPageCancelableTextSource,
+        PdfPageStructTreeSource,
+        PdfPageAnnotationEditor,
+        PdfPageFormEditor {
   @override
   final _PdfDocumentPdfium document;
   @override
@@ -2899,6 +2913,60 @@ class _PdfPagePdfium extends PdfPage
     }
     return removed;
   }
+
+  @override
+  Future<List<PdfFormField>> loadFormFields() async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    final result = await document._computeWithArena(_loadPageFormFields, (
+      document: document.document.address,
+      formHandle: document.formHandle.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+    ));
+    if (!_canReadPageObjects) throw StateError('Page is no longer available.');
+    return result;
+  }
+
+  @override
+  Future<PdfFormField> updateFormField(PdfFormField field) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    validateEditableFormField(field);
+    final outcome = await document._computeWithArena(_updatePageFormField, (
+      document: document.document.address,
+      formHandle: document.formHandle.address,
+      pageNumber: pageNumber,
+      bbLeft: bbLeft,
+      bbBottom: bbBottom,
+      field: field,
+    ));
+    final updated = unwrapFormFieldUpdateResult(outcome, field.annotationIndex);
+    document._notifyPageContentChanged(this);
+    return updated;
+  }
+
+  static List<PdfFormField> _loadPageFormFields(
+    Arena arena,
+    ({int document, int formHandle, int pageNumber, double bbLeft, double bbBottom}) params,
+  ) => pdfiumLoadFormFields(
+    docAddress: params.document,
+    formHandleAddress: params.formHandle,
+    pageIndex: params.pageNumber - 1,
+    bbLeft: params.bbLeft,
+    bbBottom: params.bbBottom,
+  );
+
+  static PdfiumFormFieldUpdateResult _updatePageFormField(
+    Arena arena,
+    ({int document, int formHandle, int pageNumber, double bbLeft, double bbBottom, PdfFormField field}) params,
+  ) => pdfiumUpdateFormField(
+    docAddress: params.document,
+    formHandleAddress: params.formHandle,
+    pageIndex: params.pageNumber - 1,
+    bbLeft: params.bbLeft,
+    bbBottom: params.bbBottom,
+    field: params.field,
+  );
 
   static PdfRect _rectFromLTRBBuffer(Pointer<Double> buffer, double bbLeft, double bbBottom) {
     final left = buffer[0] - bbLeft;

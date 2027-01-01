@@ -17,6 +17,24 @@ const Pdfium = {
     Pdfium.stackRestore = Pdfium.wasmExports['_emscripten_stack_restore'];
     Pdfium.setThrew = Pdfium.wasmExports['setThrew'];
     Pdfium.__emscripten_stack_alloc = wasmExports['_emscripten_stack_alloc'];
+    // Workaround for a chromium/8244 pdfium.wasm bug where document loading writes
+    // two bytes (0x53, 0xfc) to address 0x800..0x801, clobbering the "\0Opt\0"
+    // string literal in .rodata and breaking FPDFAnnot_GetOptionCount().
+    const mem = new Uint8Array(Pdfium.memory.buffer, 0x800, 5);
+    Pdfium._needsOptRodataGuard =
+      mem[0] === 0x00 && mem[1] === 0x4f && mem[2] === 0x70 && mem[3] === 0x74 && mem[4] === 0x00;
+  },
+
+  /**
+   * Restores the "\0Opt\0" .rodata bytes at 0x800..0x801 if clobbered by chromium/8244 pdfium.wasm.
+   */
+  restoreOptRodataGuard: function () {
+    if (!Pdfium._needsOptRodataGuard) return;
+    const mem = new Uint8Array(Pdfium.memory.buffer, 0x800, 2);
+    if (mem[0] !== 0x00 || mem[1] !== 0x4f) {
+      mem[0] = 0x00;
+      mem[1] = 0x4f;
+    }
   },
 
   /**
@@ -1917,6 +1935,8 @@ function _loadDocument(docHandle, useProgressiveLoading, onDispose) {
       };
     }
 
+    Pdfium.restoreOptRodataGuard();
+
     missingFonts[docHandle] = {};
     lastMissingFonts = {};
 
@@ -1930,6 +1950,7 @@ function _loadDocument(docHandle, useProgressiveLoading, onDispose) {
     uint32.fill(0); // PDFium calls any non-null callback, and malloc does not clear memory
     uint32[0] = 1; // version
     formHandle = Pdfium.wasmExports.FPDFDOC_InitFormFillEnvironment(docHandle, formInfo);
+    const formType = Pdfium.wasmExports.FPDF_GetFormType(docHandle);
 
     const pages = _loadPagesInLimitedTime(docHandle, 0, useProgressiveLoading ? 1 : null);
     if (useProgressiveLoading) {
@@ -1958,6 +1979,7 @@ function _loadDocument(docHandle, useProgressiveLoading, onDispose) {
       pages: pages,
       formHandle: formHandle,
       formInfo: formInfo,
+      formType: formType,
       missingFonts: missingFonts[docHandle],
     };
   } catch (e) {
@@ -4435,6 +4457,279 @@ function removeAnnotation(params) {
   });
 }
 
+const FPDF_ANNOT_WIDGET = 20;
+
+const FPDF_FORMFIELD_UNKNOWN = 0;
+const FPDF_FORMFIELD_PUSHBUTTON = 1;
+const FPDF_FORMFIELD_CHECKBOX = 2;
+const FPDF_FORMFIELD_RADIOBUTTON = 3;
+const FPDF_FORMFIELD_COMBOBOX = 4;
+const FPDF_FORMFIELD_LISTBOX = 5;
+const FPDF_FORMFIELD_TEXTFIELD = 6;
+const FPDF_FORMFIELD_SIGNATURE = 7;
+
+const FPDF_FORMFLAG_READONLY = 1;
+const FPDF_FORMFLAG_CHOICE_EDIT = 262144;
+const FPDF_FORMFLAG_CHOICE_MULTI_SELECT = 2097152;
+
+function _readFormUtf16(getter) {
+  const byteLen = getter(0, 0);
+  if (byteLen <= 2) return null;
+  const buf = Pdfium.wasmExports.malloc(byteLen);
+  if (!buf) return null;
+  try {
+    const written = getter(buf, byteLen);
+    if (written <= 2) return null;
+    const units = new Uint16Array(Pdfium.memory.buffer, buf, written >> 1);
+    let end = units.length;
+    while (end > 0 && units[end - 1] === 0) end--;
+    let out = '';
+    for (let i = 0; i < end; i++) out += String.fromCharCode(units[i]);
+    return out;
+  } finally {
+    Pdfium.wasmExports.free(buf);
+  }
+}
+
+function _readFormField(formHandle, annot, annotationIndex) {
+  const w = Pdfium.wasmExports;
+  if (w.FPDFAnnot_GetSubtype(annot) !== FPDF_ANNOT_WIDGET) return null;
+  const type = w.FPDFAnnot_GetFormFieldType(formHandle, annot);
+  const name = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldName(formHandle, annot, b, l)) ?? '';
+  const alternateName = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldAlternateName(formHandle, annot, b, l));
+  const flags = w.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
+  const controlCountRaw = w.FPDFAnnot_GetFormControlCount(formHandle, annot);
+  const controlIndexRaw = w.FPDFAnnot_GetFormControlIndex(formHandle, annot);
+  const controlCount = controlCountRaw > 0 ? controlCountRaw : 1;
+  const controlIndex = controlIndexRaw >= 0 ? controlIndexRaw : 0;
+
+  let rect = [0, 0, 0, 0];
+  const rectPtr = w.malloc(16);
+  try {
+    if (w.FPDFAnnot_GetRect(annot, rectPtr)) {
+      const f = new Float32Array(Pdfium.memory.buffer, rectPtr, 4);
+      rect = [f[0], f[1], f[2], f[3]];
+    }
+  } finally {
+    w.free(rectPtr);
+  }
+
+  const base = {
+    annotationIndex,
+    type,
+    name,
+    alternateName,
+    rect,
+    flags,
+    controlIndex,
+    controlCount,
+  };
+
+  if (type === FPDF_FORMFIELD_TEXTFIELD) {
+    base.value = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldValue(formHandle, annot, b, l)) ?? '';
+  } else if (type === FPDF_FORMFIELD_CHECKBOX || type === FPDF_FORMFIELD_RADIOBUTTON) {
+    base.isChecked = Boolean(w.FPDFAnnot_IsChecked(formHandle, annot));
+    base.exportValue = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldExportValue(formHandle, annot, b, l));
+  } else if (type === FPDF_FORMFIELD_COMBOBOX || type === FPDF_FORMFIELD_LISTBOX) {
+    const optCount = w.FPDFAnnot_GetOptionCount(formHandle, annot);
+    const options = [];
+    const selectedIndices = [];
+    for (let i = 0; i < optCount; i++) {
+      const label = _readFormUtf16((b, l) => w.FPDFAnnot_GetOptionLabel(formHandle, annot, i, b, l)) ?? '';
+      const isSelected = Boolean(w.FPDFAnnot_IsOptionSelected(formHandle, annot, i));
+      options.push({ index: i, label, isSelected });
+      if (isSelected) selectedIndices.push(i);
+    }
+    base.options = options;
+    base.selectedIndices = selectedIndices;
+    if (type === FPDF_FORMFIELD_COMBOBOX) {
+      base.value = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldValue(formHandle, annot, b, l));
+    }
+  }
+  return base;
+}
+
+function loadFormFields(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    const formHandle = lifetime.formHandle;
+    if (!formHandle) return { fields: [] };
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const pageHandle = Pdfium.wasmExports.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      throw new Error('Failed to load page.');
+    }
+    Pdfium.wasmExports.FORM_OnAfterLoadPage(pageHandle, formHandle);
+    try {
+      const count = Pdfium.wasmExports.FPDFPage_GetAnnotCount(pageHandle);
+      const fields = [];
+      for (let i = 0; i < count; i++) {
+        const annot = Pdfium.wasmExports.FPDFPage_GetAnnot(pageHandle, i);
+        if (!annot) continue;
+        try {
+          const field = _readFormField(formHandle, annot, i);
+          if (field) fields.push(field);
+        } finally {
+          Pdfium.wasmExports.FPDFPage_CloseAnnot(annot);
+        }
+      }
+      return { fields };
+    } finally {
+      Pdfium.wasmExports.FORM_OnBeforeClosePage(pageHandle, formHandle);
+      Pdfium.wasmExports.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function _toggleWasmButtonWidget(formHandle, pageHandle, annot, wantChecked) {
+  const w = Pdfium.wasmExports;
+  w.FORM_SetFocusedAnnot(formHandle, annot);
+  w.FORM_OnChar(formHandle, pageHandle, 0x20, 0);
+  if (Boolean(w.FPDFAnnot_IsChecked(formHandle, annot)) !== wantChecked) {
+    const rectPtr = w.malloc(16);
+    try {
+      if (w.FPDFAnnot_GetRect(annot, rectPtr)) {
+        const f = new Float32Array(Pdfium.memory.buffer, rectPtr, 4);
+        const cx = (f[0] + f[2]) / 2.0;
+        const cy = (f[1] + f[3]) / 2.0;
+        w.FORM_OnLButtonDown(formHandle, pageHandle, 0, cx, cy);
+        w.FORM_OnLButtonUp(formHandle, pageHandle, 0, cx, cy);
+      }
+    } finally {
+      w.free(rectPtr);
+    }
+  }
+}
+
+function updateFormField(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    const formHandle = lifetime.formHandle;
+    if (!formHandle) {
+      return { field: null, errorKind: 'unsupported', message: 'Form fill environment is not available.', count: 0 };
+    }
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const w = Pdfium.wasmExports;
+    const pageHandle = w.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      return { field: null, errorKind: 'failed', message: 'Failed to load page.', count: 0 };
+    }
+    w.FORM_OnAfterLoadPage(pageHandle, formHandle);
+    let annot = 0;
+    try {
+      const f = params.field;
+      const count = w.FPDFPage_GetAnnotCount(pageHandle);
+      if (f.annotationIndex < 0 || f.annotationIndex >= count) {
+        return { field: null, errorKind: 'outOfRange', message: null, count };
+      }
+      annot = w.FPDFPage_GetAnnot(pageHandle, f.annotationIndex);
+      if (!annot) {
+        return { field: null, errorKind: 'failed', message: `Failed to load annotation at index ${f.annotationIndex}.`, count };
+      }
+      if (w.FPDFAnnot_GetSubtype(annot) !== FPDF_ANNOT_WIDGET) {
+        return { field: null, errorKind: 'notWidget', message: `Annotation at index ${f.annotationIndex} is not a form widget.`, count };
+      }
+      const actualType = w.FPDFAnnot_GetFormFieldType(formHandle, annot);
+      if (actualType !== f.type) {
+        return {
+          field: null,
+          errorKind: 'typeMismatch',
+          message: `Form field type mismatch at index ${f.annotationIndex}: expected ${actualType}, got ${f.type}.`,
+          count,
+        };
+      }
+      const actualFlags = w.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
+      if ((actualFlags & FPDF_FORMFLAG_READONLY) !== 0) {
+        return { field: null, errorKind: 'readOnly', message: `Form field at index ${f.annotationIndex} is read-only.`, count };
+      }
+
+      if (f.type === FPDF_FORMFIELD_TEXTFIELD) {
+        const wide = StringUtils.allocateUTF16(f.value ?? '');
+        try {
+          w.FORM_SetFocusedAnnot(formHandle, annot);
+          w.FORM_SelectAllText(formHandle, pageHandle);
+          w.FORM_ReplaceSelection(formHandle, pageHandle, wide);
+          w.FORM_ForceToKillFocus(formHandle);
+        } finally {
+          StringUtils.freeUTF16(wide);
+        }
+      } else if (f.type === FPDF_FORMFIELD_CHECKBOX || f.type === FPDF_FORMFIELD_RADIOBUTTON) {
+        const currentlyChecked = Boolean(w.FPDFAnnot_IsChecked(formHandle, annot));
+        const wantChecked = Boolean(f.isChecked);
+        if (currentlyChecked !== wantChecked) {
+          _toggleWasmButtonWidget(formHandle, pageHandle, annot, wantChecked);
+          w.FORM_ForceToKillFocus(formHandle);
+        }
+      } else if (f.type === FPDF_FORMFIELD_COMBOBOX) {
+        const optCount = w.FPDFAnnot_GetOptionCount(formHandle, annot);
+        const sel = Array.isArray(f.selectedIndices) ? f.selectedIndices : [];
+        if (sel.length > 1) {
+          return { field: null, errorKind: 'invalidArgument', message: 'Combo box supports at most one selected index.', count };
+        }
+        if (sel.length === 1) {
+          const targetIdx = sel[0];
+          if (targetIdx < 0 || targetIdx >= optCount) {
+            return { field: null, errorKind: 'outOfRange', message: `Combo box option index ${targetIdx} is out of range (0..${optCount - 1}).`, count: optCount };
+          }
+          w.FORM_SetFocusedAnnot(formHandle, annot);
+          w.FORM_SetIndexSelected(formHandle, pageHandle, targetIdx, 1);
+          w.FORM_ForceToKillFocus(formHandle);
+        } else if (f.value != null) {
+          if ((actualFlags & FPDF_FORMFLAG_CHOICE_EDIT) === 0) {
+            return { field: null, errorKind: 'invalidArgument', message: 'Cannot set custom text on a non-editable combo box.', count };
+          }
+          const text = String(f.value);
+          const wide = text.length > 0 ? StringUtils.allocateUTF16(text) : 0;
+          try {
+            w.FORM_SetFocusedAnnot(formHandle, annot);
+            w.FORM_SelectAllText(formHandle, pageHandle);
+            // Backspace clears the selected option and marks the editable combo box modified.
+            w.FORM_OnChar(formHandle, pageHandle, 0x08, 0);
+            if (wide) {
+              w.FORM_ReplaceSelection(formHandle, pageHandle, wide);
+            }
+            w.FORM_ForceToKillFocus(formHandle);
+          } finally {
+            if (wide) StringUtils.freeUTF16(wide);
+          }
+        }
+      } else if (f.type === FPDF_FORMFIELD_LISTBOX) {
+        const optCount = w.FPDFAnnot_GetOptionCount(formHandle, annot);
+        const sel = Array.isArray(f.selectedIndices) ? f.selectedIndices : [];
+        const multiSelect = (actualFlags & FPDF_FORMFLAG_CHOICE_MULTI_SELECT) !== 0;
+        if (sel.length > 1 && !multiSelect) {
+          return { field: null, errorKind: 'invalidArgument', message: 'Multiple selection is not enabled on this list box.', count };
+        }
+        const wanted = new Set();
+        for (const idx of sel) {
+          if (idx < 0 || idx >= optCount) {
+            return { field: null, errorKind: 'outOfRange', message: `List box option index ${idx} is out of range (0..${optCount - 1}).`, count: optCount };
+          }
+          wanted.add(idx);
+        }
+        w.FORM_SetFocusedAnnot(formHandle, annot);
+        for (let i = 0; i < optCount; i++) {
+          const isSel = Boolean(w.FPDFAnnot_IsOptionSelected(formHandle, annot, i));
+          const want = wanted.has(i);
+          if (isSel !== want) {
+            w.FORM_SetIndexSelected(formHandle, pageHandle, i, want ? 1 : 0);
+          }
+        }
+        w.FORM_ForceToKillFocus(formHandle);
+      } else {
+        return { field: null, errorKind: 'unsupported', message: `Form field type ${f.type} is not editable.`, count };
+      }
+
+      const updated = _readFormField(formHandle, annot, f.annotationIndex);
+      return { field: updated, errorKind: 'none', message: null, count };
+    } finally {
+      if (annot) w.FPDFPage_CloseAnnot(annot);
+      w.FORM_OnBeforeClosePage(pageHandle, formHandle);
+      w.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
 /**
  *
  * @param {number} annot
@@ -5562,6 +5857,8 @@ const functions = {
   updateAnnotation,
   replaceAnnotation,
   removeAnnotation,
+  loadFormFields,
+  updateFormField,
   listPageImages,
   decodePageImage,
   reloadFonts,
