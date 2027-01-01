@@ -145,5 +145,22 @@ not establish a general speed advantage over PDFium.
 - In document links are always `xyz` and zoom is not reliable (or omitted) in certain situations
 - Text extraction does not fully cover certain scenarios like vertical texts or R-to-L texts so far
 - Explicit render rotation overrides are not fully implemented
-- `assemble`, `encodePdf`, `reloadPages` and `useNativeDocumentHandle` are not implemented
+- Annotation inspection/editing and full PDF saving are supported; see [PDF Annotation Editing](../../doc/PDF-Annotation-Editing.md)
+- `encodePdf` does not support incremental saves, encrypted documents (even with `removeSecurity: true`), or rearranged pages
+- `assemble`, `reloadPages` and `useNativeDocumentHandle` are not implemented
 - PDFium-specific native handle and printing integrations cannot be used with this backend
+
+To run only the annotation bridge tests (real PDFKit CRUD, rendering and saved PDF
+round trips):
+
+```sh
+PDFRX_ANNOTATIONS_ONLY=1 bash packages/pdfrx_coregraphics/tool/run_native_tests.sh
+```
+
+To also verify the saved fixture with PDFium:
+
+```sh
+PDFRX_ANNOTATION_OUTPUT=/tmp/pdfrx-annotations.pdf PDFRX_ANNOTATIONS_ONLY=1 \
+  bash packages/pdfrx_coregraphics/tool/run_native_tests.sh
+dart run packages/pdfrx_coregraphics/tool/verify_annotations.dart /tmp/pdfrx-annotations.pdf
+```

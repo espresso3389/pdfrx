@@ -12,6 +12,8 @@ import 'package:pdfrx_engine/src/native/pdf_file_cache.dart';
 // ignore: implementation_imports
 import 'package:pdfrx_engine/src/pdf_page_proxies.dart';
 
+part 'src/annotations.dart';
+
 const _kPasswordErrorCode = 'wrong-password';
 
 /// CoreGraphics backed implementation of [PdfrxEntryFunctions].
@@ -461,6 +463,7 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
           rotation: _rotationFromDegrees(pageInfos[i]['rotation'] as int? ?? 0),
         ),
     ]);
+    doc._originalPageCount = doc._pages.length;
     // CoreGraphics loads all pages immediately, so notify load complete
     if (!useProgressiveLoading) {
       doc._notifyDocumentLoadComplete();
@@ -497,6 +500,7 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
   bool _loadCompleteNotified = false;
 
   List<PdfPage> _pages = const [];
+  int? _originalPageCount;
 
   @override
   final bool isEncrypted;
@@ -616,9 +620,15 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
 
     _pages = pages;
     if (changes.isNotEmpty || pages.length != previousPageCount) {
+      _hasUnsavedChanges = true;
       subject.add(PdfDocumentPageStatusChangedEvent(this, changes: changes));
     }
   }
+
+  bool _hasUnsavedChanges = false;
+
+  @override
+  bool get hasUnsavedChanges => _hasUnsavedChanges;
 
   @override
   Future<bool> assemble() async {
@@ -632,9 +642,43 @@ class _CoreGraphicsPdfDocument extends PdfDocument {
     bool incremental = false,
     bool removeSecurity = false,
   }) async {
-    throw UnimplementedError(
-      'encodePdf() is not implemented for CoreGraphics backend.',
-    );
+    if (_disposed) throw StateError('Document is disposed.');
+    if (incremental) {
+      throw UnsupportedError('PDFKit does not support incremental encoding.');
+    }
+    if (isEncrypted) {
+      throw UnsupportedError(
+        'Encoding encrypted documents is not supported by this backend.',
+      );
+    }
+    if (_pages.length != _originalPageCount) {
+      throw UnsupportedError('Encoding rearranged pages is not supported.');
+    }
+    for (var i = 0; i < _pages.length; i++) {
+      final page = _pages[i];
+      if (page is! _CoreGraphicsPdfPage ||
+          !identical(page._document, this) ||
+          page.index != i) {
+        throw UnsupportedError(
+          'Encoding rearranged pages requires assemble(), which is not supported.',
+        );
+      }
+    }
+    final Uint8List? result;
+    try {
+      result = await channel.invokeMethod<Uint8List>('encodePdf', {
+        'handle': handle,
+      });
+    } on PlatformException catch (e) {
+      if (e.code == 'unsupported') {
+        throw UnsupportedError(e.message ?? 'Unsupported PDF.');
+      }
+      throw PdfException(e.message ?? e.code);
+    }
+    if (_disposed || result == null) {
+      throw StateError('Document is no longer available.');
+    }
+    return result;
   }
 
   @override
@@ -702,7 +746,9 @@ class _CoreGraphicsPageImage implements PdfPageImageObject {
   }
 }
 
-class _CoreGraphicsPdfPage extends PdfPage with PdfPageLinkCache {
+class _CoreGraphicsPdfPage extends PdfPage
+    with PdfPageLinkCache
+    implements PdfPageAnnotationEditor {
   _CoreGraphicsPdfPage({
     required _CoreGraphicsPdfDocument document,
     required this.index,
@@ -737,6 +783,106 @@ class _CoreGraphicsPdfPage extends PdfPage with PdfPageLinkCache {
 
   @override
   bool get isLoaded => !_document._disposed;
+
+  Future<T?> _annotationCall<T>(
+    String method, [
+    Map<String, Object?> parameters = const {},
+  ]) async {
+    if (_document._disposed) throw StateError('Document is disposed.');
+    try {
+      final result = await _document.channel.invokeMethod<T>(method, {
+        'handle': _document.handle,
+        'pageIndex': index,
+        ...parameters,
+      });
+      if (_document._disposed) throw StateError('Document is disposed.');
+      return result;
+    } on PlatformException catch (e) {
+      switch (e.code) {
+        case 'annotation-index':
+          throw RangeError(e.message);
+        case 'annotation-argument':
+          throw ArgumentError(e.message);
+        case 'annotation-unsupported':
+          throw UnsupportedError(e.message ?? 'Unsupported annotation.');
+        default:
+          throw PdfException(e.message ?? e.code);
+      }
+    }
+  }
+
+  void _annotationsChanged() {
+    if (_document._disposed) return;
+    _document._hasUnsavedChanges = true;
+    final changes = <int, PdfPageStatusChange>{};
+    for (var i = 0; i < _document.pages.length; i++) {
+      final page = _document.pages[i];
+      if (identical(page.unwrap<_CoreGraphicsPdfPage>(), this)) {
+        changes[i + 1] = PdfPageStatusChange.modified(
+          page: page,
+          isContentChanged: true,
+          isTextChanged: false,
+        );
+      }
+    }
+    if (changes.isNotEmpty) {
+      _document.subject.add(
+        PdfDocumentPageStatusChangedEvent(_document, changes: changes),
+      );
+    }
+  }
+
+  @override
+  Future<List<PdfAnnotation>> loadAnnotations() async {
+    final result = await _annotationCall<List<Object?>>('loadAnnotations');
+    if (result == null) throw StateError('Page is no longer available.');
+    return List.unmodifiable(
+      result.map(
+        (raw) => _annotationFromCoreGraphicsMap(raw as Map<Object?, dynamic>),
+      ),
+    );
+  }
+
+  @override
+  Future<PdfAnnotation> addAnnotation(PdfAnnotation annotation) =>
+      _writeAnnotation('addAnnotation', annotation);
+
+  @override
+  Future<PdfAnnotation> updateAnnotation(int index, PdfAnnotation annotation) {
+    if (index < 0) throw RangeError.value(index, 'index');
+    return _writeAnnotation('updateAnnotation', annotation, index: index);
+  }
+
+  @override
+  Future<PdfAnnotation> replaceAnnotation(int index, PdfAnnotation annotation) {
+    if (index < 0) throw RangeError.value(index, 'index');
+    return _writeAnnotation('replaceAnnotation', annotation, index: index);
+  }
+
+  Future<PdfAnnotation> _writeAnnotation(
+    String method,
+    PdfAnnotation annotation, {
+    int? index,
+  }) async {
+    _validateEditableCoreGraphicsAnnotation(annotation);
+    final result = await _annotationCall<Map<Object?, dynamic>>(method, {
+      'annotation': _annotationToCoreGraphicsMap(annotation),
+      'index': ?index,
+    });
+    if (result == null) throw StateError('Page is no longer available.');
+    _annotationsChanged();
+    return _annotationFromCoreGraphicsMap(result);
+  }
+
+  @override
+  Future<bool> removeAnnotation(int index) async {
+    final removed = await _annotationCall<bool>('removeAnnotation', {
+      'index': index,
+    });
+    if (removed == null) throw StateError('Page is no longer available.');
+    if (removed) _annotationsChanged();
+    return removed;
+  }
 
   @override
   Future<PdfImage?> render({

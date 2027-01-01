@@ -904,21 +904,36 @@ class _PdfViewerState extends State<PdfViewer>
         _imageCache.cancelPendingRenderings(change.key);
         _magnifierImageCache.cancelPendingRenderings(change.key);
         final status = change.value;
-        final metadataOnly = status is PdfPageStatusModified && !status.isContentChanged;
-        _imageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
-        _magnifierImageCache.makeCacheImageForPageDirty(change.key, page: metadataOnly ? status.page : null);
+        final modified = status is PdfPageStatusModified ? status : null;
+        _imageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceDirty: modified?.isContentChanged ?? false,
+        );
+        _magnifierImageCache.makeCacheImageForPageDirty(
+          change.key,
+          page: modified?.page,
+          forceDirty: modified?.isContentChanged ?? false,
+        );
         _canvasLinkPainter.releaseLinksForPage(change.key);
-        _textCache?.invalidate(change.key);
-        _textSelectionIndexes.invalidate(change.key);
-        _textSemanticsCache.invalidatePage(change.key);
+        if (modified == null || modified.isTextChanged) {
+          _textCache?.invalidate(change.key);
+          _textSelectionIndexes.invalidate(change.key);
+          _textSemanticsCache.invalidatePage(change.key);
+        }
       }
-      // Only drop the selection if one of the changed pages is actually part of it;
-      // otherwise incremental loading of unrelated pages would keep clearing it.
+      // Only drop the selection if one of the changed pages actually altered its text;
+      // incremental loading and annotation-only edits preserve the active text selection.
       if (hasSelectedText) {
         final pageFrom = min(_selA!.text.pageNumber, _selB!.text.pageNumber);
         final pageTo = max(_selA!.text.pageNumber, _selB!.text.pageNumber);
         if (pageTo > event.document.pages.length ||
-            event.changes.keys.any((page) => page >= pageFrom && page <= pageTo)) {
+            event.changes.entries.any(
+              (entry) =>
+                  entry.key >= pageFrom &&
+                  entry.key <= pageTo &&
+                  (entry.value is! PdfPageStatusModified || (entry.value as PdfPageStatusModified).isTextChanged),
+            )) {
           _clearTextSelections(invalidate: false);
         }
       }

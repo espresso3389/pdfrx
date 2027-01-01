@@ -27,6 +27,13 @@ abstract class PdfDocument {
   /// Determine whether the PDF file is encrypted or not.
   bool get isEncrypted;
 
+  /// Whether the in-memory document has unsaved modifications (such as page
+  /// structure edits or annotation edits).
+  ///
+  /// When `true`, callers should avoid reopening the document from its original
+  /// source because doing so would discard the in-memory edits.
+  bool get hasUnsavedChanges => false;
+
   /// PdfDocument must have [dispose] function.
   Future<void> dispose();
 

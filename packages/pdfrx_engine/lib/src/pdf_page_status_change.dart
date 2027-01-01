@@ -28,9 +28,11 @@ abstract class PdfPageStatusChange {
   /// Return [PdfPageStatusModified].
   ///
   /// Set [isContentChanged] to false only when measuring existing page metadata
-  /// without changing the page's rendered content.
-  static PdfPageStatusChange modified({required PdfPage page, bool isContentChanged = true}) =>
-      PdfPageStatusModified(page: page, isContentChanged: isContentChanged);
+  /// without changing the page's rendered content. Set [isTextChanged] to false
+  /// for in-place visual edits (such as annotation edits) that do not alter the
+  /// underlying page text stream.
+  static PdfPageStatusChange modified({required PdfPage page, bool isContentChanged = true, bool? isTextChanged}) =>
+      PdfPageStatusModified(page: page, isContentChanged: isContentChanged, isTextChanged: isTextChanged);
 }
 
 /// Event that is triggered when a PDF page is moved inside the same document.
@@ -60,7 +62,8 @@ class PdfPageStatusMoved extends PdfPageStatusChange {
 
 /// Event that is triggered when a PDF page is modified or newly added.
 class PdfPageStatusModified extends PdfPageStatusChange {
-  const PdfPageStatusModified({required this.page, this.isContentChanged = true});
+  const PdfPageStatusModified({required this.page, this.isContentChanged = true, bool? isTextChanged})
+    : isTextChanged = isTextChanged ?? isContentChanged;
 
   @override
   final PdfPage page;
@@ -72,18 +75,26 @@ class PdfPageStatusModified extends PdfPageStatusChange {
   /// Rendered images may be reused only if their geometry also remains valid.
   final bool isContentChanged;
 
+  /// Whether the underlying page text stream may have changed.
+  ///
+  /// Defaults to [isContentChanged]. Set to `false` for annotation-only edits
+  /// so viewers can preserve cached page text and active text selections.
+  final bool isTextChanged;
+
   @override
   PdfPageStatusChangeType get type => PdfPageStatusChangeType.modified;
 
   @override
-  int get hashCode => isContentChanged.hashCode;
+  int get hashCode => Object.hash(isContentChanged, isTextChanged);
 
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    return other is PdfPageStatusModified && other.isContentChanged == isContentChanged;
+    return other is PdfPageStatusModified &&
+        other.isContentChanged == isContentChanged &&
+        other.isTextChanged == isTextChanged;
   }
 
   @override
-  String toString() => 'PdfPageStatusModified(isContentChanged: $isContentChanged)';
+  String toString() => 'PdfPageStatusModified(isContentChanged: $isContentChanged, isTextChanged: $isTextChanged)';
 }
