@@ -67,6 +67,9 @@ class PdfPageRenumbered
       basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
 
   @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) => basePage.activateFormButton(annotationIndex);
+
+  @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();
 
   @override
@@ -177,6 +180,9 @@ class PdfPageRotated
   @override
   Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) =>
       basePage.updateFormField(field, ignoreReadOnly: ignoreReadOnly);
+
+  @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) => basePage.activateFormButton(annotationIndex);
 
   @override
   Future<List<PdfAnnotation>> loadAnnotations() => basePage.loadAnnotations();

@@ -1,6 +1,8 @@
 import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
+import 'pdf_annotation.dart';
+import 'pdf_dest.dart';
 import 'pdf_rect.dart';
 
 /// The type of interactive form present in a PDF document.
@@ -157,6 +159,43 @@ class PdfFormFieldActions {
       'PdfFormFieldActions(K: ${keystrokeScript != null}, F: ${formatScript != null}, V: ${validateScript != null}, C: ${calculateScript != null})';
 }
 
+/// Result returned when activating a [PdfPushButtonFormField] via `page.activateFormButton`.
+@immutable
+class PdfFormActionResult {
+  /// Creates a form button action result.
+  const PdfFormActionResult({this.uri, this.dest, this.namedAction, this.didModifyForm = false});
+
+  /// External URI requested by a `/URI` action (for example, `https://example.com`).
+  final Uri? uri;
+
+  /// Internal destination requested by a `/GoTo` action.
+  final PdfDest? dest;
+
+  /// PDF named action string (for example, `'NextPage'`, `'PrevPage'`, `'FirstPage'`, `'LastPage'`).
+  final String? namedAction;
+
+  /// Whether the action modified form field values or visibility on the document
+  /// (for example, `/Hide` or `/ResetForm`).
+  final bool didModifyForm;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PdfFormActionResult &&
+        other.uri == uri &&
+        other.dest == dest &&
+        other.namedAction == namedAction &&
+        other.didModifyForm == didModifyForm;
+  }
+
+  @override
+  int get hashCode => Object.hash(uri, dest, namedAction, didModifyForm);
+
+  @override
+  String toString() =>
+      'PdfFormActionResult(uri: $uri, dest: $dest, namedAction: $namedAction, didModifyForm: $didModifyForm)';
+}
+
 /// A PDF interactive form widget field on a page.
 ///
 /// Use pattern matching on this `sealed class` hierarchy to inspect or update
@@ -170,6 +209,7 @@ sealed class PdfFormField {
     required this.rect,
     this.alternateName,
     this.flags = PdfFormFieldFlags.none,
+    this.annotationFlags = 0,
     this.controlIndex = 0,
     this.controlCount = 1,
     this.actions,
@@ -190,6 +230,9 @@ sealed class PdfFormField {
   /// PDF form field flags bitmask (`/Ff`); see [PdfFormFieldFlags].
   final int flags;
 
+  /// PDF widget annotation flags bitmask (`/F`); see [PdfAnnotationFlags].
+  final int annotationFlags;
+
   /// Zero-based index of this control among sibling widgets sharing [name]
   /// (for example, individual buttons in a radio group).
   final int controlIndex;
@@ -208,6 +251,9 @@ sealed class PdfFormField {
 
   /// Whether [PdfFormFieldFlags.required] is set.
   bool get isRequired => (flags & PdfFormFieldFlags.required) != 0;
+
+  /// Whether [PdfAnnotationFlags.hidden] is set on this widget annotation.
+  bool get isHidden => (annotationFlags & PdfAnnotationFlags.hidden) != 0;
 }
 
 /// A single- or multi-line PDF text input form field.
@@ -220,6 +266,7 @@ final class PdfTextFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -245,6 +292,7 @@ final class PdfTextFormField extends PdfFormField {
     alternateName: alternateName,
     rect: rect,
     flags: flags,
+    annotationFlags: annotationFlags,
     controlIndex: controlIndex,
     controlCount: controlCount,
     actions: actions,
@@ -282,6 +330,7 @@ final class PdfCheckBoxFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -305,6 +354,7 @@ final class PdfCheckBoxFormField extends PdfFormField {
     alternateName: alternateName,
     rect: rect,
     flags: flags,
+    annotationFlags: annotationFlags,
     controlIndex: controlIndex,
     controlCount: controlCount,
     actions: actions,
@@ -354,6 +404,7 @@ final class PdfRadioButtonFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -377,6 +428,7 @@ final class PdfRadioButtonFormField extends PdfFormField {
     alternateName: alternateName,
     rect: rect,
     flags: flags,
+    annotationFlags: annotationFlags,
     controlIndex: controlIndex,
     controlCount: controlCount,
     actions: actions,
@@ -427,6 +479,7 @@ final class PdfComboBoxFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -462,6 +515,7 @@ final class PdfComboBoxFormField extends PdfFormField {
     alternateName: alternateName,
     rect: rect,
     flags: flags,
+    annotationFlags: annotationFlags,
     controlIndex: controlIndex,
     controlCount: controlCount,
     actions: actions,
@@ -515,6 +569,7 @@ final class PdfListBoxFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -542,6 +597,7 @@ final class PdfListBoxFormField extends PdfFormField {
     alternateName: alternateName,
     rect: rect,
     flags: flags,
+    annotationFlags: annotationFlags,
     controlIndex: controlIndex,
     controlCount: controlCount,
     actions: actions,
@@ -591,6 +647,7 @@ final class PdfPushButtonFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -626,6 +683,7 @@ final class PdfSignatureFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,
@@ -661,6 +719,7 @@ final class PdfUnknownFormField extends PdfFormField {
     required super.rect,
     super.alternateName,
     super.flags,
+    super.annotationFlags,
     super.controlIndex,
     super.controlCount,
     super.actions,

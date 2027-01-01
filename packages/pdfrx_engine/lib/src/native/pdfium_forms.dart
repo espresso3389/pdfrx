@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'package:ffi/ffi.dart';
 import 'package:pdfium_dart/pdfium_dart.dart' as pdfium_bindings;
 
+import '../pdf_dest.dart';
 import '../pdf_exception.dart';
 import '../pdf_form_field.dart';
 import '../pdf_rect.dart';
@@ -173,6 +174,7 @@ PdfFormField? _readFormField(
     (buf, len) => pdfium.FPDFAnnot_GetFormFieldAlternateName(formHandle, annot, buf, len),
   );
   final flags = pdfium.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
+  final annotationFlags = pdfium.FPDFAnnot_GetFlags(annot);
   final controlCountRaw = pdfium.FPDFAnnot_GetFormControlCount(formHandle, annot);
   final controlIndexRaw = pdfium.FPDFAnnot_GetFormControlIndex(formHandle, annot);
   final controlCount = controlCountRaw > 0 ? controlCountRaw : 1;
@@ -249,6 +251,7 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -266,6 +269,7 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -284,6 +288,7 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -313,6 +318,7 @@ PdfFormField? _readFormField(
           alternateName: alternateName,
           rect: rect,
           flags: flags,
+          annotationFlags: annotationFlags,
           controlIndex: controlIndex,
           controlCount: controlCount,
           actions: actions,
@@ -327,6 +333,7 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -341,8 +348,10 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
 
     case PdfFormFieldType.signature:
@@ -352,8 +361,10 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
 
     case PdfFormFieldType.unknown:
@@ -363,8 +374,10 @@ PdfFormField? _readFormField(
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
   }
 }
@@ -588,6 +601,146 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
 
     final updated = _readFormField(formHandle, annot, field.annotationIndex, bbLeft, bbBottom);
     return PdfiumFormFieldUpdateResult(field: updated);
+  } finally {
+    if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
+    pdfium.FORM_OnBeforeClosePage(page, formHandle);
+    pdfium.FPDF_ClosePage(page);
+  }
+}
+
+bool _capturingButtonAction = false;
+String? _capturedButtonUri;
+PdfDest? _capturedButtonDest;
+String? _capturedButtonNamedAction;
+bool _capturedButtonModified = false;
+
+void _onFfiInvalidate(
+  Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis,
+  pdfium_bindings.FPDF_PAGE page,
+  double left,
+  double top,
+  double right,
+  double bottom,
+) {
+  if (_capturingButtonAction) {
+    _capturedButtonModified = true;
+  }
+}
+
+void _onFfiOnChange(Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis) {
+  if (_capturingButtonAction) {
+    _capturedButtonModified = true;
+  }
+}
+
+void _onFfiExecuteNamedAction(
+  Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis,
+  pdfium_bindings.FPDF_BYTESTRING namedAction,
+) {
+  if (_capturingButtonAction && namedAction != nullptr) {
+    _capturedButtonNamedAction = namedAction.cast<Utf8>().toDartString();
+  }
+}
+
+void _onFfiDoUriAction(Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis, pdfium_bindings.FPDF_BYTESTRING bsURI) {
+  if (_capturingButtonAction && bsURI != nullptr) {
+    _capturedButtonUri = bsURI.cast<Utf8>().toDartString();
+  }
+}
+
+void _onFfiDoGoToAction(
+  Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis,
+  int nPageIndex,
+  int zoomMode,
+  Pointer<Float> fPosArray,
+  int sizeofArray,
+) {
+  if (_capturingButtonAction && nPageIndex >= 0) {
+    final params = <double?>[for (var i = 0; i < sizeofArray && fPosArray != nullptr; i++) fPosArray[i].toDouble()];
+    final command = switch (zoomMode) {
+      pdfium_bindings.PDFDEST_VIEW_XYZ => PdfDestCommand.xyz,
+      pdfium_bindings.PDFDEST_VIEW_FIT => PdfDestCommand.fit,
+      pdfium_bindings.PDFDEST_VIEW_FITH => PdfDestCommand.fitH,
+      pdfium_bindings.PDFDEST_VIEW_FITV => PdfDestCommand.fitV,
+      pdfium_bindings.PDFDEST_VIEW_FITR => PdfDestCommand.fitR,
+      pdfium_bindings.PDFDEST_VIEW_FITB => PdfDestCommand.fitB,
+      pdfium_bindings.PDFDEST_VIEW_FITBH => PdfDestCommand.fitBH,
+      pdfium_bindings.PDFDEST_VIEW_FITBV => PdfDestCommand.fitBV,
+      _ => PdfDestCommand.unknown,
+    };
+    _capturedButtonDest = PdfDest(nPageIndex + 1, command, params.isEmpty ? null : params);
+  }
+}
+
+/// Attaches form-fill action callbacks to [formInfo] on the worker isolate.
+void pdfiumAttachFormFillCallbacks(Pointer<pdfium_bindings.FPDF_FORMFILLINFO> formInfo) {
+  formInfo.ref.FFI_Invalidate = Pointer.fromFunction(_onFfiInvalidate);
+  formInfo.ref.FFI_OnChange = Pointer.fromFunction(_onFfiOnChange);
+  formInfo.ref.FFI_ExecuteNamedAction = Pointer.fromFunction(_onFfiExecuteNamedAction);
+  formInfo.ref.FFI_DoURIAction = Pointer.fromFunction(_onFfiDoUriAction);
+  formInfo.ref.FFI_DoGoToAction = Pointer.fromFunction(_onFfiDoGoToAction);
+}
+
+/// Activates a push button form widget at [annotationIndex] on [pageIndex].
+PdfFormActionResult pdfiumActivateFormButton({
+  required int docAddress,
+  required int formHandleAddress,
+  required int pageIndex,
+  required int annotationIndex,
+}) {
+  if (formHandleAddress == 0) {
+    throw UnsupportedError('Form fill environment is not available for this document.');
+  }
+  final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(docAddress);
+  final formHandle = pdfium_bindings.FPDF_FORMHANDLE.fromAddress(formHandleAddress);
+  final page = pdfium.FPDF_LoadPage(doc, pageIndex);
+  if (page == nullptr) {
+    throw PdfException('Failed to load page ${pageIndex + 1}.');
+  }
+  pdfium.FORM_OnAfterLoadPage(page, formHandle);
+  pdfium_bindings.FPDF_ANNOTATION annot = nullptr;
+  try {
+    final count = pdfium.FPDFPage_GetAnnotCount(page);
+    if (annotationIndex < 0 || annotationIndex >= count) {
+      throw RangeError.index(annotationIndex, List<void>.filled(count, null), 'annotationIndex');
+    }
+    annot = pdfium.FPDFPage_GetAnnot(page, annotationIndex);
+    if (annot == nullptr) {
+      throw PdfException('Failed to load annotation at index $annotationIndex.');
+    }
+    if (pdfium.FPDFAnnot_GetSubtype(annot) != pdfium_bindings.FPDF_ANNOT_WIDGET) {
+      throw ArgumentError('Annotation at index $annotationIndex is not a form widget.');
+    }
+    final rectPtr = calloc<pdfium_bindings.FS_RECTF>();
+    try {
+      if (pdfium.FPDFAnnot_GetRect(annot, rectPtr) == 0) {
+        return const PdfFormActionResult();
+      }
+      final cx = (rectPtr.ref.left + rectPtr.ref.right) / 2.0;
+      final cy = (rectPtr.ref.bottom + rectPtr.ref.top) / 2.0;
+
+      _capturingButtonAction = true;
+      _capturedButtonUri = null;
+      _capturedButtonDest = null;
+      _capturedButtonNamedAction = null;
+      _capturedButtonModified = false;
+      try {
+        pdfium.FORM_OnLButtonDown(formHandle, page, 0, cx, cy);
+        pdfium.FORM_OnLButtonUp(formHandle, page, 0, cx, cy);
+        pdfium.FORM_ForceToKillFocus(formHandle);
+      } finally {
+        _capturingButtonAction = false;
+      }
+
+      return PdfFormActionResult(
+        uri: _capturedButtonUri != null ? Uri.tryParse(_capturedButtonUri!) : null,
+        dest: _capturedButtonDest,
+        namedAction: _capturedButtonNamedAction,
+        didModifyForm: _capturedButtonModified,
+      );
+    } finally {
+      calloc.free(rectPtr);
+    }
   } finally {
     if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
     pdfium.FORM_OnBeforeClosePage(page, formHandle);

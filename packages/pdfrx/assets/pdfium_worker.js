@@ -4501,6 +4501,7 @@ function _readFormField(formHandle, annot, annotationIndex) {
   const name = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldName(formHandle, annot, b, l)) ?? '';
   const alternateName = _readFormUtf16((b, l) => w.FPDFAnnot_GetFormFieldAlternateName(formHandle, annot, b, l));
   const flags = w.FPDFAnnot_GetFormFieldFlags(formHandle, annot);
+  const annotationFlags = typeof w.FPDFAnnot_GetFlags === 'function' ? w.FPDFAnnot_GetFlags(annot) : 0;
   const controlCountRaw = w.FPDFAnnot_GetFormControlCount(formHandle, annot);
   const controlIndexRaw = w.FPDFAnnot_GetFormControlIndex(formHandle, annot);
   const controlCount = controlCountRaw > 0 ? controlCountRaw : 1;
@@ -4524,6 +4525,7 @@ function _readFormField(formHandle, annot, annotationIndex) {
     alternateName,
     rect,
     flags,
+    annotationFlags,
     controlIndex,
     controlCount,
   };
@@ -4740,6 +4742,94 @@ function updateFormField(params) {
 
       const updated = _readFormField(formHandle, annot, f.annotationIndex);
       return { field: updated, errorKind: 'none', message: null, count };
+    } finally {
+      if (annot) w.FPDFPage_CloseAnnot(annot);
+      w.FORM_OnBeforeClosePage(pageHandle, formHandle);
+      w.FPDF_ClosePage(pageHandle);
+    }
+  });
+}
+
+function activateFormButton(params) {
+  return _withDocumentOperation(params, async (lifetime) => {
+    const formHandle = lifetime.formHandle;
+    const formInfo = lifetime.formInfo;
+    if (!formHandle || !formInfo) {
+      return { uri: null, dest: null, namedAction: null, didModifyForm: false };
+    }
+    await _ensurePageAvailable(params.docHandle, params.pageIndex, lifetime);
+    lifetime.assertOpen();
+    const w = Pdfium.wasmExports;
+    const pageHandle = w.FPDF_LoadPage(params.docHandle, params.pageIndex);
+    if (!pageHandle) {
+      throw new Error('Failed to load page.');
+    }
+    w.FORM_OnAfterLoadPage(pageHandle, formHandle);
+    let annot = 0;
+    try {
+      const count = w.FPDFPage_GetAnnotCount(pageHandle);
+      if (params.annotationIndex < 0 || params.annotationIndex >= count) {
+        throw new Error(`Annotation index ${params.annotationIndex} out of range (0..${count - 1}).`);
+      }
+      annot = w.FPDFPage_GetAnnot(pageHandle, params.annotationIndex);
+      if (!annot) {
+        throw new Error(`Failed to load annotation at index ${params.annotationIndex}.`);
+      }
+      const rectPtr = w.malloc(16);
+      try {
+        if (!w.FPDFAnnot_GetRect(annot, rectPtr)) {
+          return { uri: null, dest: null, namedAction: null, didModifyForm: false };
+        }
+        const f = new Float32Array(Pdfium.memory.buffer, rectPtr, 4);
+        const cx = (f[0] + f[2]) / 2.0;
+        const cy = (f[1] + f[3]) / 2.0;
+        const capture = { uri: null, dest: null, namedAction: null, didModifyForm: false };
+        const added = [];
+        const uint32 = new Uint32Array(Pdfium.memory.buffer, formInfo, 35);
+        if (Pdfium.wasmTable && typeof Pdfium.addFunction === 'function') {
+          const reg = (slot, fn, sig) => {
+            const idx = Pdfium.addFunction(fn, sig);
+            added.push({ slot, idx });
+            uint32[slot] = idx;
+          };
+          reg(2, () => { capture.didModifyForm = true; }, 'viidddd');
+          reg(8, () => { capture.didModifyForm = true; }, 'vi');
+          reg(12, (pThis, namePtr) => {
+            if (namePtr) {
+              capture.namedAction = StringUtils.utf8BytesToString(new Uint8Array(Pdfium.memory.buffer, namePtr, 256));
+            }
+          }, 'vii');
+          reg(14, (pThis, uriPtr) => {
+            if (uriPtr) {
+              capture.uri = StringUtils.utf8BytesToString(new Uint8Array(Pdfium.memory.buffer, uriPtr, 2048));
+            }
+          }, 'vii');
+          reg(15, (pThis, pageIndex, zoomMode, posPtr, posCount) => {
+            if (pageIndex >= 0) {
+              const destParams = [];
+              if (posPtr && posCount > 0) {
+                const floats = new Float32Array(Pdfium.memory.buffer, posPtr, posCount);
+                for (let i = 0; i < posCount; i++) destParams.push(floats[i]);
+              }
+              capture.dest = { pageNumber: pageIndex + 1, zoomMode, params: destParams };
+            }
+          }, 'viiiii');
+        }
+        try {
+          w.FORM_OnLButtonDown(formHandle, pageHandle, 0, cx, cy);
+          w.FORM_OnLButtonUp(formHandle, pageHandle, 0, cx, cy);
+          w.FORM_ForceToKillFocus(formHandle);
+        } finally {
+          const liveU32 = new Uint32Array(Pdfium.memory.buffer, formInfo, 35);
+          for (const { slot, idx } of added) {
+            liveU32[slot] = 0;
+            Pdfium.removeFunction(idx);
+          }
+        }
+        return capture;
+      } finally {
+        w.free(rectPtr);
+      }
     } finally {
       if (annot) w.FPDFPage_CloseAnnot(annot);
       w.FORM_OnBeforeClosePage(pageHandle, formHandle);
@@ -5877,6 +5967,7 @@ const functions = {
   removeAnnotation,
   loadFormFields,
   updateFormField,
+  activateFormButton,
   listPageImages,
   decodePageImage,
   reloadFonts,

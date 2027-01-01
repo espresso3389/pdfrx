@@ -1079,6 +1079,7 @@ class _PdfDocumentPdfium extends PdfDocument
 
             formInfo = calloc<pdfium_bindings.FPDF_FORMFILLINFO>();
             formInfo.ref.version = 1;
+            pdfiumAttachFormFillCallbacks(formInfo);
             formHandle = pdfium.FPDFDOC_InitFormFillEnvironment(doc, formInfo);
             final formType = pdfFormTypeFromPdfium(pdfium.FPDF_GetFormType(doc));
             return (
@@ -2945,6 +2946,32 @@ class _PdfPagePdfium extends PdfPage
     document._notifyPageContentChanged(this);
     return updated;
   }
+
+  @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (annotationIndex < 0) throw RangeError.value(annotationIndex, 'annotationIndex');
+    final result = await document._computeWithArena(_activatePageFormButton, (
+      document: document.document.address,
+      formHandle: document.formHandle.address,
+      pageNumber: pageNumber,
+      annotationIndex: annotationIndex,
+    ));
+    if (result.didModifyForm) {
+      document._notifyPageContentChanged(this);
+    }
+    return result;
+  }
+
+  static PdfFormActionResult _activatePageFormButton(
+    Arena arena,
+    ({int document, int formHandle, int pageNumber, int annotationIndex}) params,
+  ) => pdfiumActivateFormButton(
+    docAddress: params.document,
+    formHandleAddress: params.formHandle,
+    pageIndex: params.pageNumber - 1,
+    annotationIndex: params.annotationIndex,
+  );
 
   static List<PdfFormField> _loadPageFormFields(
     Arena arena,

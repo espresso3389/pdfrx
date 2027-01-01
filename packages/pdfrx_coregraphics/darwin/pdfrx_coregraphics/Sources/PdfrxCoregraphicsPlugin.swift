@@ -61,7 +61,7 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
     }
     let methods = ["openDocument", "createNewDocument", "createDocumentFromJpegData", "renderPage",
                    "loadPageText", "loadOutline", "loadPageLinks", "listPageImages", "decodePageImage", "loadAnnotations", "addAnnotation",
-                   "updateAnnotation", "replaceAnnotation", "removeAnnotation", "loadFormFields", "updateFormField", "encodePdf"]
+                   "updateAnnotation", "replaceAnnotation", "removeAnnotation", "loadFormFields", "updateFormField", "activateFormButton", "encodePdf"]
     guard methods.contains(call.method) else {
       result(FlutterMethodNotImplemented)
       return
@@ -161,14 +161,20 @@ public class PdfrxCoregraphicsPlugin: NSObject, FlutterPlugin {
       } catch {
         result(FlutterError(code: "annotation-failed", message: String(describing: error), details: nil))
       }
-    case "loadFormFields", "updateFormField":
+    case "loadFormFields", "updateFormField", "activateFormButton":
       guard let args = call.arguments as? [String: Any], let handle = args["handle"] as? NSNumber,
-            let pageIndex = args["pageIndex"] as? Int, let page = documents[handle.int64Value]?.page(at: pageIndex) else {
+            let pageIndex = args["pageIndex"] as? Int, let doc = documents[handle.int64Value],
+            let page = doc.page(at: pageIndex) else {
         result(FlutterError(code: "unknown-page", message: "Page is unavailable.", details: nil)); return
       }
       do {
         if call.method == "loadFormFields" {
           result(PdfFormEditing.loadFields(page: page))
+        } else if call.method == "activateFormButton" {
+          guard let index = args["annotationIndex"] as? Int else {
+            throw PdfFormEditing.Failure(code: "form-index", message: "Missing annotation index.")
+          }
+          result(try PdfFormEditing.activateButton(annotationIndex: index, page: page, document: doc))
         } else {
           guard let raw = args["field"] as? [String: Any] else {
             throw PdfFormEditing.Failure(code: "form-argument", message: "Missing form field.")

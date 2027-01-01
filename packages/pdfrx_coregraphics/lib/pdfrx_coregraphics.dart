@@ -961,6 +961,31 @@ class _CoreGraphicsPdfPage extends PdfPage
   }
 
   @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) async {
+    if (annotationIndex < 0) {
+      throw RangeError.value(annotationIndex, 'annotationIndex');
+    }
+    final result = await _formCall<Map<Object?, dynamic>>(
+      'activateFormButton',
+      {'annotationIndex': annotationIndex},
+    );
+    if (result == null) throw StateError('Page is no longer available.');
+    final map = result.cast<String, Object?>();
+    final didModify = map['didModifyForm'] as bool? ?? false;
+    if (didModify) _annotationsChanged();
+    final uriStr = map['uri'] as String?;
+    final destPage = (map['destPageNumber'] as num?)?.toInt();
+    return PdfFormActionResult(
+      uri: uriStr != null ? Uri.tryParse(uriStr) : null,
+      dest: destPage != null
+          ? PdfDest(destPage, PdfDestCommand.xyz, null)
+          : null,
+      namedAction: map['namedAction'] as String?,
+      didModifyForm: didModify,
+    );
+  }
+
+  @override
   Future<PdfImage?> render({
     int x = 0,
     int y = 0,
@@ -1380,6 +1405,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       .toList(growable: false);
   final rect = PdfRect(rectList[0], rectList[1], rectList[2], rectList[3]);
   final flags = (m['flags'] as num?)?.toInt() ?? 0;
+  final annotationFlags = (m['annotationFlags'] as num?)?.toInt() ?? 0;
   final controlIndex = (m['controlIndex'] as num?)?.toInt() ?? 0;
   final controlCount = (m['controlCount'] as num?)?.toInt() ?? 1;
 
@@ -1419,6 +1445,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
       actions: actions,
@@ -1430,6 +1457,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
       actions: actions,
@@ -1442,6 +1470,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
       actions: actions,
@@ -1454,6 +1483,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
       actions: actions,
@@ -1467,6 +1497,7 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
       actions: actions,
@@ -1479,8 +1510,10 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
     ),
     'signature' => PdfSignatureFormField(
       annotationIndex: annotationIndex,
@@ -1488,8 +1521,10 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
     ),
     _ => PdfUnknownFormField(
       annotationIndex: annotationIndex,
@@ -1497,8 +1532,10 @@ PdfFormField _formFieldFromCoreGraphicsMap(Map<Object?, dynamic> raw) {
       alternateName: alternateName,
       rect: rect,
       flags: flags,
+      annotationFlags: annotationFlags,
       controlIndex: controlIndex,
       controlCount: controlCount,
+      actions: actions,
     ),
   };
 }

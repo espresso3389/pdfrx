@@ -41,6 +41,10 @@ abstract interface class PdfPageFormEditor {
   /// Set [ignoreReadOnly] to `true` for programmatic updates such as
   /// recalculated read-only fields.
   Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false});
+
+  /// Activates a [PdfPushButtonFormField] widget at [annotationIndex] and
+  /// returns any resulting navigation or form-modification effect.
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex);
 }
 
 /// Interactive PDF form inspection and editing APIs on [PdfPage].
@@ -76,6 +80,18 @@ extension PdfPageFormEditing on PdfPage {
   Future<PdfFormField> updateFormField(PdfFormField field, {bool ignoreReadOnly = false}) {
     if (supportsFormEditing && this is PdfPageFormEditor) {
       return (this as PdfPageFormEditor).updateFormField(field, ignoreReadOnly: ignoreReadOnly);
+    }
+    throw UnsupportedError('Form editing is not supported by this backend.');
+  }
+
+  /// Activates a [PdfPushButtonFormField] widget at [annotationIndex]
+  /// (executing standard PDF actions such as `/ResetForm`, `/Hide`, `/GoTo`,
+  /// `/Named`, or `/URI`) and returns a [PdfFormActionResult].
+  ///
+  /// Throws [UnsupportedError] if [supportsFormEditing] is `false`.
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) {
+    if (supportsFormEditing && this is PdfPageFormEditor) {
+      return (this as PdfPageFormEditor).activateFormButton(annotationIndex);
     }
     throw UnsupportedError('Form editing is not supported by this backend.');
   }

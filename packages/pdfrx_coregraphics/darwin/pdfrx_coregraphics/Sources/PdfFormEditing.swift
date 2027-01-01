@@ -68,6 +68,7 @@ enum PdfFormEditing {
       "name": name,
       "rect": rect,
       "flags": flags,
+      "annotationFlags": (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0,
       "controlIndex": controlIndex,
       "controlCount": controlCount
     ]
@@ -205,6 +206,92 @@ enum PdfFormEditing {
     }
 
     return read(annotation, index: index, page: page)
+  }
+
+  static func activateButton(annotationIndex: Int, page: PDFPage, document: PDFDocument) throws -> [String: Any] {
+    let annotations = page.annotations
+    guard annotations.indices.contains(annotationIndex) else {
+      throw Failure(code: "form-index", message: "Annotation index \(annotationIndex) is out of range (0..<\(annotations.count)).")
+    }
+    let annotation = annotations[annotationIndex]
+    guard isWidget(annotation) else {
+      throw Failure(code: "form-argument", message: "Annotation at index \(annotationIndex) is not a form widget.")
+    }
+
+    var result: [String: Any] = ["didModifyForm": false]
+    if let urlAction = annotation.action as? PDFActionURL, let url = urlAction.url {
+      result["uri"] = url.absoluteString
+      return result
+    }
+    if let goToAction = annotation.action as? PDFActionGoTo,
+       let destPage = goToAction.destination.page {
+      let pageIndex = document.index(for: destPage)
+      if pageIndex != NSNotFound {
+        result["destPageNumber"] = pageIndex + 1
+        return result
+      }
+    }
+    if let namedAction = annotation.action as? PDFActionNamed {
+      switch namedAction.name {
+      case .nextPage: result["namedAction"] = "NextPage"
+      case .previousPage: result["namedAction"] = "PrevPage"
+      case .firstPage: result["namedAction"] = "FirstPage"
+      case .lastPage: result["namedAction"] = "LastPage"
+      default: break
+      }
+      return result
+    }
+    if let resetAction = annotation.action as? PDFActionResetForm {
+      let targetNames = Set(resetAction.fields ?? [])
+      let exclude = resetAction.fieldsIncludedAreCleared == false
+      var modified = false
+      for pIdx in 0..<document.pageCount {
+        guard let p = document.page(at: pIdx) else { continue }
+        for a in p.annotations where isWidget(a) {
+          let name = a.fieldName ?? ""
+          let shouldReset: Bool
+          if targetNames.isEmpty {
+            shouldReset = true
+          } else {
+            shouldReset = exclude ? !targetNames.contains(name) : targetNames.contains(name)
+          }
+          if shouldReset {
+            let defVal = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DV")) as? String
+            if a.widgetFieldType == .text {
+              a.widgetStringValue = defVal ?? ""
+              modified = true
+            } else if a.widgetFieldType == .button && a.widgetControlType != .pushButtonControl {
+              a.buttonWidgetState = .offState
+              modified = true
+            }
+          }
+        }
+      }
+      result["didModifyForm"] = modified
+      return result
+    }
+    // Check raw /A dictionary for /Hide action
+    if let rawAction = annotation.value(forAnnotationKey: .action) as? [AnyHashable: Any],
+       let sName = (rawAction["S"] ?? rawAction["/S"]) as? String,
+       sName.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "Hide" {
+      let hideFlag = (rawAction["H"] ?? rawAction["/H"]) as? Bool ?? true
+      let targetName = (rawAction["T"] ?? rawAction["/T"]) as? String
+      if let targetName = targetName, !targetName.isEmpty {
+        var modified = false
+        for pIdx in 0..<document.pageCount {
+          guard let p = document.page(at: pIdx) else { continue }
+          for a in p.annotations where isWidget(a) && a.fieldName == targetName {
+            var f = (a.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
+            if hideFlag { f |= 2 } else { f &= ~2 }
+            a.setValue(NSNumber(value: f), forAnnotationKey: .flags)
+            a.shouldDisplay = !hideFlag
+            modified = true
+          }
+        }
+        result["didModifyForm"] = modified
+      }
+    }
+    return result
   }
 
   private static func isWidget(_ annotation: PDFAnnotation) -> Bool {

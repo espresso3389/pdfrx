@@ -1389,6 +1389,50 @@ class _PdfPageWasm extends PdfPage
   }
 
   @override
+  Future<PdfFormActionResult> activateFormButton(int annotationIndex) async {
+    if (!_canReadPageObjects) throw StateError('Page is not available.');
+    if (annotationIndex < 0) throw RangeError.value(annotationIndex, 'annotationIndex');
+    final result = await document._runIfOpen(
+      () => _sendCommand(
+        'activateFormButton',
+        parameters: {...document._workerParameters, 'pageIndex': pageNumber - 1, 'annotationIndex': annotationIndex},
+      ),
+    );
+    if (result == null) throw StateError('Page is no longer available.');
+    final map = result as Map;
+    final didModify = (map['didModifyForm'] as bool?) ?? false;
+    if (didModify) {
+      document._notifyPageContentChanged(this);
+    }
+    final uriStr = map['uri'] as String?;
+    final rawDest = map['dest'] as Map?;
+    PdfDest? dest;
+    if (rawDest != null) {
+      final pageNum = (rawDest['pageNumber'] as num).toInt();
+      final zoomMode = (rawDest['zoomMode'] as num?)?.toInt() ?? 0;
+      final params = (rawDest['params'] as List?)?.map((e) => (e as num?)?.toDouble()).toList(growable: false);
+      final command = switch (zoomMode) {
+        1 => PdfDestCommand.xyz,
+        2 => PdfDestCommand.fit,
+        3 => PdfDestCommand.fitH,
+        4 => PdfDestCommand.fitV,
+        5 => PdfDestCommand.fitR,
+        6 => PdfDestCommand.fitB,
+        7 => PdfDestCommand.fitBH,
+        8 => PdfDestCommand.fitBV,
+        _ => PdfDestCommand.unknown,
+      };
+      dest = PdfDest(pageNum, command, params != null && params.isNotEmpty ? params : null);
+    }
+    return PdfFormActionResult(
+      uri: uriStr != null ? Uri.tryParse(uriStr) : null,
+      dest: dest,
+      namedAction: map['namedAction'] as String?,
+      didModifyForm: didModify,
+    );
+  }
+
+  @override
   Future<PdfPageRawText?> loadText() async {
     if (document.isDisposed || !isLoaded) return null;
     final result = await document._runIfOpen(
@@ -2040,6 +2084,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         )
       : PdfRect.empty;
   final flags = (raw['flags'] as num?)?.toInt() ?? 0;
+  final annotationFlags = (raw['annotationFlags'] as num?)?.toInt() ?? 0;
   final controlIndex = (raw['controlIndex'] as num?)?.toInt() ?? 0;
   final controlCount = (raw['controlCount'] as num?)?.toInt() ?? 1;
 
@@ -2061,6 +2106,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -2073,6 +2119,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -2086,6 +2133,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -2110,6 +2158,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
           alternateName: alternateName,
           rect: rect,
           flags: flags,
+          annotationFlags: annotationFlags,
           controlIndex: controlIndex,
           controlCount: controlCount,
           actions: actions,
@@ -2124,6 +2173,7 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
         actions: actions,
@@ -2137,8 +2187,10 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
     case PdfFormFieldType.signature:
       return PdfSignatureFormField(
@@ -2147,8 +2199,10 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
     case PdfFormFieldType.unknown:
       return PdfUnknownFormField(
@@ -2157,8 +2211,10 @@ PdfFormField _formFieldFromWasmMap(Map<Object?, dynamic> raw, double bbLeft, dou
         alternateName: alternateName,
         rect: rect,
         flags: flags,
+        annotationFlags: annotationFlags,
         controlIndex: controlIndex,
         controlCount: controlCount,
+        actions: actions,
       );
   }
 }
