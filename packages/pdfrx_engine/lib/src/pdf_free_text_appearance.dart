@@ -86,11 +86,17 @@ PdfFreeTextFontResolver createFreeTextFontResolverFromManager(
         charset: charset,
         pitchFamily: pitchFamily,
       );
-      final result = await fontManager.loadMissingFonts([
-        query,
-      ], context: PdfFontResolveContext(preferFontCollections: preferFontCollections));
+      final result = await fontManager.loadMissingFonts(
+        [query],
+        context: PdfFontResolveContext(preferFontCollections: preferFontCollections),
+        reloadFonts: false,
+      );
       if (result.loaded.isNotEmpty) {
         return result.loaded.first.targetFace;
+      }
+      if (result.unresolved.isEmpty && result.failed.isEmpty) {
+        // The font was already resolved and registered in a prior loadMissingFonts call.
+        return query.face;
       }
       return null;
     });
