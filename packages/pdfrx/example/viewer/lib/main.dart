@@ -351,17 +351,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     return false;
   }
 
-  Future<void> _applyTextMarkupFromSelection(PdfTextMarkupType type) async {
-    final ranges = _textSelections;
-    if (ranges == null || ranges.isEmpty) return;
-    final lineRectsByPage = AnnotationEditorController.extractSelectionLineRects(ranges);
-    if (lineRectsByPage.isEmpty) return;
-    final color = type == PdfTextMarkupType.highlight
-        ? ((0x66 << 24) | (_annotationController.strokeRgb & 0x00FFFFFF))
-        : _annotationController.effectiveStrokeColor;
-    await _annotationController.toggleTextMarkup(lineRectsByPage, type, color: color);
-  }
-
   void _disposeAuxiliaryDocuments() {
     for (final doc in _auxiliaryDocuments) {
       unawaited(doc.dispose());
@@ -530,13 +519,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 if (_annotationController.toolbarOpen && _annotationController.supportsEditing)
                   AnnotationTopToolbar(
                     controller: _annotationController,
-                    hasTextSelection: _textSelections != null && _textSelections!.isNotEmpty,
-                    activeTextMarkups: _textSelections != null && _textSelections!.isNotEmpty
-                        ? _annotationController.activeTextMarkupsForRects(
-                            AnnotationEditorController.extractSelectionLineRects(_textSelections!),
-                          )
-                        : const {},
-                    onApplyTextMarkup: _applyTextMarkupFromSelection,
                     onPaste: () {
                       final targetPage = _annotationController.selectionPageNumber ?? _currentPageNumber;
                       unawaited(_annotationController.pasteAnnotations(targetPage));
@@ -822,6 +804,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   pageNumber: pageNumber,
                   objectId: objectId,
                 ),
+              ),
+              AnnotationTextSelectionBar(
+                controller: _annotationController,
+                viewerController: controller,
+                viewportSize: size,
+                textSelections: _textSelections,
+                onCopyText: () => unawaited(controller.textSelectionDelegate.copyTextSelection()),
               ),
               AnnotationNotePopupCard(
                 controller: _annotationController,

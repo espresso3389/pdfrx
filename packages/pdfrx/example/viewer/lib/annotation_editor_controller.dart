@@ -1966,6 +1966,112 @@ class AnnotationEditorController extends ChangeNotifier {
     return active;
   }
 
+  /// Returns the RGB color (`0x00RRGGBB`) of existing text markups overlapping [lineRectsByPage],
+  /// or `null` if none overlap.
+  int? markupColorForRects(Map<int, List<PdfRect>> lineRectsByPage) {
+    for (final entry in lineRectsByPage.entries) {
+      for (final item in annotationsForPage(entry.key)) {
+        final a = item.annotation;
+        if (a is PdfTextMarkupAnnotation && a.color != null) {
+          final overlaps = a.rects.any((qr) {
+            final nq = _normalizeRect(qr);
+            return entry.value.any((tr) {
+              final nt = _normalizeRect(tr);
+              return _sameLineVertically(nq, nt) && math.min(nq.right, nt.right) > math.max(nq.left, nt.left) + 0.5;
+            });
+          });
+          if (overlaps) return a.color! & 0x00FFFFFF;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Recolors all existing text markup annotations overlapping [lineRectsByPage] to [rgb]
+  /// (preserving highlight alpha `0x66` vs line markup opacity) in a single undoable batch,
+  /// without leaving text selection mode. Also updates the default stroke color.
+  ///
+  /// Returns `true` if at least one overlapping markup was recolored.
+  Future<bool> recolorTextMarkups(Map<int, List<PdfRect>> lineRectsByPage, int rgb) {
+    _strokeRgb = rgb & 0x00FFFFFF;
+    recordCustomColor(_strokeRgb);
+    return _enqueue(() async {
+      final doc = _document;
+      if (doc == null || lineRectsByPage.isEmpty) return false;
+      final ops = <_HistoryOp>[];
+
+      for (final entry in lineRectsByPage.entries) {
+        final pageNumber = entry.key;
+        final targetRects = entry.value;
+        if (targetRects.isEmpty || pageNumber < 1 || pageNumber > doc.pages.length) continue;
+        final page = doc.pages[pageNumber - 1];
+        if (!page.isLoaded || !page.supportsAnnotationEditing) continue;
+        if (!_annotationsByPage.containsKey(pageNumber)) {
+          await _syncPageFromPdf(pageNumber);
+        }
+
+        final targets = <({int objectId, PdfTextMarkupAnnotation annot})>[];
+        for (final item in annotationsForPage(pageNumber)) {
+          final a = item.annotation;
+          if (a is PdfTextMarkupAnnotation && a.index != null) {
+            final overlaps = a.rects.any((qr) {
+              final nq = _normalizeRect(qr);
+              return targetRects.any((tr) {
+                final nt = _normalizeRect(tr);
+                return _sameLineVertically(nq, nt) && math.min(nq.right, nt.right) > math.max(nq.left, nt.left) + 0.5;
+              });
+            });
+            if (overlaps) targets.add((objectId: item.objectId, annot: a));
+          }
+        }
+
+        for (final t in targets) {
+          final current = _baseAnnotation(pageNumber, t.objectId);
+          if (current is! PdfTextMarkupAnnotation || current.index == null) continue;
+          final newColor = current.markupType == PdfTextMarkupType.highlight
+              ? ((0x66 << 24) | _strokeRgb)
+              : _withAlpha(_strokeRgb, _opacity);
+          if (current.color == newColor) continue;
+          final updated = PdfTextMarkupAnnotation(
+            index: current.index,
+            name: current.name,
+            markupType: current.markupType,
+            rects: current.rects,
+            rect: current.rect,
+            color: newColor,
+            flags: current.flags,
+            title: current.title,
+            content: current.content,
+            subject: current.subject,
+            modificationDate: current.modificationDate,
+            creationDate: current.creationDate,
+          );
+          final stored = await page.updateAnnotation(current.index!, updated);
+          await _syncPageFromPdf(pageNumber);
+          final synced = _baseAnnotation(pageNumber, t.objectId) ?? stored;
+          ops.add(
+            _HistoryOp(
+              type: _HistoryOpType.update,
+              pageNumber: pageNumber,
+              objectId: t.objectId,
+              before: current,
+              after: synced,
+            ),
+          );
+        }
+      }
+
+      if (ops.isNotEmpty) {
+        _recordBatch(ops);
+        onDocumentMutated?.call();
+        notifyListeners();
+        return true;
+      }
+      notifyListeners();
+      return false;
+    });
+  }
+
   /// Toggles a text markup of [type] over [lineRectsByPage]:
   /// - If all target line rects are already covered by existing markups of [type],
   ///   removes/trims those markups (toggle OFF).
