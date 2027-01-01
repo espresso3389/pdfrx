@@ -26,7 +26,7 @@ if [[ -z "$framework_dir" ]]; then
 fi
 framework_parent="$(dirname "$framework_dir")"
 source_dir="$package_dir/darwin/pdfrx_coregraphics/Sources"
-sources=("$source_dir/CoreGraphicsWorkQueue.swift" "$source_dir/PdfrxCoregraphicsPlugin.swift" "$source_dir/EmbeddedPageImages.swift" "$source_dir/PdfAnnotationEditing.swift")
+sources=("$source_dir/CoreGraphicsWorkQueue.swift" "$source_dir/PdfrxCoregraphicsPlugin.swift" "$source_dir/EmbeddedPageImages.swift" "$source_dir/PdfAnnotationEditing.swift" "$source_dir/PdfFormEditing.swift")
 swift_flags=(-D PDFRX_CANDIDATE)
 if [[ -n "${PDFRX_BASELINE_REF:-}" ]]; then
   git -C "$repo_dir" show "$PDFRX_BASELINE_REF:packages/pdfrx_coregraphics/darwin/pdfrx_coregraphics/Sources/PdfrxCoregraphicsPlugin.swift" > "$build_dir/BaselinePlugin.swift"
