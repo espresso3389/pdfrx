@@ -338,6 +338,10 @@ class _AnnotationPageOverlayState extends State<AnnotationPageOverlay> {
   void _onPanStart(DragStartDetails details) {
     final ctrl = widget.controller;
     if (ctrl.inlineEditing != null) {
+      final openedAt = _inlineOpenedAt;
+      if (openedAt != null && DateTime.now().difference(openedAt).inMilliseconds < 250) {
+        return;
+      }
       _commitInlineOnce();
       return;
     }
