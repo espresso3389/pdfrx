@@ -798,8 +798,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               },
             ),
             pageOverlaysBuilder: (context, pageRect, page) => [
-              if (!_annotationController.toolbarOpen && _formController.hasForm)
-                FormFieldPageOverlay(page: page, pageRect: pageRect, controller: _formController),
               AnnotationPageOverlay(
                 page: page,
                 pageRect: pageRect,
@@ -811,6 +809,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   objectId: objectId,
                 ),
               ),
+              if (!_annotationController.toolbarOpen && _formController.hasForm)
+                FormFieldPageOverlay(page: page, pageRect: pageRect, controller: _formController),
             ],
             errorBannerBuilder: (context, error, stackTrace, documentRef) => Center(
               child: Padding(

@@ -9,8 +9,9 @@ import 'form_editor_controller.dart';
 
 /// Renders interactive Flutter controls over AcroForm fields on a single PDF page.
 ///
-/// Uses [PdfOverlayInteractionRegion] so pointer events outside form fields pass
-/// through cleanly to [PdfViewer] for scrolling, zooming, and text selection.
+/// Uses [PdfOverlayInteractionRegion.onTap] for idle fields so panning, zooming,
+/// and text selection across the page continue to work naturally, and switches to
+/// a direct interactive [TextField] while a text field is actively focused.
 class FormFieldPageOverlay extends StatefulWidget {
   const FormFieldPageOverlay({
     required this.page,
@@ -98,28 +99,30 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
 
     final child = switch (field) {
       PdfTextFormField() when isEditable => _TextFormFieldWidget(
+        key: ValueKey('form-text-${widget.page.pageNumber}-${field.annotationIndex}'),
         pageNumber: widget.page.pageNumber,
         field: field,
         rect: localRect,
         pageScale: pageScale,
         controller: widget.controller,
       ),
-      PdfCheckBoxFormField() when isEditable => _ToggleFormFieldWidget(
-        tooltip: field.alternateName ?? field.name,
-        highlight: widget.controller.highlightFields,
-        onTap: () => unawaited(
-          widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)),
-        ),
+      PdfCheckBoxFormField() when isEditable => PdfOverlayInteractionRegion(
+        onTap: (_) {
+          widget.controller.endTextEdit();
+          unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: !field.isChecked)));
+          return true;
+        },
+        child: _FieldDecorationBox(highlight: widget.controller.highlightFields),
       ),
-      PdfRadioButtonFormField() when isEditable => _ToggleFormFieldWidget(
-        tooltip: field.alternateName ?? field.exportValue ?? field.name,
-        highlight: widget.controller.highlightFields,
-        isCircular: true,
-        onTap: () {
+      PdfRadioButtonFormField() when isEditable => PdfOverlayInteractionRegion(
+        onTap: (_) {
+          widget.controller.endTextEdit();
           if (!field.isChecked) {
             unawaited(widget.controller.updateField(widget.page.pageNumber, field.copyWith(isChecked: true)));
           }
+          return true;
         },
+        child: _FieldDecorationBox(highlight: widget.controller.highlightFields, isCircular: true),
       ),
       PdfComboBoxFormField() when isEditable => _ComboBoxFormFieldWidget(
         pageNumber: widget.page.pageNumber,
@@ -132,113 +135,43 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
         field: field,
         controller: widget.controller,
       ),
-      _ => _ReadOnlyFormFieldWidget(
-        tooltip: field.alternateName ?? field.name,
-        highlight: widget.controller.highlightFields,
-      ),
+      _ => IgnorePointer(child: _FieldDecorationBox(highlight: widget.controller.highlightFields, readOnly: true)),
     };
 
-    return Positioned.fromRect(
-      rect: localRect,
-      child: PdfOverlayInteractionRegion(child: child),
-    );
+    return Positioned.fromRect(rect: localRect, child: child);
   }
 }
 
-class _FieldHighlightBox extends StatefulWidget {
-  const _FieldHighlightBox({
-    required this.highlight,
-    required this.child,
-    this.isCircular = false,
-    this.cursor = SystemMouseCursors.click,
-    this.tooltip,
-    this.onTap,
-  });
+class _FieldDecorationBox extends StatelessWidget {
+  const _FieldDecorationBox({required this.highlight, this.isCircular = false, this.readOnly = false, this.child});
 
   final bool highlight;
   final bool isCircular;
-  final MouseCursor cursor;
-  final String? tooltip;
-  final VoidCallback? onTap;
-  final Widget child;
-
-  @override
-  State<_FieldHighlightBox> createState() => _FieldHighlightBoxState();
-}
-
-class _FieldHighlightBoxState extends State<_FieldHighlightBox> {
-  bool _hovered = false;
+  final bool readOnly;
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = _hovered
-        ? const Color(0x382563EB)
-        : widget.highlight
-        ? const Color(0x1E3B82F6)
-        : Colors.transparent;
-    final borderColor = _hovered
-        ? const Color(0xCC2563EB)
-        : widget.highlight
-        ? const Color(0x553B82F6)
-        : Colors.transparent;
+    final bgColor = !highlight
+        ? Colors.transparent
+        : readOnly
+        ? const Color(0x1464748B)
+        : const Color(0x223B82F6);
+    final borderColor = !highlight
+        ? Colors.transparent
+        : readOnly
+        ? const Color(0x4464748B)
+        : const Color(0x662563EB);
 
-    Widget box = MouseRegion(
-      cursor: widget.cursor,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: widget.isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
-            border: Border.all(color: borderColor, width: _hovered ? 1.25 : 0.75),
-          ),
-          child: widget.child,
-        ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
+        border: Border.all(color: borderColor, width: 0.75),
       ),
+      child: child ?? const SizedBox.expand(),
     );
-
-    final tip = widget.tooltip;
-    if (tip != null && tip.isNotEmpty) {
-      box = Tooltip(message: tip, waitDuration: const Duration(milliseconds: 500), child: box);
-    }
-    return box;
   }
-}
-
-class _ToggleFormFieldWidget extends StatelessWidget {
-  const _ToggleFormFieldWidget({required this.highlight, required this.onTap, this.tooltip, this.isCircular = false});
-
-  final bool highlight;
-  final bool isCircular;
-  final String? tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => _FieldHighlightBox(
-    highlight: highlight,
-    isCircular: isCircular,
-    tooltip: tooltip,
-    onTap: onTap,
-    child: const SizedBox.expand(),
-  );
-}
-
-class _ReadOnlyFormFieldWidget extends StatelessWidget {
-  const _ReadOnlyFormFieldWidget({required this.highlight, this.tooltip});
-
-  final bool highlight;
-  final String? tooltip;
-
-  @override
-  Widget build(BuildContext context) => _FieldHighlightBox(
-    highlight: highlight,
-    cursor: SystemMouseCursors.basic,
-    tooltip: tooltip,
-    child: const SizedBox.expand(),
-  );
 }
 
 class _TextFormFieldWidget extends StatefulWidget {
@@ -248,6 +181,7 @@ class _TextFormFieldWidget extends StatefulWidget {
     required this.rect,
     required this.pageScale,
     required this.controller,
+    super.key,
   });
 
   final int pageNumber;
@@ -336,12 +270,12 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
   @override
   Widget build(BuildContext context) {
     if (!_isActive) {
-      return _FieldHighlightBox(
-        highlight: widget.controller.highlightFields,
-        cursor: SystemMouseCursors.text,
-        tooltip: widget.field.alternateName ?? widget.field.name,
-        onTap: _startEditing,
-        child: const SizedBox.expand(),
+      return PdfOverlayInteractionRegion(
+        onTap: (_) {
+          _startEditing();
+          return true;
+        },
+        child: _FieldDecorationBox(highlight: widget.controller.highlightFields),
       );
     }
 
@@ -349,29 +283,32 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
         ? math.max(9.0, 11.0 * widget.pageScale)
         : math.max(9.0, math.min(widget.rect.height * 0.68, 13.0 * widget.pageScale));
 
-    return Material(
-      color: Colors.white.withValues(alpha: 0.96),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(2),
-        side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
-      ),
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: math.max(2.0, 3.0 * widget.pageScale)),
-        child: Align(
-          alignment: widget.field.isMultiline ? Alignment.topLeft : Alignment.centerLeft,
-          child: TextField(
-            controller: _textController,
-            focusNode: _focusNode,
-            obscureText: widget.field.isPassword,
-            maxLines: widget.field.isMultiline ? null : 1,
-            expands: widget.field.isMultiline,
-            textInputAction: widget.field.isMultiline ? TextInputAction.newline : TextInputAction.done,
-            onSubmitted: widget.field.isMultiline ? null : (_) => _commitAndClose(),
-            style: TextStyle(fontSize: fontSize, color: Colors.black87, height: 1.15),
-            decoration: const InputDecoration(
-              isCollapsed: true,
-              border: InputBorder.none,
-              contentPadding: EdgeInsets.symmetric(vertical: 2),
+    return TapRegion(
+      onTapOutside: (_) => _commitAndClose(),
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.96),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(2),
+          side: const BorderSide(color: Color(0xFF2563EB), width: 1.5),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: math.max(2.0, 3.0 * widget.pageScale)),
+          child: Align(
+            alignment: widget.field.isMultiline ? Alignment.topLeft : Alignment.centerLeft,
+            child: TextField(
+              controller: _textController,
+              focusNode: _focusNode,
+              obscureText: widget.field.isPassword,
+              maxLines: widget.field.isMultiline ? null : 1,
+              expands: widget.field.isMultiline,
+              textInputAction: widget.field.isMultiline ? TextInputAction.newline : TextInputAction.done,
+              onSubmitted: widget.field.isMultiline ? null : (_) => _commitAndClose(),
+              style: TextStyle(fontSize: fontSize, color: Colors.black87, height: 1.15),
+              decoration: const InputDecoration(
+                isCollapsed: true,
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(vertical: 2),
+              ),
             ),
           ),
         ),
@@ -393,19 +330,25 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   final double pageScale;
   final FormEditorController controller;
 
-  Future<void> _openPicker(BuildContext context) async {
-    final renderBox = context.findRenderObject() as RenderBox?;
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (renderBox == null || overlay == null) return;
-
+  Future<void> _openPicker(BuildContext context, Offset globalPosition) async {
+    controller.endTextEdit();
     if (field.isEditable) {
       await _showEditableComboDialog(context);
       return;
     }
 
-    final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
-    final bottomRight = renderBox.localToGlobal(renderBox.size.bottomRight(Offset.zero), ancestor: overlay);
-    final position = RelativeRect.fromRect(Rect.fromPoints(topLeft, bottomRight), Offset.zero & overlay.size);
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final Rect anchorRect;
+    if (renderBox != null && renderBox.hasSize) {
+      final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
+      final bottomRight = renderBox.localToGlobal(renderBox.size.bottomRight(Offset.zero), ancestor: overlay);
+      anchorRect = Rect.fromPoints(topLeft, bottomRight);
+    } else {
+      anchorRect = Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1);
+    }
+    final position = RelativeRect.fromRect(anchorRect, Offset.zero & overlay.size);
 
     final selected = await showMenu<int>(
       context: context,
@@ -504,18 +447,22 @@ class _ComboBoxFormFieldWidget extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => _FieldHighlightBox(
-    highlight: controller.highlightFields,
-    tooltip: field.alternateName ?? field.name,
-    onTap: () => unawaited(_openPicker(context)),
-    child: Align(
-      alignment: Alignment.centerRight,
-      child: Padding(
-        padding: EdgeInsets.only(right: math.max(1.0, 2.0 * pageScale)),
-        child: Icon(
-          Icons.arrow_drop_down,
-          size: math.max(10.0, math.min(18.0, 14.0 * pageScale)),
-          color: const Color(0x991E3A8A),
+  Widget build(BuildContext context) => PdfOverlayInteractionRegion(
+    onTap: (details) {
+      unawaited(_openPicker(context, details.globalPosition));
+      return true;
+    },
+    child: _FieldDecorationBox(
+      highlight: controller.highlightFields,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: Padding(
+          padding: EdgeInsets.only(right: math.max(1.0, 2.0 * pageScale)),
+          child: Icon(
+            Icons.arrow_drop_down,
+            size: math.max(10.0, math.min(18.0, 14.0 * pageScale)),
+            color: const Color(0x991E3A8A),
+          ),
         ),
       ),
     ),
@@ -530,6 +477,7 @@ class _ListBoxFormFieldWidget extends StatelessWidget {
   final FormEditorController controller;
 
   Future<void> _openDialog(BuildContext context) async {
+    controller.endTextEdit();
     final selected = Set<int>.of(field.selectedIndices);
     final confirmed = await showDialog<List<int>>(
       context: context,
@@ -593,10 +541,11 @@ class _ListBoxFormFieldWidget extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => _FieldHighlightBox(
-    highlight: controller.highlightFields,
-    tooltip: field.alternateName ?? field.name,
-    onTap: () => unawaited(_openDialog(context)),
-    child: const SizedBox.expand(),
+  Widget build(BuildContext context) => PdfOverlayInteractionRegion(
+    onTap: (_) {
+      unawaited(_openDialog(context));
+      return true;
+    },
+    child: _FieldDecorationBox(highlight: controller.highlightFields),
   );
 }
