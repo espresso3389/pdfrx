@@ -821,6 +821,7 @@ class _CoreGraphicsPdfPage extends PdfPage
         changes[i + 1] = PdfPageStatusChange.modified(
           page: page,
           isContentChanged: true,
+          isTextChanged: false,
         );
       }
     }

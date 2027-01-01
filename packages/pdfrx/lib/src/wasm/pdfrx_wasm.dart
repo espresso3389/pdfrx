@@ -795,7 +795,7 @@ class _PdfDocumentWasm extends PdfDocument implements PdfPageMetadataLoader {
     final changes = <int, PdfPageStatusChange>{};
     for (var i = 0; i < _pages.length; i++) {
       if (identical(_pages[i].unwrap<_PdfPageWasm>(), page)) {
-        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true);
+        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true, isTextChanged: false);
       }
     }
     if (changes.isNotEmpty) {

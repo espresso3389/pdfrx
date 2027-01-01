@@ -1725,7 +1725,7 @@ class _PdfDocumentPdfium extends PdfDocument implements PdfPageMetadataLoader, P
     final changes = <int, PdfPageStatusChange>{};
     for (var i = 0; i < _pages.length; i++) {
       if (identical(_pages[i].unwrap<_PdfPagePdfium>(), page)) {
-        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true);
+        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true, isTextChanged: false);
       }
     }
     if (changes.isNotEmpty) {
