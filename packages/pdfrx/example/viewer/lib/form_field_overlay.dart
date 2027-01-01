@@ -41,6 +41,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
   void didUpdateWidget(covariant FormFieldPageOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.page.pageNumber != widget.page.pageNumber ||
+        (!oldWidget.page.isLoaded && widget.page.isLoaded) ||
         oldWidget.controller != widget.controller ||
         oldWidget.enabled != widget.enabled) {
       _requestLoadIfNeeded();
@@ -48,7 +49,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
   }
 
   void _requestLoadIfNeeded() {
-    if (!widget.enabled || !widget.controller.hasForm) return;
+    if (!widget.enabled || !widget.controller.hasForm || !widget.page.isLoaded) return;
     if (widget.controller.fieldsForPage(widget.page.pageNumber) == null) {
       unawaited(widget.controller.ensurePageLoaded(widget.page.pageNumber));
     }
@@ -56,7 +57,7 @@ class _FormFieldPageOverlayState extends State<FormFieldPageOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled || !widget.controller.hasForm) {
+    if (!widget.enabled || !widget.controller.hasForm || !widget.page.isLoaded) {
       return const SizedBox.shrink();
     }
     return ListenableBuilder(

@@ -153,8 +153,8 @@ class FormEditorController extends ChangeNotifier {
         _fieldsByPage[pageNumber] = fields;
         notifyListeners();
       }
-    } catch (_) {
-      // Ignore transient errors during document disposal or reload.
+    } catch (e, st) {
+      debugPrint('FormEditorController._refreshPageInPlace($pageNumber) failed: $e\n$st');
     }
   }
 
@@ -172,6 +172,9 @@ class FormEditorController extends ChangeNotifier {
     }
     final gen = _documentGeneration;
     final page = doc.pages[pageNumber - 1];
+    if (!page.isLoaded) {
+      return Future<List<PdfFormField>>.value(const []);
+    }
     final future = page
         .loadFormFields()
         .then((fields) {
@@ -181,7 +184,10 @@ class FormEditorController extends ChangeNotifier {
           }
           return fields;
         })
-        .catchError((Object _) => const <PdfFormField>[])
+        .catchError((Object e, StackTrace st) {
+          debugPrint('FormEditorController.ensurePageLoaded($pageNumber) failed: $e\n$st');
+          return const <PdfFormField>[];
+        })
         .whenComplete(() {
           if (_documentGeneration == gen) {
             _loadingPages.remove(pageNumber);
@@ -192,7 +198,11 @@ class FormEditorController extends ChangeNotifier {
   }
 
   Future<void> _enqueue(Future<void> Function() action) {
-    final next = _mutationChain.catchError((Object _) {}).then((_) => action());
+    final next = _mutationChain
+        .catchError((Object e, StackTrace st) {
+          debugPrint('FormEditorController mutation failed: $e\n$st');
+        })
+        .then((_) => action());
     _mutationChain = next;
     return next;
   }
