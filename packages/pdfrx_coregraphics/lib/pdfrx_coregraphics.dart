@@ -924,7 +924,7 @@ class _CoreGraphicsPdfPage extends PdfPage
         case 'form-argument':
           throw ArgumentError(e.message);
         case 'form-readonly':
-          throw StateError(e.message ?? 'Form field is read-only.');
+          throw UnsupportedError(e.message ?? 'Form field is read-only.');
         case 'form-unsupported':
           throw UnsupportedError(e.message ?? 'Unsupported form field.');
         default:

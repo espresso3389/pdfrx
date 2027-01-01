@@ -242,10 +242,18 @@ void main() {
       ),
       throwsArgumentError,
     );
-    // Non-editable combo box with custom text
+    // Non-editable combo box with custom text (copyWith(value: ...) clears selectedIndices automatically)
     await expectLater(
-      page.updateFormField((fields[5] as PdfComboBoxFormField).copyWith(selectedIndices: const [], value: 'Custom')),
+      page.updateFormField((fields[5] as PdfComboBoxFormField).copyWith(value: 'Custom')),
       throwsArgumentError,
+    );
+    // Editable combo box with copyWith(value: ...) only (without explicit selectedIndices)
+    final roleCustom = await page.updateFormField((fields[6] as PdfComboBoxFormField).copyWith(value: 'Lead'));
+    expect((roleCustom as PdfComboBoxFormField).value, 'Lead');
+    // Radio button deselect that PDFium cannot clear throws UnsupportedError instead of silent no-op
+    await expectLater(
+      page.updateFormField((fields[3] as PdfRadioButtonFormField).copyWith(isChecked: false)),
+      throwsUnsupportedError,
     );
     // Option index out of range
     await expectLater(

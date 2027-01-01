@@ -174,7 +174,7 @@ void main() {
       page.updateFormField(
         (fields[0] as PdfTextFormField).copyWith(value: 'X'),
       ),
-      throwsA(isA<StateError>()),
+      throwsA(isA<UnsupportedError>()),
     );
 
     error = PlatformException(code: 'form-index', message: 'Out of range');

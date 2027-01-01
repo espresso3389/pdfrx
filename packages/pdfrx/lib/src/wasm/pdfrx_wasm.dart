@@ -805,6 +805,28 @@ class _PdfDocumentWasm extends PdfDocument
     }
   }
 
+  void _notifyPagesContentChanged(Set<int> affectedPageIndices) {
+    if (affectedPageIndices.isEmpty) return;
+    _hasAnnotationEdits = true;
+    for (final doc in _openDocuments.toList()) {
+      doc._notifyOwnPagesContentChanged(this, affectedPageIndices);
+    }
+  }
+
+  void _notifyOwnPagesContentChanged(_PdfDocumentWasm sourceDoc, Set<int> affectedPageIndices) {
+    if (isDisposed) return;
+    final changes = <int, PdfPageStatusChange>{};
+    for (var i = 0; i < _pages.length; i++) {
+      final raw = _pages[i].unwrap<_PdfPageWasm>();
+      if (raw != null && identical(raw.document, sourceDoc) && affectedPageIndices.contains(raw.pageNumber - 1)) {
+        changes[i + 1] = PdfPageStatusChange.modified(page: _pages[i], isContentChanged: true, isTextChanged: false);
+      }
+    }
+    if (changes.isNotEmpty) {
+      _statusChangeBatcher.emitOrBuffer(changes, _emitPageStatusChanged);
+    }
+  }
+
   void _notifyOwnPageContentChanged(_PdfPageWasm page) {
     if (isDisposed) return;
     final changes = <int, PdfPageStatusChange>{};
@@ -1368,7 +1390,12 @@ class _PdfPageWasm extends PdfPage
     final errorKind = result['errorKind'] as String?;
     switch (errorKind) {
       case 'none':
-        document._notifyPageContentChanged(this);
+        final rawAffected = result['affectedPageIndices'] as List?;
+        if (rawAffected != null && rawAffected.length > 1) {
+          document._notifyPagesContentChanged({for (final p in rawAffected) (p as num).toInt()});
+        } else {
+          document._notifyPageContentChanged(this);
+        }
         return _formFieldFromWasmMap(result['field'] as Map<Object?, dynamic>, bbLeft, bbBottom);
       case 'outOfRange':
         if (result['message'] case final String msg) {

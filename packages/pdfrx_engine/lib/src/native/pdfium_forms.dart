@@ -43,12 +43,14 @@ int _fieldTypeToPdfium(PdfFormFieldType type) => switch (type) {
 final class PdfiumFormFieldUpdateResult {
   const PdfiumFormFieldUpdateResult({
     this.field,
+    this.affectedPageIndices = const [],
     this.errorKind = PdfiumFormFieldErrorKind.none,
     this.message,
     this.count = 0,
   });
 
   final PdfFormField? field;
+  final List<int> affectedPageIndices;
   final PdfiumFormFieldErrorKind errorKind;
   final String? message;
   final int count;
@@ -519,6 +521,13 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
         if (currentlyChecked != field.isChecked) {
           _toggleButtonWidget(formHandle, page, annot, field.isChecked);
           pdfium.FORM_ForceToKillFocus(formHandle);
+          final afterToggle = pdfium.FPDFAnnot_IsChecked(formHandle, annot) != 0;
+          if (afterToggle != field.isChecked) {
+            return PdfiumFormFieldUpdateResult(
+              errorKind: PdfiumFormFieldErrorKind.unsupported,
+              message: 'Check box at index ${field.annotationIndex} could not be changed to ${field.isChecked}.',
+            );
+          }
         }
 
       case PdfRadioButtonFormField():
@@ -526,6 +535,13 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
         if (currentlyChecked != field.isChecked) {
           _toggleButtonWidget(formHandle, page, annot, field.isChecked);
           pdfium.FORM_ForceToKillFocus(formHandle);
+          final afterToggle = pdfium.FPDFAnnot_IsChecked(formHandle, annot) != 0;
+          if (afterToggle != field.isChecked) {
+            return PdfiumFormFieldUpdateResult(
+              errorKind: PdfiumFormFieldErrorKind.unsupported,
+              message: 'Radio button at index ${field.annotationIndex} could not be changed to ${field.isChecked}.',
+            );
+          }
         }
 
       case PdfComboBoxFormField():
@@ -600,7 +616,37 @@ PdfiumFormFieldUpdateResult pdfiumUpdateFormField({
     }
 
     final updated = _readFormField(formHandle, annot, field.annotationIndex, bbLeft, bbBottom);
-    return PdfiumFormFieldUpdateResult(field: updated);
+    final affectedPages = <int>[pageIndex];
+    if (updated != null && updated.controlCount > 1 && updated.name.isNotEmpty) {
+      final totalPages = pdfium.FPDF_GetPageCount(doc);
+      for (var pIdx = 0; pIdx < totalPages; pIdx++) {
+        if (pIdx == pageIndex) continue;
+        final otherPage = pdfium.FPDF_LoadPage(doc, pIdx);
+        if (otherPage == nullptr) continue;
+        try {
+          final annotCount = pdfium.FPDFPage_GetAnnotCount(otherPage);
+          for (var aIdx = 0; aIdx < annotCount; aIdx++) {
+            final otherAnnot = pdfium.FPDFPage_GetAnnot(otherPage, aIdx);
+            if (otherAnnot == nullptr) continue;
+            try {
+              if (pdfium.FPDFAnnot_GetSubtype(otherAnnot) != pdfium_bindings.FPDF_ANNOT_WIDGET) continue;
+              final otherName = _readUtf16String(
+                (buf, len) => pdfium.FPDFAnnot_GetFormFieldName(formHandle, otherAnnot, buf, len),
+              );
+              if (otherName == updated.name) {
+                affectedPages.add(pIdx);
+                break;
+              }
+            } finally {
+              pdfium.FPDFPage_CloseAnnot(otherAnnot);
+            }
+          }
+        } finally {
+          pdfium.FPDF_ClosePage(otherPage);
+        }
+      }
+    }
+    return PdfiumFormFieldUpdateResult(field: updated, affectedPageIndices: affectedPages);
   } finally {
     if (annot != nullptr) pdfium.FPDFPage_CloseAnnot(annot);
     pdfium.FORM_OnBeforeClosePage(page, formHandle);
@@ -622,9 +668,47 @@ void _onFfiInvalidate(
   double right,
   double bottom,
 ) {
-  if (_capturingButtonAction) {
-    _capturedButtonModified = true;
+  // Repaint invalidations fire even on plain focus/hover/URI clicks; do not treat as mutation.
+}
+
+String _snapshotPageFormState(pdfium_bindings.FPDF_FORMHANDLE formHandle, pdfium_bindings.FPDF_PAGE page) {
+  final count = pdfium.FPDFPage_GetAnnotCount(page);
+  final buf = StringBuffer();
+  for (var i = 0; i < count; i++) {
+    final a = pdfium.FPDFPage_GetAnnot(page, i);
+    if (a == nullptr) continue;
+    try {
+      if (pdfium.FPDFAnnot_GetSubtype(a) != pdfium_bindings.FPDF_ANNOT_WIDGET) continue;
+      final type = pdfium.FPDFAnnot_GetFormFieldType(formHandle, a);
+      final aFlags = pdfium.FPDFAnnot_GetFlags(a);
+      buf
+        ..write(i)
+        ..write(':')
+        ..write(type)
+        ..write(':')
+        ..write(aFlags)
+        ..write(':');
+      if (type == pdfium_bindings.FPDF_FORMFIELD_CHECKBOX || type == pdfium_bindings.FPDF_FORMFIELD_RADIOBUTTON) {
+        buf.write(pdfium.FPDFAnnot_IsChecked(formHandle, a));
+      } else if (type == pdfium_bindings.FPDF_FORMFIELD_COMBOBOX || type == pdfium_bindings.FPDF_FORMFIELD_LISTBOX) {
+        final optCnt = pdfium.FPDFAnnot_GetOptionCount(formHandle, a);
+        for (var o = 0; o < optCnt; o++) {
+          if (pdfium.FPDFAnnot_IsOptionSelected(formHandle, a, o) != 0) {
+            buf
+              ..write(o)
+              ..write(',');
+          }
+        }
+        buf.write(_readUtf16String((b, l) => pdfium.FPDFAnnot_GetFormFieldValue(formHandle, a, b, l)) ?? '');
+      } else if (type == pdfium_bindings.FPDF_FORMFIELD_TEXTFIELD) {
+        buf.write(_readUtf16String((b, l) => pdfium.FPDFAnnot_GetFormFieldValue(formHandle, a, b, l)) ?? '');
+      }
+      buf.write(';');
+    } finally {
+      pdfium.FPDFPage_CloseAnnot(a);
+    }
   }
+  return buf.toString();
 }
 
 void _onFfiOnChange(Pointer<pdfium_bindings.FPDF_FORMFILLINFO> pThis) {
@@ -719,6 +803,7 @@ PdfFormActionResult pdfiumActivateFormButton({
       final cx = (rectPtr.ref.left + rectPtr.ref.right) / 2.0;
       final cy = (rectPtr.ref.bottom + rectPtr.ref.top) / 2.0;
 
+      final beforeSnapshot = _snapshotPageFormState(formHandle, page);
       _capturingButtonAction = true;
       _capturedButtonUri = null;
       _capturedButtonDest = null;
@@ -731,12 +816,13 @@ PdfFormActionResult pdfiumActivateFormButton({
       } finally {
         _capturingButtonAction = false;
       }
+      final didModify = _capturedButtonModified || _snapshotPageFormState(formHandle, page) != beforeSnapshot;
 
       return PdfFormActionResult(
         uri: _capturedButtonUri != null ? Uri.tryParse(_capturedButtonUri!) : null,
         dest: _capturedButtonDest,
         namedAction: _capturedButtonNamedAction,
-        didModifyForm: _capturedButtonModified,
+        didModifyForm: didModify,
       );
     } finally {
       calloc.free(rectPtr);

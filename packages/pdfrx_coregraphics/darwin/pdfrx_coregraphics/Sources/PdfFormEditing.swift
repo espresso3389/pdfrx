@@ -256,13 +256,32 @@ enum PdfFormEditing {
             shouldReset = exclude ? !targetNames.contains(name) : targetNames.contains(name)
           }
           if shouldReset {
-            let defVal = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DV")) as? String
-            if a.widgetFieldType == .text {
-              a.widgetStringValue = defVal ?? ""
+            let rawDv = defaultFieldValue(a)
+            switch a.widgetFieldType {
+            case .text:
+              a.widgetStringValue = (rawDv as? String) ?? ""
               modified = true
-            } else if a.widgetFieldType == .button && a.widgetControlType != .pushButtonControl {
-              a.buttonWidgetState = .offState
+            case .button where a.widgetControlType != .pushButtonControl:
+              let dvName = (rawDv as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+              let onName = a.buttonWidgetStateString
+              if let dvName = dvName, !dvName.isEmpty, dvName != "Off", dvName == onName {
+                a.buttonWidgetState = .onState
+              } else {
+                a.buttonWidgetState = .offState
+              }
               modified = true
+            case .choice:
+              if let dvArray = rawDv as? [String], !dvArray.isEmpty {
+                a.setValue(dvArray, forAnnotationKey: .widgetValue)
+              } else if let dvString = rawDv as? String, !dvString.isEmpty {
+                a.widgetStringValue = dvString
+              } else {
+                a.widgetStringValue = nil
+                a.removeValue(forAnnotationKey: .widgetValue)
+              }
+              modified = true
+            default:
+              break
             }
           }
         }
@@ -359,6 +378,16 @@ enum PdfFormEditing {
       }
     }
     return (idx, max(1, count))
+  }
+
+  private static func defaultFieldValue(_ annotation: PDFAnnotation) -> Any? {
+    if let direct = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DV")) {
+      return direct
+    }
+    if let parent = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/Parent")) as? [AnyHashable: Any] {
+      return parent["DV"] ?? parent["/DV"]
+    }
+    return nil
   }
 
   private static func selectedChoiceValues(for annotation: PDFAnnotation) -> Set<String> {

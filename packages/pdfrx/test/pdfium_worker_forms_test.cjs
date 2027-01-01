@@ -130,6 +130,10 @@ test('loads, edits, validates, and round-trips AcroForm fields in WASM', async (
       docHandle: doc.docHandle, pageIndex: 0,
       field: { annotationIndex: 0, type: FPDF_FORMFIELD_CHECKBOX, isChecked: true },
     });
+    const errRadioClear = await updateFormField({
+      docHandle: doc.docHandle, pageIndex: 0,
+      field: { annotationIndex: 4, type: FPDF_FORMFIELD_RADIOBUTTON, isChecked: false },
+    });
 
     const saved = await encodePdf({ docHandle: doc.docHandle, incremental: false, removeSecurity: false });
     const reopened = await loadDocumentFromData({ data: saved.result.data });
@@ -140,7 +144,7 @@ test('loads, edits, validates, and round-trips AcroForm fields in WASM', async (
       formType: doc.formType,
       initial,
       uText, uCheck, uRadio, uCombo, uEditCombo, uList,
-      errReadOnly, errPush, errMismatch,
+      errReadOnly, errPush, errMismatch, errRadioClear,
       reloaded,
     });
   `);
@@ -170,6 +174,7 @@ test('loads, edits, validates, and round-trips AcroForm fields in WASM', async (
   assert.equal(parsed.errReadOnly.errorKind, 'readOnly');
   assert.equal(parsed.errPush.errorKind, 'unsupported');
   assert.equal(parsed.errMismatch.errorKind, 'typeMismatch');
+  assert.equal(parsed.errRadioClear.errorKind, 'unsupported');
 
   assert.equal(parsed.reloaded[0].value, 'Bob Smith');
   assert.equal(parsed.reloaded[2].isChecked, true);
