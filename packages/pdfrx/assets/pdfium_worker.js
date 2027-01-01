@@ -1950,7 +1950,10 @@ function _loadDocument(docHandle, useProgressiveLoading, onDispose) {
     uint32.fill(0); // PDFium calls any non-null callback, and malloc does not clear memory
     uint32[0] = 1; // version
     formHandle = Pdfium.wasmExports.FPDFDOC_InitFormFillEnvironment(docHandle, formInfo);
-    const formType = Pdfium.wasmExports.FPDF_GetFormType(docHandle);
+    const formType =
+      typeof Pdfium.wasmExports.FPDF_GetFormType === 'function'
+        ? Pdfium.wasmExports.FPDF_GetFormType(docHandle)
+        : 0;
 
     const pages = _loadPagesInLimitedTime(docHandle, 0, useProgressiveLoading ? 1 : null);
     if (useProgressiveLoading) {
