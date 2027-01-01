@@ -1628,10 +1628,10 @@ Map<String, Object?> _annotationToWasmMap(PdfAnnotation annotation, double bbLef
                       'width': img.width,
                       'height': img.height,
                       'scale': img.scale,
-                      'pixels':
-                          img.pixels.offsetInBytes == 0 && img.pixels.lengthInBytes == img.pixels.buffer.lengthInBytes
-                          ? img.pixels
-                          : Uint8List.fromList(img.pixels),
+                      // Copy into a plain Uint8List so UnmodifiableUint8ListView
+                      // (used by PdfFreeTextRunImage) is never passed as a Dart
+                      // wrapper object across postMessage in DDC/JS builds.
+                      'pixels': Uint8List.fromList(img.pixels),
                       if (img.advance != null) 'advance': img.advance,
                     },
                 },
