@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import 'form_script_evaluator.dart';
+
 class _FormHistoryEntry {
   const _FormHistoryEntry({required this.pageNumber, required this.before, required this.after});
 
@@ -13,9 +15,10 @@ class _FormHistoryEntry {
 
 /// Manages interactive AcroForm field inspection, editing, and undo/redo across pages.
 class FormEditorController extends ChangeNotifier {
-  FormEditorController({this.onDocumentMutated});
+  FormEditorController({this.onDocumentMutated, this.onValidationError});
 
   final VoidCallback? onDocumentMutated;
+  final void Function(String message)? onValidationError;
 
   PdfDocument? _document;
   StreamSubscription<PdfDocumentEvent>? _docEventSub;
@@ -24,6 +27,7 @@ class FormEditorController extends ChangeNotifier {
   final Map<int, List<PdfFormField>> _fieldsByPage = {};
   final Map<int, Future<List<PdfFormField>>> _loadingPages = {};
   final Map<int, int> _pendingSelfEvents = {};
+  final Map<({int pageNumber, int annotationIndex}), String> _validationErrors = {};
   Future<void> _mutationChain = Future<void>.value();
 
   final List<_FormHistoryEntry> _undoStack = [];
@@ -58,6 +62,15 @@ class FormEditorController extends ChangeNotifier {
 
   bool get canRedo => _redoStack.isNotEmpty;
 
+  String? validationErrorFor(int pageNumber, int annotationIndex) =>
+      _validationErrors[(pageNumber: pageNumber, annotationIndex: annotationIndex)];
+
+  void clearValidationError(int pageNumber, int annotationIndex) {
+    if (_validationErrors.remove((pageNumber: pageNumber, annotationIndex: annotationIndex)) != null) {
+      notifyListeners();
+    }
+  }
+
   void toggleHighlightFields() {
     _highlightFields = !_highlightFields;
     notifyListeners();
@@ -88,6 +101,7 @@ class FormEditorController extends ChangeNotifier {
     _fieldsByPage.clear();
     _loadingPages.clear();
     _pendingSelfEvents.clear();
+    _validationErrors.clear();
     _undoStack.clear();
     _redoStack.clear();
     _activeTextField = null;
@@ -182,7 +196,8 @@ class FormEditorController extends ChangeNotifier {
     return next;
   }
 
-  /// Updates a form field on [pageNumber] and refreshes cached state.
+  /// Updates a form field on [pageNumber], running safe declarative validation,
+  /// formatting, and dependent calculations.
   Future<void> updateField(int pageNumber, PdfFormField updatedField, {bool recordHistory = true}) {
     final gen = _documentGeneration;
     return _enqueue(() async {
@@ -195,40 +210,103 @@ class FormEditorController extends ChangeNotifier {
       final currentList = _fieldsByPage[pageNumber] ?? await page.loadFormFields();
       final idx = currentList.indexWhere((f) => f.annotationIndex == updatedField.annotationIndex);
       final before = idx >= 0 ? currentList[idx] : null;
-      if (before == updatedField) return;
 
-      _pendingSelfEvents[pageNumber] = (_pendingSelfEvents[pageNumber] ?? 0) + 1;
-      try {
-        final committed = await page.updateFormField(updatedField);
-        if (_documentGeneration != gen) return;
-
-        // Radio buttons mutate sibling widgets in the same group, so reload the page's fields.
-        if (updatedField is PdfRadioButtonFormField) {
-          _fieldsByPage[pageNumber] = await page.loadFormFields();
-        } else if (idx >= 0) {
-          final nextList = List<PdfFormField>.of(currentList);
-          nextList[idx] = committed;
-          _fieldsByPage[pageNumber] = List<PdfFormField>.unmodifiable(nextList);
-        } else {
-          _fieldsByPage[pageNumber] = await page.loadFormFields();
+      var fieldToWrite = updatedField;
+      final key = (pageNumber: pageNumber, annotationIndex: updatedField.annotationIndex);
+      if (fieldToWrite is PdfTextFormField && !_isReplayingHistory) {
+        final error = FormScriptEvaluator.validate(fieldToWrite, fieldToWrite.value);
+        if (error != null) {
+          _validationErrors[key] = error;
+          onValidationError?.call(error);
+          notifyListeners();
+          return;
         }
-
-        if (recordHistory && !_isReplayingHistory && before != null) {
-          _undoStack.add(_FormHistoryEntry(pageNumber: pageNumber, before: before, after: committed));
-          _redoStack.clear();
+        _validationErrors.remove(key);
+        final formatted = FormScriptEvaluator.format(fieldToWrite, fieldToWrite.value);
+        if (formatted != fieldToWrite.value) {
+          fieldToWrite = fieldToWrite.copyWith(value: formatted);
         }
-        onDocumentMutated?.call();
-        notifyListeners();
-      } catch (_) {
-        final pending = _pendingSelfEvents[pageNumber] ?? 0;
-        if (pending <= 1) {
-          _pendingSelfEvents.remove(pageNumber);
-        } else {
-          _pendingSelfEvents[pageNumber] = pending - 1;
-        }
-        rethrow;
+      } else {
+        _validationErrors.remove(key);
       }
+
+      if (before == fieldToWrite) {
+        notifyListeners();
+        return;
+      }
+
+      await doc.batchUpdates(() async {
+        _pendingSelfEvents[pageNumber] = (_pendingSelfEvents[pageNumber] ?? 0) + 1;
+        try {
+          final committed = await page.updateFormField(fieldToWrite);
+          if (_documentGeneration != gen) return;
+
+          List<PdfFormField> updatedList;
+          // Radio buttons mutate sibling widgets in the same group, so reload the page's fields.
+          if (fieldToWrite is PdfRadioButtonFormField) {
+            updatedList = await page.loadFormFields();
+          } else if (idx >= 0) {
+            final nextList = List<PdfFormField>.of(currentList);
+            nextList[idx] = committed;
+            updatedList = List<PdfFormField>.unmodifiable(nextList);
+          } else {
+            updatedList = await page.loadFormFields();
+          }
+          _fieldsByPage[pageNumber] = updatedList;
+
+          // Evaluate safe declarative calculations on dependent fields on this page.
+          await _recalculatePageFields(page, pageNumber, updatedList, gen);
+
+          if (recordHistory && !_isReplayingHistory && before != null) {
+            _undoStack.add(_FormHistoryEntry(pageNumber: pageNumber, before: before, after: committed));
+            _redoStack.clear();
+          }
+          onDocumentMutated?.call();
+          notifyListeners();
+        } catch (_) {
+          final pending = _pendingSelfEvents[pageNumber] ?? 0;
+          if (pending <= 1) {
+            _pendingSelfEvents.remove(pageNumber);
+          } else {
+            _pendingSelfEvents[pageNumber] = pending - 1;
+          }
+          rethrow;
+        }
+      });
     });
+  }
+
+  Future<void> _recalculatePageFields(PdfPage page, int pageNumber, List<PdfFormField> fields, int gen) async {
+    final hasCalc = fields.any((f) => f.actions?.calculateScript != null && f.actions!.calculateScript!.isNotEmpty);
+    if (!hasCalc) return;
+
+    final valuesByName = <String, String>{};
+    for (final f in fields) {
+      if (f.name.isEmpty) continue;
+      if (f is PdfTextFormField) {
+        valuesByName[f.name] = f.value;
+      } else if (f is PdfComboBoxFormField && f.value != null) {
+        valuesByName[f.name] = f.value!;
+      }
+    }
+
+    final nextList = List<PdfFormField>.of(fields);
+    var anyUpdated = false;
+    for (var i = 0; i < nextList.length; i++) {
+      final target = nextList[i];
+      if (target is! PdfTextFormField) continue;
+      final computed = FormScriptEvaluator.evaluateCalculation(target, valuesByName);
+      if (computed == null || computed == target.value) continue;
+
+      final committed = await page.updateFormField(target.copyWith(value: computed), ignoreReadOnly: true);
+      if (_documentGeneration != gen) return;
+      nextList[i] = committed;
+      valuesByName[target.name] = committed is PdfTextFormField ? committed.value : computed;
+      anyUpdated = true;
+    }
+    if (anyUpdated && _documentGeneration == gen) {
+      _fieldsByPage[pageNumber] = List<PdfFormField>.unmodifiable(nextList);
+    }
   }
 
   Future<void> undo() async {

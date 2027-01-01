@@ -122,7 +122,15 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     fontManager: _fontManager,
   );
 
-  late final FormEditorController _formController = FormEditorController(onDocumentMutated: _markDocumentEdited);
+  late final FormEditorController _formController = FormEditorController(
+    onDocumentMutated: _markDocumentEdited,
+    onValidationError: (message) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 3)));
+    },
+  );
 
   void _update() {
     if (mounted) {

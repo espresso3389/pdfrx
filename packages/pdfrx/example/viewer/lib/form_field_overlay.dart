@@ -151,6 +151,7 @@ class _FieldDecorationBox extends StatelessWidget {
   const _FieldDecorationBox({
     required this.highlight,
     this.hovered = false,
+    this.hasError = false,
     this.isCircular = false,
     this.readOnly = false,
     this.child,
@@ -158,20 +159,25 @@ class _FieldDecorationBox extends StatelessWidget {
 
   final bool highlight;
   final bool hovered;
+  final bool hasError;
   final bool isCircular;
   final bool readOnly;
   final Widget? child;
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = hovered
+    final bgColor = hasError
+        ? const Color(0x28DC2626)
+        : hovered
         ? const Color(0x362563EB)
         : !highlight
         ? Colors.transparent
         : readOnly
         ? const Color(0x1464748B)
         : const Color(0x223B82F6);
-    final borderColor = hovered
+    final borderColor = hasError
+        ? const Color(0xDDDC2626)
+        : hovered
         ? const Color(0xCC2563EB)
         : !highlight
         ? Colors.transparent
@@ -183,7 +189,7 @@ class _FieldDecorationBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: isCircular ? BorderRadius.circular(999) : BorderRadius.circular(2),
-        border: Border.all(color: borderColor, width: hovered ? 1.25 : 0.75),
+        border: Border.all(color: borderColor, width: (hovered || hasError) ? 1.5 : 0.75),
       ),
       child: child ?? const SizedBox.expand(),
     );
@@ -194,6 +200,7 @@ class _InteractiveFieldBox extends StatefulWidget {
   const _InteractiveFieldBox({
     required this.highlight,
     required this.onTap,
+    this.hasError = false,
     this.isCircular = false,
     this.cursor = SystemMouseCursors.click,
     this.tooltip,
@@ -202,6 +209,7 @@ class _InteractiveFieldBox extends StatefulWidget {
   });
 
   final bool highlight;
+  final bool hasError;
   final bool isCircular;
   final MouseCursor cursor;
   final String? tooltip;
@@ -227,6 +235,7 @@ class _InteractiveFieldBoxState extends State<_InteractiveFieldBox> {
         child: _FieldDecorationBox(
           highlight: widget.highlight,
           hovered: _hovered,
+          hasError: widget.hasError,
           isCircular: widget.isCircular,
           child: widget.child,
         ),
@@ -335,11 +344,13 @@ class _TextFormFieldWidgetState extends State<_TextFormFieldWidget> {
 
   @override
   Widget build(BuildContext context) {
+    final validationError = widget.controller.validationErrorFor(widget.pageNumber, widget.field.annotationIndex);
     if (!_isActive) {
       return _InteractiveFieldBox(
         highlight: widget.controller.highlightFields,
+        hasError: validationError != null,
         cursor: SystemMouseCursors.text,
-        tooltip: widget.field.alternateName ?? widget.field.name,
+        tooltip: validationError ?? widget.field.alternateName ?? widget.field.name,
         onTap: _startEditing,
       );
     }
