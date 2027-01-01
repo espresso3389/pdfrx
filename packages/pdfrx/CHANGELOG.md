@@ -1,3 +1,9 @@
+# 3.10.0
+
+- Add standard PDF annotation editing (`PdfPageAnnotationEditing`) and `PdfDocument.batchUpdates(...)` on native PDFium and Web WASM (`pdfrx_engine` 0.12.0), including `Highlight`, `Underline`, `Squiggly`, `StrikeOut`, `Text` (sticky note), `FreeText` (with custom fonts and rasterized emoji runs), `Square`, `Circle`, and `Ink` annotations, `/NM` identifiers, and atomic `replaceAnnotation`. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+- Preserve active text selections and cached page text in `PdfViewer` during annotation-only updates (`PdfPageStatusModified.isTextChanged == false`), retain dirty page bitmaps as placeholders while re-rendering in-place content edits to prevent blank-white flicker, and guard `PdfViewerController.associateFontManager(...)` against reloading from disk when `hasUnsavedChanges` is `true`. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+- Clear Web PDFium form-fill callback structures before `FPDFDOC_InitFormFillEnvironment` so uninitialized memory does not trigger invalid callbacks in Web WASM. [#944](https://github.com/espresso3389/pdfrx/pull/944)
+
 # 3.9.2
 
 - Updated bundled native PDFium binaries and Web WASM (`pdfium.wasm`) to chromium/8244 (`pdfium_flutter` 0.4.5, `pdfrx_engine` 0.11.2). [#943](https://github.com/espresso3389/pdfrx/issues/943)

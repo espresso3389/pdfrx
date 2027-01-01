@@ -1,3 +1,9 @@
+# 0.12.0
+
+- Add standard PDF annotation inspection and editing APIs via `PdfPageAnnotationEditing` (`supportsAnnotationEditing`, `loadAnnotations`, `addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnnotation`) backed by a `sealed class PdfAnnotation` hierarchy (`PdfTextMarkupAnnotation`, `PdfTextAnnotation`, `PdfFreeTextAnnotation`, `PdfShapeAnnotation`, `PdfInkAnnotation`, `PdfUnknownAnnotation`) with optional `/NM` (`name`) identifiers. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+- Add `prepareFreeTextAppearance(...)` and `createFreeTextFontResolverFromManager(...)` for wrapped, multilingual (CJK / RTL / non-Latin), custom-font-embedded (including TrueType Collection `.ttc` extraction), and emoji-containing `PdfFreeTextAnnotation` appearances. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+- Add `PdfDocument.hasUnsavedChanges`, `PdfPageStatusModified.isTextChanged` (defaulting to `isContentChanged`, set to `false` on annotation-only updates), and `PdfDocument.batchUpdates(...)` (`PdfDocumentUpdateBatcher` / `PdfPageStatusChangeBatcher`) to coalesce page status change events across bulk edits. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+
 # 0.11.2
 
 - Require `pdfium_dart` 0.4.6 or later to bundle PDFium chromium/8244. [#943](https://github.com/espresso3389/pdfrx/issues/943)

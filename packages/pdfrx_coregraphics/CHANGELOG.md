@@ -1,3 +1,8 @@
+# 0.8.0
+
+- Add PDFKit-backed annotation editing (`loadAnnotations`, `addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnnotation`) for Highlight, Underline, StrikeOut, Text, FreeText, Square, Circle, and Ink annotations, full unencrypted PDF saving via `encodePdf()`, `hasUnsavedChanges`, and `PdfDocument.batchUpdates(...)`. [#945](https://github.com/espresso3389/pdfrx/pull/945)
+- Update to `pdfrx_engine` 0.12.0 for use with `pdfrx` 3.10.0.
+
 # 0.7.2
 
 - Collapse the active clip region when a clipping operator (`W` / `W*`) is applied to an empty path during `PdfPage.loadImages()` scanning. [#938](https://github.com/espresso3389/pdfrx/issues/938)
