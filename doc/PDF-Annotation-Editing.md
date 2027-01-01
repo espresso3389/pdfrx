@@ -43,6 +43,8 @@ Check `page.supportsAnnotationEditing` before invoking annotation editing method
 
 Colors use `0xAARRGGBB` integers (matching `PdfPage.render(backgroundColor: ...)`). Coordinates use standard PDF page coordinates (origin at bottom-left, same as `PdfLink.rects` and `PdfPageRawText`).
 
+All `PdfAnnotation` subclasses also support an optional `name` property mapped to the standard PDF `/NM` (unique annotation name) entry. Setting a stable `name` lets editors track annotations reliably across reloads, saves, and index shifts caused by insertions, deletions, or `replaceAnnotation(...)`.
+
 > Note: Per ISO 32000-1, PDF markup annotations share a single opacity value (`/CA`) across stroke `color` and `interiorColor`. On PDFium (native and Web WASM), setting or changing `PdfTextAnnotation.iconName` throws `UnsupportedError` because PDFium's C API cannot write PDF Name objects (`/Name`); existing `/Name` entries are read and preserved when unchanged on update. Updating a shape to clear `interiorColor` (`null`) or overriding an existing `/BS` border-style dictionary may recreate the annotation and return its updated `index`.
 
 ## Adding Annotations
@@ -131,6 +133,10 @@ await page.addAnnotation(freeText);
 
 On PDFium (native and Web WASM), `FPDF_ANNOT_FREETEXT` does not accept custom page objects directly in its `/AP` stream, so `pdfrx_engine` stores the semantic `FreeText` annotation alongside a managed companion `Stamp` appearance (hidden from `loadAnnotations()`, updated in place on `updateAnnotation()`, and removed automatically on `removeAnnotation()`). Fonts referenced by `fontFace` or `PdfFreeTextRun.fontFace` are loaded from the registered font cache and embedded into the PDF via `FPDFText_LoadFont`.
 
+> Tips for `prepareFreeTextAppearance`:
+> - `createFreeTextFontResolverFromManager(fontManager)` registers missing script fonts with `reloadFonts: false` and caches resolved face names so repeated FreeText edits do not trigger full font-directory reloads.
+> - When supplying `renderEmoji`, return straight RGBA8888 bytes (`PdfFreeTextRunImage`). On Flutter Web, rasterizing emoji via an offscreen HTML5 2D `<canvas>` (`CanvasRenderingContext2D.fillText` + `getImageData`) uses the browser's native color emoji engine synchronously without depending on CanvasKit fallback font downloads.
+
 ## Loading, Updating, and Removing Annotations
 
 ```dart
@@ -183,7 +189,11 @@ await page.removeAnnotation(0);
 
 ## Viewer Refresh and Saving Changes
 
-Mutations (`addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnnotation`) set `document.hasUnsavedChanges` to `true` and automatically emit a `PdfDocumentPageStatusChangedEvent` with `isContentChanged: true`, invalidating rendered tiles in `PdfViewer` / `PdfPageView` and cached links. `PdfViewerController.associateFontManager(...)` checks `hasUnsavedChanges` and refreshes in place via `invalidate()` instead of reloading from disk when unsaved edits exist.
+Mutations (`addAnnotation`, `updateAnnotation`, `replaceAnnotation`, `removeAnnotation`) set `document.hasUnsavedChanges` to `true` and automatically emit a `PdfDocumentPageStatusChangedEvent` with `PdfPageStatusChange.modified(isContentChanged: true, isTextChanged: false)`:
+
+- `PdfViewer` and `PdfPageView` re-render the affected page while retaining the previous bitmap as a placeholder until the updated tile is ready, avoiding blank-white flicker during edits.
+- Because `isTextChanged` is `false`, `PdfViewer` preserves the active text selection and cached page text across annotation-only edits (so applying or recoloring text markups does not clear the user's selection).
+- `PdfViewerController.associateFontManager(...)` checks `hasUnsavedChanges` and refreshes in place via `invalidate()` instead of reloading from disk when unsaved edits exist.
 
 Persist the modified PDF using `document.encodePdf()` or `document.saveTo(...)`:
 

@@ -43,7 +43,7 @@ Welcome to the pdfrx documentation! These guides describe the current repository
 
 ### PDF Editing
 
-- [PDF Annotation Editing](PDF-Annotation-Editing.md) - Inspect, add, update, and remove standard PDF annotations
+- [PDF Annotation Editing](PDF-Annotation-Editing.md) - Inspect, add, update, replace, and remove standard PDF annotations
 - [Extracting Embedded Images](Extracting-Embedded-Images.md) - Read image bounds and export decoded pixels
 - [PDF Page Manipulation](PDF-Page-Manipulation.md) - Re-arrange, combine, and extract PDF pages
 - [Importing Images to PDF](Importing-Images-to-PDF.md) - Convert images to PDF and insert images into PDFs

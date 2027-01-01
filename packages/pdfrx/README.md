@@ -4,11 +4,11 @@ Upgrading from 2.x: see [Migrating to pdfrx 3.0](https://github.com/espresso3389
 
 [![Build Test](https://github.com/espresso3389/pdfrx/actions/workflows/build-test.yml/badge.svg)](https://github.com/espresso3389/pdfrx/actions/workflows/build-test.yml)
 
-[pdfrx](https://pub.dartlang.org/packages/pdfrx) is a rich and fast PDF viewer and manipulation plugin for Flutter. It provides ready-to-use widgets for displaying and editing PDF documents, including page manipulation, document combining, and image import in your Flutter applications.
+[pdfrx](https://pub.dartlang.org/packages/pdfrx) is a rich and fast PDF viewer and manipulation plugin for Flutter. It provides ready-to-use widgets for displaying and editing PDF documents, including annotation editing, page manipulation, document combining, and image import in your Flutter applications.
 
 This plugin is built on top of [pdfrx_engine](https://pub.dartlang.org/packages/pdfrx_engine), which handles the low-level PDF rendering and manipulation using [PDFium](https://pdfium.googlesource.com/pdfium/). The separation allows for a clean architecture where:
 
-- **pdfrx** (this package) - Provides Flutter widgets, UI components, platform integration, and PDF editing features (page manipulation, combining, image import)
+- **pdfrx** (this package) - Provides Flutter widgets, UI components, platform integration, and PDF editing features (annotation editing, page manipulation, combining, image import)
 - **pdfrx_engine** - Handles PDF parsing, rendering, and manipulation without Flutter dependencies
 
 The plugin supports Android, iOS, Windows, macOS, Linux, and Web.
@@ -202,6 +202,8 @@ PdfDocumentViewBuilder.asset(
 - [PdfPageView](https://pub.dev/documentation/pdfrx/latest/pdfrx/PdfPageView-class.html) - Single page display widget
 
 ### Low-Level PDF API (pdfrx_engine)
+
+For inspecting and editing standard PDF annotations (highlights, notes, FreeText, shapes, ink), see [PDF Annotation Editing](https://github.com/espresso3389/pdfrx/blob/master/doc/PDF-Annotation-Editing.md).
 
 For page tags, heading text, and content rectangles, see [Exploring tagged PDF structure](https://github.com/espresso3389/pdfrx/blob/master/doc/Tagged-PDF-Structure.md).
 
