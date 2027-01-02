@@ -73,6 +73,39 @@ void selectionDragTests({bool useFlutterInitialization = false}) {
     await tester.pump(const Duration(milliseconds: 400));
   });
 
+  testWidgets('a mouse drag selects by midpoint across a word gap inferred by PDFium', (tester) async {
+    final (controller, document, texts) = await _setup(
+      tester,
+      handles: null,
+      pageCount: 1,
+      linesPerPage: 1,
+      splitFirstWord: true,
+    );
+    final page = document.pages.single;
+    final text = texts.single;
+    expect(text.fullText, startsWith('Page 1'));
+
+    Offset glyphPoint(int index, double fraction) {
+      final rect = text.charRects[index].toRectInDocument(page: page, pageRect: controller.layout.pageLayouts.single);
+      return controller.documentToGlobal(Offset(rect.left + fraction * rect.width, rect.center.dy))!;
+    }
+
+    final selection = controller.textSelectionDelegate;
+    for (final (fraction, expected) in [(0.25, 'Page '), (0.75, 'Page 1')]) {
+      await selection.clearTextSelection();
+      await tester.pump();
+      final from = glyphPoint(0, 0.25);
+      final to = glyphPoint(5, fraction);
+      final gesture = await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+      await gesture.moveTo(Offset.lerp(from, to, 0.5)!);
+      await gesture.moveTo(to);
+      await gesture.up();
+      expect(await tester.runAsync(selection.getSelectedText), expected);
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
   testWidgets('touch long-press still selects the word under the press (#937)', (tester) async {
     final (controller, document, texts) = await _setup(tester, handles: null);
     await controller.textSelectionDelegate.clearTextSelection();
@@ -363,9 +396,13 @@ Future<(PdfViewerController, PdfDocument, List<PdfPageText>)> _setup(
   int pageCount = 3,
   int linesPerPage = 15,
   bool loadAllText = true,
+  bool splitFirstWord = false,
 }) async {
   final document = (await tester.runAsync(
-    () => PdfDocument.openData(_pdf(pageCount: pageCount, linesPerPage: linesPerPage), useProgressiveLoading: false),
+    () => PdfDocument.openData(
+      _pdf(pageCount: pageCount, linesPerPage: linesPerPage, splitFirstWord: splitFirstWord),
+      useProgressiveLoading: false,
+    ),
   ))!;
   final pagesToRead = loadAllText ? document.pages : [document.pages.first, document.pages.last];
   final texts = (await tester.runAsync(() => Future.wait(pagesToRead.map((p) => p.loadStructuredText()))))!;
@@ -425,7 +462,7 @@ String _selectedText(List<PdfPageText> texts) => [
 ].join();
 
 // A 30-point line spacing makes coordinate errors observable.
-Uint8List _pdf({int pageCount = 3, int linesPerPage = 15}) {
+Uint8List _pdf({int pageCount = 3, int linesPerPage = 15, bool splitFirstWord = false}) {
   final objects = <String>[
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [${List.generate(pageCount, (i) => '${4 + i * 2} 0 R').join(' ')}] /Count $pageCount >>',
@@ -434,7 +471,13 @@ Uint8List _pdf({int pageCount = 3, int linesPerPage = 15}) {
   for (var page = 0; page < pageCount; page++) {
     final stream = StringBuffer('BT /F1 14 Tf 30 TL 60 540 Td ');
     for (var line = 0; line < linesPerPage; line++) {
-      stream.write('(Page ${page + 1} line ${line + 1} selection testing) Tj T* ');
+      final rest = '${page + 1} line ${line + 1} selection testing';
+      if (splitFirstWord) {
+        // Position consecutive runs without encoding a space glyph between them.
+        stream.write('[(Page) -1400 ($rest)] TJ T* ');
+      } else {
+        stream.write('(Page $rest) Tj T* ');
+      }
     }
     stream.write('ET');
     objects.add(

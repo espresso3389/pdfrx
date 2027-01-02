@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 
 /// Bounds over consecutive character groups, without retaining the page text.
@@ -72,13 +73,20 @@ class TextSelectionIndex {
   ///
   /// [rects] must be the unchanged geometry used to build this index. Supplying
   /// geometry at query time avoids keeping evicted text alive through the index.
-  int? nearest(List<PdfRect> rects, PdfPoint point, {double maximumDistance = double.infinity}) {
+  /// If [verticalLine] is set, only consider characters on the pointer's
+  /// column (true) or row (false).
+  int? nearest(List<PdfRect> rects, PdfPoint point, {double maximumDistance = double.infinity, bool? verticalLine}) {
     assert(rects.length == characterCount);
     var distance = maximumDistance * maximumDistance;
     int? closest;
     void inspect(int start, int end) {
       for (var i = start; i < end; i++) {
-        final candidate = rects[i].distanceSquaredTo(point);
+        final rect = rects[i];
+        if (verticalLine == true && (point.x < rect.left || point.x > rect.right) ||
+            verticalLine == false && (point.y < rect.bottom || point.y > rect.top)) {
+          continue;
+        }
+        final candidate = rect.distanceSquaredTo(point);
         if (candidate < distance ||
             (candidate == distance && candidate.isFinite && (closest == null || i < closest!))) {
           closest = i;
@@ -97,11 +105,13 @@ class TextSelectionIndex {
       final offset = node * 4;
       final dx = math.max(math.max(_bounds[offset] - point.x, point.x - _bounds[offset + 2]), 0.0);
       final dy = math.max(math.max(_bounds[offset + 3] - point.y, point.y - _bounds[offset + 1]), 0.0);
+      if (verticalLine == true && dx > 0 || verticalLine == false && dy > 0) return double.infinity;
       return dx * dx + dy * dy;
     }
 
     void visit(int node, int start, int span, double lowerBound) {
       if (start >= characterCount ||
+          lowerBound == double.infinity ||
           lowerBound > distance ||
           (lowerBound == distance && closest != null && start >= closest!)) {
         return;
@@ -134,6 +144,34 @@ class TextSelectionIndex {
     if (point.y > top) return 0;
     if (point.y < bottom) return rects.length - 1;
     return nearest(rects, point) ?? 0;
+  }
+}
+
+/// Resolves direction for one drag on one page, without retaining the page text.
+class TextSelectionDirection {
+  List<int>? _knownFragments;
+
+  PdfTextDirection at(PdfPageText text, int index) {
+    final fragments = text.fragments;
+    final fragmentIndex = text.getFragmentIndexForTextIndex(index);
+    if (fragmentIndex >= 0 && fragmentIndex < fragments.length) {
+      final direction = fragments[fragmentIndex].direction;
+      if (direction != PdfTextDirection.unknown) return direction;
+    }
+
+    // Build once, only if the drag reaches an unknown direction. Searching by
+    // fragment avoids walking a run of unknown characters on every pointer move.
+    final known = _knownFragments ??= [
+      for (var i = 0; i < fragments.length; i++)
+        if (fragments[i].direction != PdfTextDirection.unknown) i,
+    ];
+    if (known.isEmpty) return PdfTextDirection.ltr;
+    final next = known.lowerBound(fragmentIndex, (a, b) => a - b);
+    if (next == 0) return fragments[known.first].direction;
+    if (next == known.length) return fragments[known.last].direction;
+    final before = fragments[known[next - 1]];
+    final after = fragments[known[next]];
+    return index - (before.end - 1) <= after.index - index ? before.direction : after.direction;
   }
 }
 

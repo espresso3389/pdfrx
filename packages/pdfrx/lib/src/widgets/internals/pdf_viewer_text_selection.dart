@@ -17,8 +17,21 @@ extension _PdfViewerTextSelection on _PdfViewerState {
     _selPartMoving = _TextSelectionPart.free;
     _isSelectingAllText = false;
     _contextMenuDocumentPosition = null;
-    _selA = _findTextAndIndexForPoint(_globalToDocument(details.globalPosition));
+    final hit = _hitTestTextSelection(_globalToDocument(details.globalPosition));
+    _selA = hit?.selection;
     _selB = null;
+    _textDragAnchor = null;
+    if (hit != null && details.kind != PointerDeviceKind.touch) {
+      final start = hit.selection;
+      final directions = TextSelectionDirection();
+      final direction = directions.at(start.text, start.index);
+      _textDragAnchor = (
+        index: start.index,
+        side: _textCaretSide(start.text.charRects[start.index], hit.point, direction),
+        vertical: direction == PdfTextDirection.vrtl,
+        directions: directions,
+      );
+    }
     _updateTextSelection();
     _requestFocus();
   }
@@ -30,18 +43,87 @@ extension _PdfViewerTextSelection on _PdfViewerState {
 
   void _onTextPanEnd(DragEndDetails details) {
     _updateTextSelectRectTo(_globalToDocument(details.globalPosition));
-    _selPartMoving = _TextSelectionPart.none;
+    _finishTextPan();
+  }
+
+  void _finishTextPan() {
+    if (_selPartMoving != _TextSelectionPart.free) return;
+    _stopTextPan();
     _isSelectingAllText = false;
     _invalidate();
   }
 
-  void _updateTextSelectRectTo(Offset? panTo) {
+  void _stopTextPan() {
     if (_selPartMoving != _TextSelectionPart.free) return;
-    final to = _findTextAndIndexForPoint(panTo);
-    if (to != null) {
-      _selB = to;
-      _updateTextSelection();
+    _textDragAnchor = null;
+    _selPartMoving = _TextSelectionPart.none;
+    if (_selA == null || _selB == null) _selA = _selB = null;
+  }
+
+  void _updateTextSelectRectTo(Offset? position) {
+    if (_selPartMoving != _TextSelectionPart.free || position == null) return;
+    final anchor = _textDragAnchor;
+    final text = _selA?.text;
+    final hit = _hitTestTextSelection(position, dragText: anchor == null ? null : text);
+    if (anchor == null || text == null) {
+      if (hit == null) return;
+      _selB = hit.selection;
+    } else if (hit != null && hit.selection.text.pageNumber != text.pageNumber) {
+      _selA = PdfTextSelectionPoint(text, anchor.index);
+      _selB = hit.selection;
+    } else {
+      final pageIndex = text.pageNumber - 1;
+      final insidePage = _layout!.pageLayouts[pageIndex].contains(position);
+      if (!insidePage && _pageLayoutIndex!.nearest(position) != pageIndex) return;
+      final point = hit?.point ?? _textSelectionPdfPoint(position, pageIndex);
+      final rects = text.charRects;
+      var target = hit?.selection.index;
+      final rect = target == null ? null : rects[target];
+      final onLine =
+          rect != null &&
+          (anchor.vertical
+              ? rect.left <= point.x && point.x <= rect.right
+              : rect.bottom <= point.y && point.y <= rect.top);
+      if (!onLine) {
+        // Prefer the line under the pointer in wide gaps and margins, where a
+        // longer neighboring line could be geometrically closer.
+        final index = _textSelectionIndexes.forText(text);
+        target = index.nearest(rects, point, verticalLine: anchor.vertical) ?? target;
+        if (insidePage) target ??= index.nearest(rects, point);
+      }
+      if (target == null) return;
+      final side = _textCaretSide(rects[target], point, anchor.directions.at(text, target));
+
+      // The caret offsets form a half-open range. At the midpoint itself,
+      // put the boundary on the side that includes the character.
+      final start = anchor.index + (anchor.side > 0 ? 1 : 0);
+      final end = target + (side >= 0 ? 1 : 0);
+      final reverseStart = anchor.index + (anchor.side >= 0 ? 1 : 0);
+      final reverseEnd = target + (side > 0 ? 1 : 0);
+      final (from, to) = start < end
+          ? (start, end - 1)
+          : (reverseEnd < reverseStart ? (reverseStart - 1, reverseEnd) : (anchor.index, null));
+      final previousEnd = _selB;
+      if (_selA!.index == from &&
+          previousEnd?.index == to &&
+          (previousEnd == null || identical(previousEnd.text, text))) {
+        return;
+      }
+      _selA = PdfTextSelectionPoint(text, from);
+      _selB = to == null ? null : PdfTextSelectionPoint(text, to);
     }
+    _updateTextSelection();
+  }
+
+  /// Returns -1 before the character's midpoint, 1 after it, and 0 at it.
+  int _textCaretSide(PdfRect rect, PdfPoint point, PdfTextDirection direction) {
+    final distance = switch (direction) {
+      PdfTextDirection.rtl => (rect.left + rect.right) / 2 - point.x,
+      PdfTextDirection.vrtl => (rect.top + rect.bottom) / 2 - point.y,
+      _ => point.x - (rect.left + rect.right) / 2,
+    };
+    // Allow rounding from the view transform at an exact midpoint.
+    return distance < -1e-6 ? -1 : (distance > 1e-6 ? 1 : 0);
   }
 
   void _updateTextSelection({bool invalidate = true}) {
@@ -110,21 +192,26 @@ extension _PdfViewerTextSelection on _PdfViewerState {
   }
 
   /// [point] is in the document coordinates.
-  PdfTextSelectionPoint? _findTextAndIndexForPoint(Offset? point, {double hitTestMargin = 8}) {
-    if (point == null) return null;
+  PdfTextSelectionPoint? _findTextAndIndexForPoint(Offset? point) => _hitTestTextSelection(point)?.selection;
+
+  ({PdfTextSelectionPoint selection, PdfPoint point})? _hitTestTextSelection(Offset? point, {PdfPageText? dragText}) {
+    if (point == null || _pageLayoutIndex == null) return null;
     for (final pageIndex in _pageLayoutIndex!.containing(point)) {
-      final pageRect = _layout!.pageLayouts[pageIndex];
-      if (!pageRect.contains(point)) {
-        continue;
-      }
-      final page = _document!.pages[pageIndex];
-      final text = _getCachedTextOrDelayLoadText(pageIndex + 1, onTextLoaded: () => _updateTextSelection());
+      if (!_layout!.pageLayouts[pageIndex].contains(point)) continue;
+      final text = dragText?.pageNumber == pageIndex + 1
+          ? dragText
+          : _getCachedTextOrDelayLoadText(pageIndex + 1, onTextLoaded: () => _updateTextSelection());
       if (text == null) continue;
-      final pt = point.translate(-pageRect.left, -pageRect.top).toPdfPoint(page: page, scaledPageSize: pageRect.size);
-      final index = _textSelectionIndexes.forText(text).nearest(text.charRects, pt, maximumDistance: hitTestMargin);
-      if (index != null) return PdfTextSelectionPoint(text, index);
+      final pt = _textSelectionPdfPoint(point, pageIndex);
+      final index = _textSelectionIndexes.forText(text).nearest(text.charRects, pt, maximumDistance: 8);
+      if (index != null) return (selection: PdfTextSelectionPoint(text, index), point: pt);
     }
     return null;
+  }
+
+  PdfPoint _textSelectionPdfPoint(Offset point, int pageIndex) {
+    final pageRect = _layout!.pageLayouts[pageIndex];
+    return (point - pageRect.topLeft).toPdfPoint(page: _document!.pages[pageIndex], scaledPageSize: pageRect.size);
   }
 
   void _notifyTextSelectionChange() {
@@ -879,6 +966,7 @@ extension _PdfViewerTextSelection on _PdfViewerState {
   }
 
   void _stopSelectionHandleDrag() {
+    _stopTextPan();
     _selectionHandleTicker?.stop();
     _selectionHandleGlobalPosition = null;
     _selPartMoving = _TextSelectionPart.none;

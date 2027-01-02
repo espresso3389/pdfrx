@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,68 @@ void main() {
       final point = PdfPoint(i * 7.0, 15);
       expect(index.nearest(rects, point), _scan(rects, point));
     }
+  });
+
+  test('line-constrained hits match a scan with and without a spatial tree', () {
+    final rects = List.generate(200, (i) => PdfRect(i % 20 * 9, i ~/ 20 * 12 + 8, i % 20 * 9 + 6, i ~/ 20 * 12));
+    final indexed = TextSelectionIndex(rects);
+    final linear = TextSelectionIndex(rects, maximumBytes: 128);
+    final random = Random(42);
+    for (var i = 0; i < 250; i++) {
+      final point = PdfPoint(random.nextDouble() * 240 - 30, random.nextDouble() * 150 - 30);
+      for (final vertical in [true, false]) {
+        final expected = _scan(rects, point, verticalLine: vertical);
+        expect(indexed.nearest(rects, point, verticalLine: vertical), expected);
+        expect(linear.nearest(rects, point, verticalLine: vertical), expected);
+      }
+    }
+  });
+
+  test('caret direction resolves long unknown runs with bounded work per pointer update', () {
+    const count = 10001;
+    PdfPageText makeText(_CountedFragments fragments, {required bool boundaries}) {
+      final text = PdfPageText(pageNumber: 1, fullText: 'a' * count, charRects: const [], fragments: fragments);
+      for (var i = 0; i < count; i++) {
+        fragments.values.add(
+          PdfPageTextFragment(
+            pageText: text,
+            index: i,
+            length: 1,
+            bounds: PdfRect.empty,
+            charRects: const [],
+            direction: switch (i) {
+              0 when boundaries => PdfTextDirection.rtl,
+              _ when boundaries && i == count - 1 => PdfTextDirection.vrtl,
+              _ => PdfTextDirection.unknown,
+            },
+          ),
+        );
+      }
+      return text;
+    }
+
+    final fragments = _CountedFragments();
+    final text = makeText(fragments, boundaries: true);
+    final direction = TextSelectionDirection();
+    expect(direction.at(text, 0), PdfTextDirection.rtl);
+    expect(fragments.reads, lessThan(32), reason: 'A known direction needs no preprocessing.');
+    fragments.reads = 0;
+    expect(direction.at(text, 5000), PdfTextDirection.rtl, reason: 'An equal-distance tie goes to the earlier glyph.');
+    expect(fragments.reads, lessThan(count + 32));
+    for (var i = 1; i < 100; i++) {
+      fragments.reads = 0;
+      expect(direction.at(text, 5000 - i), PdfTextDirection.rtl);
+      expect(direction.at(text, 5000 + i), PdfTextDirection.vrtl);
+      expect(fragments.reads, lessThan(64));
+    }
+
+    final unknownFragments = _CountedFragments();
+    final allUnknown = makeText(unknownFragments, boundaries: false);
+    final unknownDirection = TextSelectionDirection();
+    expect(unknownDirection.at(allUnknown, 5000), PdfTextDirection.ltr);
+    unknownFragments.reads = 0;
+    expect(unknownDirection.at(allUnknown, 1234), PdfTextDirection.ltr);
+    expect(unknownFragments.reads, lessThan(32));
   });
 
   for (final rotation in [0, 1, 2, 3]) {
@@ -98,6 +161,9 @@ void main() {
       indexedVisits += counter.visits;
     }
     expect(indexedVisits, lessThan(500 * 128));
+    counter.visits = 0;
+    expect(index.nearest(rects, const PdfPoint(800, 695), verticalLine: false), 5099);
+    expect(counter.visits, lessThan(128));
     counter.visits = 0;
     expect(index.nearestForHandle(rects, const PdfPoint(300, 1500)), 0);
     expect(index.nearestForHandle(rects, const PdfPoint(300, -100)), 9999);
@@ -175,12 +241,17 @@ void _parity(List<PdfRect> rects, {required int seed}) {
   }
 }
 
-int? _scan(List<PdfRect> rects, PdfPoint point, {double margin = double.infinity}) {
+int? _scan(List<PdfRect> rects, PdfPoint point, {double margin = double.infinity, bool? verticalLine}) {
   var distance = double.infinity;
   int? closest;
   for (var i = 0; i < rects.length; i++) {
-    if (rects[i].containsPoint(point)) return i;
-    final d = rects[i].distanceSquaredTo(point);
+    final rect = rects[i];
+    if (verticalLine == true && (point.x < rect.left || point.x > rect.right) ||
+        verticalLine == false && (point.y < rect.bottom || point.y > rect.top)) {
+      continue;
+    }
+    if (rect.containsPoint(point)) return i;
+    final d = rect.distanceSquaredTo(point);
     if (d < distance) {
       distance = d;
       closest = i;
@@ -222,6 +293,26 @@ PdfPageText _text(int pageNumber, int count) => PdfPageText(
 
 class _Counter {
   int visits = 0;
+}
+
+class _CountedFragments extends ListBase<PdfPageTextFragment> {
+  final values = <PdfPageTextFragment>[];
+  int reads = 0;
+
+  @override
+  int get length => values.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Read-only fragments');
+
+  @override
+  PdfPageTextFragment operator [](int index) {
+    reads++;
+    return values[index];
+  }
+
+  @override
+  void operator []=(int index, PdfPageTextFragment value) => throw UnsupportedError('Read-only fragments');
 }
 
 class _CountedRect extends PdfRect {
